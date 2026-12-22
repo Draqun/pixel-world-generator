@@ -17,7 +17,8 @@ The interactive terminal form continues to generate standalone maps.
 See [the roadmap](docs/roadmap.md), [planning decisions](openspec/roadmap.md) and
 [world project proposal](openspec/changes/archive/2026-11-16-planetary-world-regions/proposal.md).
 World-linked water is opt-in: [hydrology](docs/world-hydrology.md) conditions the terrain of
-enabled worlds, but water layers are not exported yet. The remaining stages follow: biomes,
+enabled worlds and adds an optional major-water overview; regional water layers are not exported
+yet. The remaining stages follow: biomes,
 settlements, roads and bridges, then borders. Existing downstream proposals target single maps.
 
 ## Usage
@@ -429,10 +430,27 @@ make world-create PROJECT=out/water-flat \
 make world-info PROJECT=out/water-flat
 ```
 
+#### Major-water overview
+
+`world-overview --water none` (the default) writes `overview/` with terrain only.
+`--water major` writes `overview-major/` with the same `heightmap.png` bytes plus `water.png`
+(0 dry, 1 sea, 2 lake, 3 river), `water.json` and the `water-preview.png` overlay. Both variants
+can exist in one project, in either order; neither is ever overwritten.
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--water none"
+make world-overview PROJECT=out/water-flat ARGS="--water major"
+```
+
+The same commands work for `out/water-sphere`. The image is a generalisation: the modelled sea,
+lakes of at least 1 km² and rivers with at least 1,000 km² of estimated drainage, with rivers drawn
+one pixel wide. `water.json` records physical widths. A 16 km world is too small to hold such a
+river, so its major water has none. In Python, pass `water="major"` to `write_overview`.
+
 Limits of this stage:
 
-- Terrain of enabled worlds is water-conditioned. No water layer is exported yet: neither major
-  water on the overview nor a regional `water.png`. The water is omitted, not absent from the world.
+- Terrain of enabled worlds is water-conditioned. Only the overview can show water so far; regions
+  have no `water.png` yet. Water is omitted from them, not absent from the world.
 - Drainage areas are model estimates on a bounded graph, not exact metre-scale catchments. Features
   below the 64 m finest routing span are unresolved.
 - Creation fails before writing if the world is too large to reach that span in 16 refinements,
