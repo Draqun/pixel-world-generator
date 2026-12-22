@@ -65,8 +65,8 @@ Known limits, measured with default settings and seeds 42, 7, 1 and 2:
   In 1 m regions (seeds 42 and 7) the water then stands above the dry ground beside it.
 - Small islands and peninsulas carry only a few short river systems (4–10 on a 16 or 256 km
   island).
-- The Earth-sized `water.json` is about 32 MB (about 107,000 polygons) and the 4,000 km flat
-  examples about 5 MB.
+- For seeds 42 and 7 the Earth-sized `water.json` is 14 to 17 MB (107,000 to 139,000 polygons)
+  and the 4,000 km flat examples 1 to 2 MB.
 
 ## Definition and publication boundary
 
