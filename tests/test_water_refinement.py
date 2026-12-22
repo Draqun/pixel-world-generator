@@ -6,6 +6,8 @@ import pytest
 
 from pixel_world import water_refinement as fine
 from pixel_world import world_water as water
+from pixel_world.coordinates import FACES
+from pixel_world.overview import overview_shape, overview_to_world
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, canonical_json
 
@@ -14,6 +16,8 @@ def world(geometry="flat", **kwargs):
     dimensions = (
         {"radius_m": 2000} if geometry == "sphere" else {"width_m": 16000, "height_m": 16000}
     )
+    # A sparse overview lattice: the default 512 is dense enough here to exclude every fine lake.
+    dimensions["overview_resolution"] = 8
     return WorldDefinition(seed=42, geometry=geometry, geography="world", **(dimensions | kwargs))
 
 
@@ -670,3 +674,226 @@ def test_new_carriers_preserve_low_inlets_and_corner_outlet_access(
     for i, j in enumerate(child.targets):
         if j >= 0:
             assert child.surfaces_m[j] <= child.surfaces_m[i] + 1e-9
+
+
+def anchors(definition):
+    """Every saved overview sample centre, by brute force: metres, or unit vectors on spheres."""
+    rows, columns = overview_shape(definition)
+    points = np.asarray(
+        [
+            overview_to_world(definition, x + 0.5, y + 0.5)
+            for y in range(rows)
+            for x in range(columns)
+        ]
+    )
+    return unit(points) if definition.geometry == "sphere" else points
+
+
+def unit(points):
+    lon, lat = np.radians(np.asarray(points, dtype=float).reshape(-1, 2)).T
+    return np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=1)
+
+
+def distance_to_segment(definition, points, start, end):
+    """Metres from the nearest anchor to one stored segment, independent of the solver."""
+    if definition.geometry == "flat":
+        a, b = np.array(start, dtype=float), np.array(end, dtype=float)
+        shifts = (0.0,)
+        if definition.boundary == "wrap_x":
+            width = definition.width_m
+            b[0] += width * np.rint((a[0] - b[0]) / width)
+            shifts = (-width, 0.0, width)
+        v = b - a
+        best = np.inf
+        for shift in shifts:
+            p = points + (shift, 0)
+            t = np.clip((p - a) @ v / max(v @ v, 1e-30), 0, 1)
+            best = min(best, np.linalg.norm(p - a - t[:, None] * v, axis=1).min())
+        return best
+    a, b = unit(start)[0], unit(end)[0]
+
+    def angle(p, q):
+        return np.arctan2(np.linalg.norm(np.cross(p, q), axis=-1), np.sum(p * q, axis=-1))
+
+    result = np.minimum(angle(points, a), angle(points, b))
+    normal = np.cross(a, b)
+    if np.linalg.norm(normal) > 1e-15:
+        normal /= np.linalg.norm(normal)
+        along = (points @ np.cross(normal, a) >= 0) & (points @ np.cross(b, normal) >= 0)
+        cross = np.arcsin(np.minimum(np.abs(points @ normal), 1))
+        result = np.where(along, cross, result)
+    return result.min() * definition.radius_m
+
+
+def river_clearance(definition, points, geometry):
+    return min(
+        distance_to_segment(definition, points, a, b)
+        for a, b in zip(geometry[:-1], geometry[1:], strict=True)
+    )
+
+
+def facet_clearance(definition, points, shape):
+    """Metres from the nearest anchor to a lake facet, zero for one inside it."""
+    vertices = np.asarray(shape.vertices)
+    if definition.geometry == "flat":
+        low, high = vertices[:, :2].min(axis=0), vertices[:, :2].max(axis=0)
+        outside = np.maximum(0, np.maximum(low - points, points - high))
+        return np.linalg.norm(outside, axis=1).min()
+    normal, right, down = map(np.asarray, FACES[shape.parent_id.split(":")[0]])
+    local = np.stack((vertices @ right, vertices @ down), axis=1) / (vertices @ normal)[:, None]
+    facing = points @ normal
+    offsets = np.stack((points @ right, points @ down), axis=1)
+    inside = (offsets >= local.min(axis=0) * facing[:, None]) & (
+        offsets <= local.max(axis=0) * facing[:, None]
+    )
+    if np.any((facing > 0) & inside.all(axis=1)):
+        return 0.0
+    lon = np.degrees(np.arctan2(vertices[:, 1], vertices[:, 0]))
+    lat = np.degrees(np.arctan2(vertices[:, 2], np.hypot(vertices[:, 0], vertices[:, 1])))
+    ring = list(zip(lon, lat, strict=True))
+    return river_clearance(definition, points, ring + ring[:1])
+
+
+def wide_world(resolution):
+    return world(height_m=12000, overview_resolution=resolution)
+
+
+def child_rivers(resolution):
+    base = backbone(
+        wide_world(resolution),
+        min_river_area_m2=1,
+        min_lake_area_m2=1e9,
+        major_lake_area_m2=1e9,
+    )
+    parent = fine.root_cells(base)[4]
+    patch = fine.refine_patch(base, parent, np.full(16, parent.surface_m + 20))
+    return patch, {f.feature_id: f for f in patch.features}
+
+
+def test_fine_tributary_detours_around_an_overview_anchor():
+    clear_patch, clear = child_rivers(1)
+    patch, rerouted = child_rivers(27)
+    direct, detoured = clear["river:flat:1:3:7"], rerouted["river:flat:1:3:7"]
+    points = anchors(wide_world(27))
+    clearance = direct.width_m / 2 + 1
+    assert river_clearance(wide_world(27), points, direct.geometry) < clearance
+    assert river_clearance(wide_world(27), points, detoured.geometry) >= clearance
+    assert detoured.geometry != direct.geometry
+    assert detoured.geometry[0] == direct.geometry[0]
+    assert detoured.geometry[-1] == direct.geometry[-1]
+    assert detoured.downstream_ids == direct.downstream_ids
+    assert detoured.area_m2 == direct.area_m2
+    assert detoured.surface_m[0] == direct.surface_m[0]
+    assert detoured.surface_m[-1] == direct.surface_m[-1]
+    assert all(a >= b for a, b in zip(detoured.surface_m[:-1], detoured.surface_m[1:], strict=True))
+    assert np.array_equal(patch.targets, clear_patch.targets)
+    assert np.array_equal(patch.accumulation_m2, clear_patch.accumulation_m2)
+    for child in patch.children:
+        fine.refine_cell(
+            backbone(
+                wide_world(27),
+                min_river_area_m2=1,
+                min_lake_area_m2=1e9,
+                major_lake_area_m2=1e9,
+            ),
+            child,
+        )
+
+
+def test_tributary_without_a_clear_course_is_omitted_and_stays_omitted():
+    # Resolution 16 puts an anchor on every child centre, so no new source has a clear course.
+    lakes = {"min_lake_area_m2": 1e9, "major_lake_area_m2": 1e9}
+    open_base = backbone(world(overview_resolution=1), min_river_area_m2=1, **lakes)
+    base = backbone(world(overview_resolution=16), min_river_area_m2=1, **lakes)
+    seen = 0
+    for a, b in zip(fine.root_cells(open_base), fine.root_cells(base), strict=True):
+        ground = np.full(16, a.surface_m + 20)
+        allowed = fine.refine_patch(open_base, a, ground)
+        first, second = fine.refine_patch(base, b, ground), fine.refine_patch(base, b, ground)
+        seen += len(allowed.features)
+        assert not first.features
+        assert canonical_json(first.to_dict()) == canonical_json(second.to_dict())
+        assert np.array_equal(first.accumulation_m2, allowed.accumulation_m2)
+    assert seen
+
+
+def test_new_lake_is_excluded_by_an_anchor_in_its_interior():
+    def lakes(resolution):
+        base = backbone(world(overview_resolution=resolution), min_river_area_m2=1)
+        parent = next(p for p in fine.root_cells(base) if p.anchor is not None)
+        parent = replace(parent, footprints=())
+        ground = np.full(16, parent.surface_m + 20)
+        ground[0] = parent.surface_m - 10
+        return fine.refine_patch(base, parent, ground)
+
+    open_patch = lakes(1)
+    assert open_patch.footprints
+    # Resolution 16 centres an anchor in every child cell, hundreds of metres from any shore.
+    definition = world(overview_resolution=16)
+    points = anchors(definition)
+    for shape in open_patch.footprints:
+        assert facet_clearance(definition, points, shape) == 0
+        low, high = np.min(shape.vertices, axis=0)[:2], np.max(shape.vertices, axis=0)[:2]
+        ring = [low, (high[0], low[1]), high, (low[0], high[1]), low]
+        assert river_clearance(definition, points, ring) > 100
+    blocked = lakes(16)
+    assert not blocked.footprints
+    assert not any(f.kind == "lake" for f in blocked.features)
+    assert all(f.downstream_ids[0] != "" for f in blocked.features)
+
+
+@pytest.mark.parametrize(
+    "geometry,boundary,resolution,windows",
+    [
+        ("flat", "bounded", 32, [("flat", 1.0, 1.0, 1.3, 1.3)]),
+        ("flat", "wrap_x", 32, [("flat", 3.7, 1.0, 4.0, 1.5), ("flat", 0.0, 1.0, 0.3, 1.5)]),
+        ("sphere", None, 16, [("+x", 3.8, 1.0, 4.0, 1.2), ("+y", 0.0, 1.0, 0.2, 1.2)]),
+        ("sphere", None, 32, [("+z", 0.0, 0.0, 0.2, 0.2), ("+x", 1.9, 1.9, 2.1, 2.1)]),
+    ],
+)
+def test_every_finer_feature_keeps_clear_of_every_anchor(geometry, boundary, resolution, windows):
+    kwargs = {"overview_resolution": resolution}
+    if boundary:
+        kwargs["boundary"] = boundary
+    definition = world(geometry, **kwargs)
+    base = backbone(definition, min_river_area_m2=1)
+    roots = fine.root_cells(base)
+    inherited = {f.feature_id for f in base.features} | {
+        f.feature_id for p in roots for f in p.inherited
+    }
+    result = fine.query_water(base, tuple(fine.WaterWindow(*w) for w in windows))
+    points = anchors(definition)
+    finer = [f for f in result.features if f.feature_id not in inherited]
+    assert any(f.kind == "river" for f in finer)
+    assert any(f.kind == "lake" for f in finer)
+    outlet_tails = {
+        q for p in roots for f in p.inherited if f.kind == "world-outlet" for q in f.geometry
+    }
+    for feature in finer:
+        # A hidden spill lives only in its lake's outlet descriptor and must be clear too.
+        path = feature.geometry if feature.kind == "river" else feature.outlet_geometry
+        width = max(1.0, feature.width_m)
+        for a, b in zip(path[:-1], path[1:], strict=True):
+            if a in outlet_tails and b in outlet_tails:
+                continue
+            assert distance_to_segment(definition, points, a, b) >= width / 2 + 1 - 1e-6
+    for shape in result.footprints:
+        if shape.feature_id not in inherited:
+            assert facet_clearance(definition, points, shape) > 1
+    ids = {f.feature_id for f in result.features} | inherited
+    assert all(d in ids for f in finer for d in f.downstream_ids)
+    parts = [fine.query_water(base, (fine.WaterWindow(*w),)) for w in reversed(windows)]
+    merged = {key: value for part in parts for key, value in feature_bytes(part).items()}
+    assert merged == feature_bytes(result)
+
+
+@pytest.mark.parametrize("geometry", ["flat", "sphere"])
+def test_backbone_geometry_ignores_the_overview_lattice(geometry):
+    def inherited(resolution):
+        base = backbone(world(geometry, overview_resolution=resolution), min_river_area_m2=1)
+        return [
+            (p.inherited, p.footprints, p.incoming, p.outlet, p.anchor)
+            for p in fine.root_cells(base)
+        ]
+
+    assert inherited(1) == inherited(16) == inherited(512)
