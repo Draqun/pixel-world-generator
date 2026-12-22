@@ -12,11 +12,11 @@ from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.overview import overview_shape
 from pixel_world.water_refinement import WaterFootprint
 from pixel_world.world import WorldDefinition
-from pixel_world.world_water import WaterFeature
+from pixel_world.world_water import WaterFeature, WorldBackbone
 
 LEGEND = {"0": "dry", "1": "sea", "2": "lake", "3": "river"}
-_LAKE, _RIVER = 2, 3
-_COLOURS = {1: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
+_SEA, _LAKE, _RIVER = 1, 2, 3
+_COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
 _CHANNELS = ("river", "world-outlet")  # a wide outlet is the last reach of its river
 _SUBSTEPS = 4  # line samples per overview pixel
 
@@ -41,10 +41,23 @@ class MajorWater:
 
     features: tuple[WaterFeature, ...]  # drawn water plus the terminal basins it drains to
     footprints: tuple[WaterFootprint, ...]  # sea and selected lake polygons
-    # River segments through a filtered lake, keyed by the lake's selected outlet channel.
-    crossings: tuple[tuple[str, tuple], ...]
+    # River segments through filtered lakes: (selected outlet channel, lake, segments).
+    crossings: tuple[tuple[str, str, tuple], ...]
     links: tuple[tuple[str, str], ...]  # (upstream, downstream) among all physical features
     omitted: tuple[tuple[str, int], ...]  # physical water filtered out, counted by kind
+
+
+def _lake_links(base: WorldBackbone, lake: WaterFeature) -> list[tuple[str, tuple]]:
+    """(cell, segment) for every drainage link between two cells of one lake."""
+    position = dict(zip(lake.nodes, lake.geometry, strict=True))
+    index = {cell_id: i for i, cell_id in enumerate(base.mesh.cell_ids)}
+    links = []
+    for node in lake.nodes:
+        target = base.drainage.targets[index[node]] if node in index else -1
+        below = base.mesh.cell_ids[target] if target >= 0 else None
+        if below in position:
+            links.append((node, (position[node], position[below])))
+    return links
 
 
 def major_water(world: WorldDefinition) -> MajorWater:
@@ -85,14 +98,12 @@ def major_water(world: WorldDefinition) -> MajorWater:
         outlet = getattr(lake, "outlet_feature_id", None)
         if lake.kind != "lake" or key in chosen or outlet not in chosen:
             continue
-        position = dict(zip(lake.nodes, lake.geometry, strict=True))
         segments = tuple(
-            (position[node], position[base.mesh.cell_ids[drainage.targets[index[node]]]])
-            for node in lake.nodes
+            segment
+            for node, segment in _lake_links(base, lake)
             if drainage.accumulation_m2[index[node]] >= settings.major_river_area_m2
-            and base.mesh.cell_ids[drainage.targets[index[node]]] in position
         )
-        crossings.append((outlet, segments))
+        crossings.append((outlet, key, segments))
 
     footprints = {
         (s.feature_id, s.parent_id, s.vertices): s
@@ -182,12 +193,18 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
     # Physical footprint at pixel centres; the symbols below make subpixel water visible.
     water = WaterConditioner(base, cells=cells).sample(first, second)[0]
 
-    for feature in major.features:
-        if feature.kind == "lake":
-            points = np.asarray(feature.geometry, dtype=float)
-            row, column = _line_pixels(world, np.stack((points, points), axis=1))
-            dry_or_river = (water[row, column] == 0) | (water[row, column] == _RIVER)
-            water[row[dry_or_river], column[dry_or_river]] = _LAKE
+    # A pixel at every sea and lake node, lakes also joined along their drainage links.
+    for code, kind in ((_SEA, "sea"), (_LAKE, "lake")):
+        symbols = []
+        for feature in major.features:
+            if feature.kind == kind:
+                symbols += [(point, point) for point in feature.geometry]
+                if kind == "lake":
+                    symbols += [segment for _, segment in _lake_links(base, feature)]
+        if symbols:
+            row, column = _line_pixels(world, np.asarray(symbols, dtype=float))
+            below = (water[row, column] == 0) | (water[row, column] > code)  # precedence
+            water[row[below], column[below]] = code
 
     segments = [
         pair
@@ -195,7 +212,7 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
         if f.kind in _CHANNELS
         for pair in zip(f.geometry[:-1], f.geometry[1:], strict=True)
     ]
-    segments += [pair for _, crossing in major.crossings for pair in crossing]
+    segments += [pair for _, _, crossing in major.crossings for pair in crossing]
     if segments:
         row, column = _line_pixels(world, np.asarray(segments, dtype=float))
         dry = water[row, column] == 0
@@ -227,7 +244,10 @@ def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
         "generalisation": {
             "sampling": "physical footprints at overview pixel centres, plus symbols",
             "river_display_width": "at least one overview pixel, 8-connected",
-            "lake_display_size": "at least one overview pixel at each backbone node",
+            "sea_display_size": "at least one overview pixel at each backbone node",
+            "lake_display_size": (
+                "at least one overview pixel at each backbone node, joined along drainage links"
+            ),
             "physical_width_field": "width_m; display width is symbolic, not physical",
             "pixel_meaning": "categorical depiction, not fractional water coverage",
         },
@@ -240,7 +260,10 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
     """The water.json payload: canonical features in world coordinates and SI units."""
     base, _ = water_model(world)
     shown = {f.feature_id for f in major.features}
-    crossings = dict(major.crossings)
+    crossings = {
+        outlet: [{"lake_id": lake, "line": line} for line in lines]
+        for outlet, lake, lines in major.crossings
+    }
     polygons = {}
     for shape in major.footprints:
         vertices = np.asarray(shape.vertices, dtype=float)
@@ -279,7 +302,7 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
             record["node_surface_m"] = feature.surface_m
             record["drainage_area_m2"] = feature.area_m2
             record["width_m"] = feature.width_m
-            if key in crossings:
+            if crossings.get(key):
                 record["lines_through_omitted_lake"] = crossings[key]
         features.append(record)
 

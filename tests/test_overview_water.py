@@ -398,6 +398,176 @@ def test_unsupported_water_fails_before_generation_or_writes(
     assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
 
 
+def components(water, wraps):
+    """8-connected component label of every water pixel, -1 on dry ones."""
+    rows, columns = water.shape
+    labels = np.full(water.shape, -1)
+    for count, start in enumerate(zip(*np.nonzero(water), strict=True)):
+        if labels[start] >= 0:
+            continue
+        labels[start] = count
+        stack = [start]
+        while stack:
+            row, column = stack.pop()
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    r, c = row + dr, column + dc
+                    c = c % columns if wraps else c
+                    if 0 <= r < rows and 0 <= c < columns and water[r, c] and labels[r, c] < 0:
+                        labels[r, c] = count
+                        stack.append((r, c))
+    return labels
+
+
+def node_pixel(world, base, index):
+    """The overview pixel of a backbone cell centre."""
+    point = base.mesh.positions[index]
+    if world.geometry == "sphere":
+        x, y, z = point
+        lon = np.rad2deg(np.arctan2(y, x))
+        return pixel(world, (lon, np.rad2deg(np.arctan2(z, np.hypot(x, y)))))
+    return pixel(world, point[:2])
+
+
+def test_major_paths_through_selected_lakes_are_unbroken():
+    world = replace(
+        make("sphere", backbone_resolution=8, major_river_area_m2=500_000),
+        seed=3,
+        overview_resolution=256,
+    )
+    base, _ = water_model(world)
+    major = major_water(world)
+    assert any(f.kind == "lake" for f in major.features)
+    labels = components(overview_water_raster(world, major), wraps=True)
+    drainage = base.drainage
+    checked = 0
+    for i, j in enumerate(drainage.targets):
+        large = drainage.accumulation_m2[i] >= world.hydrology.major_river_area_m2
+        if j < 0 or not large or drainage.sea[i]:
+            continue
+        ends = labels[node_pixel(world, base, i)], labels[node_pixel(world, base, j)]
+        assert ends[0] >= 0 and ends[0] == ends[1], (base.mesh.cell_ids[i], ends)
+        checked += 1
+    assert checked
+
+
+@pytest.mark.parametrize("below", ["dry", "sea"])
+def test_lake_symbol_shows_on_dry_pixels_and_never_covers_sea(below):
+    world = make("bounded")
+    major = major_water(world)
+    lake = next(f for f in major.features if f.kind == "lake")
+    seas = tuple(f for f in major.features if f.kind == "sea")
+    footprints = tuple(s for s in major.footprints if s.kind == "sea")
+    major = replace(major, features=seas, footprints=footprints, crossings=())
+    bare = overview_water_raster(world, major)
+    row, column = np.argwhere(bare == {"dry": 0, "sea": 1}[below])[0]
+    size = world.width_m / overview_shape(world)[1]
+    point = ((column + 0.5) * size, (row + 0.5) * size)
+    # A lake of one node: only its symbol can colour the pixel.
+    speck = replace(lake, nodes=lake.nodes[:1], geometry=(point,))
+    water = overview_water_raster(world, replace(major, features=(*seas, speck)))
+    assert water[row, column] == {"dry": 2, "sea": 1}[below]
+
+
+def test_every_modelled_sea_has_a_pixel_however_small():
+    world = replace(make("bounded"), seed=2, overview_resolution=8)
+    base, _ = water_model(world)
+    major = major_water(world)
+    water = overview_water_raster(world, major)
+    index = {cell_id: i for i, cell_id in enumerate(base.mesh.cell_ids)}
+    seas = [f for f in major.features if f.kind == "sea"]
+    assert len(seas) > 1
+    for sea in seas:
+        assert any(water[node_pixel(world, base, index[n])] == 1 for n in sea.nodes)
+
+
+def test_terminal_basin_is_listed_as_the_end_of_a_major_river(monkeypatch):
+    def all_above_sea(world, first, second, rng):
+        # No ocean: a tilted globe whose lowest cell must terminate the network.
+        first, second = np.broadcast_arrays(first, second)
+        return 0.5 + 0.2 * np.sin(np.deg2rad(second)) + 0.05 * np.cos(np.deg2rad(first))
+
+    monkeypatch.setattr("pixel_world.overview.geography_field", all_above_sea)
+    water_model.cache_clear()
+    try:
+        world = make("sphere", major_river_area_m2=600_000)
+        major = major_water(world)
+        records = {r["id"]: r for r in overview_water_document(world, major)["features"]}
+    finally:
+        water_model.cache_clear()
+    basins = [r for r in records.values() if r["kind"] == "terminal-basin"]
+    assert basins and not any(r["kind"] == "sea" for r in records.values())
+    for basin in basins:
+        assert basin["upstream_ids"]
+        for river in basin["upstream_ids"]:
+            assert basin["id"] in records[river]["downstream_ids"]
+
+
+def test_lines_through_a_filtered_lake_name_it():
+    world = make("sphere", major_lake_area_m2=1e12)  # its filtered lakes span several cells
+    records = overview_water_document(world, major_water(world))["features"]
+    entries = [(r, e) for r in records for e in r.get("lines_through_omitted_lake", ())]
+    assert entries
+    for record, entry in entries:
+        assert entry["lake_id"].startswith("lake:") and len(entry["line"]) == 2
+        assert entry["lake_id"] in record["omitted_upstream_ids"]
+
+
+@pytest.mark.parametrize("mode", [0o2750, 0o2775])
+def test_published_directories_keep_the_project_mode_with_setgid(tmp_path, mode):
+    world = make("bounded")
+    path = tmp_path / "world"
+    create_project(path, world)
+    path.chmod(mode)
+    region = write_region(path, world, Region(0, 0, 8, 8))
+    write_overview(path, world, generate_overview(world), water="major")
+    for directory in (region, path / "overview-major"):
+        assert directory.stat().st_mode & 0o7777 == mode
+
+
+@pytest.mark.parametrize("water", ["none", "major"])
+def test_unindexed_overview_directory_is_refused_and_never_touched(tmp_path, water):
+    world = make("bounded")
+    path = tmp_path / "world"
+    create_project(path, world)
+    # What a hard kill between the rename and the index commit can leave, here even empty.
+    (path / ("overview" if water == "none" else "overview-major")).mkdir()
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    with pytest.raises(FileExistsError, match="not indexed.*delete it by hand"):
+        write_overview(path, world, generate_overview(world), water=water)
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+def test_unindexed_region_directory_says_how_to_retry(tmp_path):
+    world = make("bounded")
+    path = tmp_path / "world"
+    create_project(path, world)
+    empty = (path / "coverage.json").read_bytes()
+    directory = write_region(path, world, Region(0, 0, 8, 8))
+    (path / "coverage.json").write_bytes(empty)
+    with pytest.raises(FileExistsError, match="not indexed.*delete it by hand"):
+        write_region(path, world, Region(0, 0, 8, 8))
+    assert directory.is_dir()
+
+
+def test_interrupt_right_after_the_rename_rolls_back_and_can_be_retried(tmp_path, monkeypatch):
+    world, path, pixels = published(tmp_path)
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    original = writer.os.replace
+
+    def rename_then_interrupt(source, target):
+        original(source, target)
+        if Path(target).name == "overview-major":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.os, "replace", rename_then_interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            write_overview(path, world, pixels, water="major")
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+    write_overview(path, world, pixels, water="major")
+
+
 def test_water_mode_check_accepts_the_two_variants():
     check_overview_water(make("bounded"), "none")
     check_overview_water(make("bounded"), "major")

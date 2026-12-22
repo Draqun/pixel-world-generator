@@ -21,8 +21,12 @@ Selection uses the saved thresholds on backbone features only: every modelled se
 `major_lake_area_m2` (1 km²), rivers and wide world outlets by `major_river_area_m2` (1,000 km² of
 estimated drainage). `water.png` samples physical sea and lake footprints at pixel centres (sea over
 lake over river), then draws each river as an 8-connected line at least one pixel wide, across the
-wrapped join, the longitude seam and the poles. A selected lake marks at least one pixel per
-backbone node. A river passing through a lake that is filtered out is carried through it.
+wrapped join, the longitude seam and the poles. A sea or selected lake marks at least one pixel per
+backbone node, and a lake's nodes are joined along its drainage links, so a narrow lake does not
+break a river path. A river passing through a lake that is filtered out is carried through it.
+
+An export is staged and then renamed into place before it is indexed. A process killed between
+those two steps leaves a directory that `coverage.json` does not list; delete it by hand and retry.
 
 `water.json` is compact canonical JSON in world coordinates (metres, or longitude/latitude degrees):
 feature IDs, kinds, upstream and downstream IDs, lake outlet IDs, sea and lake polygons, river lines

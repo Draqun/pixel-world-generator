@@ -368,6 +368,17 @@ def write_coverage(out: Path, project: WorldProject) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _refuse_existing(project: WorldProject, area_id: str, directory: Path, taken: str) -> None:
+    """Never replace an export, nor delete a directory this process did not create."""
+    if any(record.area_id == area_id for record in project.coverage):
+        raise FileExistsError(taken)
+    if directory.exists():
+        raise FileExistsError(
+            f"{directory} already exists but is not indexed in coverage.json (an interrupted "
+            "export can leave this); delete it by hand and retry"
+        )
+
+
 def _publish(
     out: Path, project: WorldProject, area_id: str, directory: Path, files: dict[str, bytes]
 ) -> None:
@@ -375,16 +386,14 @@ def _publish(
     parent_existed = directory.parent.exists()
     directory.parent.mkdir(exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix=f".{area_id.split('-')[0]}-", dir=directory.parent))
-    published = False
     try:
-        staged.chmod(out.stat().st_mode & 0o777)  # mkdtemp is owner-only
+        staged.chmod(out.stat().st_mode & 0o7777)  # mkdtemp is owner-only; keep setgid
         for name, data in files.items():
             with (staged / name).open("wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
         os.replace(staged, directory)
-        published = True
         record = CoverageRecord(
             area_id,
             tuple(
@@ -397,10 +406,12 @@ def _publish(
         )
         write_coverage(out, WorldProject(project.definition, (*project.coverage, record)))
     except BaseException:
+        # Decided from disk: a signal can arrive between any rename and the next statement.
+        renamed = not staged.exists()
         # A signal can arrive after the atomic index commit; indexed files must survive.
-        if published and any(r.area_id == area_id for r in load_project(out).coverage):
+        if renamed and any(r.area_id == area_id for r in load_project(out).coverage):
             raise
-        shutil.rmtree(directory if published else staged)
+        shutil.rmtree(directory if renamed else staged)
         if not parent_existed:
             directory.parent.rmdir()
         raise
@@ -422,8 +433,12 @@ def write_overview(
     meta = overview_metadata(definition, pixels)
     area_id = "overview" if water == "none" else "overview-major"
     directory = out / area_id
-    if directory.exists() or any(record.area_id == area_id for record in project.coverage):
-        raise FileExistsError(f"{area_id} already exists; overview exports are never replaced")
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
     files = {"heightmap.png": encode_png(pixels)}
     if water == "major":
         major = major_water(definition)
@@ -454,8 +469,12 @@ def write_region(
     directory = out / "regions" / area_id
     if not directory.resolve().is_relative_to(out.resolve()):
         raise ValueError("artifact escapes the project directory")
-    if directory.exists() or any(record.area_id == area_id for record in project.coverage):
-        raise FileExistsError("region already exists; select another area or use a fresh project")
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        "region already exists; select another area or use a fresh project",
+    )
     pixels = generate_region(definition, region)
     files = {
         "heightmap.png": encode_png(pixels),
