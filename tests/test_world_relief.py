@@ -197,13 +197,24 @@ def test_shown_rivers_converge_and_cover_a_small_share_of_land(scale, seed, monk
         assert drainage.accumulation_m2[i] >= limits["major_system_drainage_area_m2"]
     inflows = np.bincount([drainage.targets[i] for i in sources if drainage.targets[i] >= 0])
     assert inflows.max() > 1  # a confluence
+    # Breaching cuts only depressions too shallow to be lakes, so never deeper than that depth.
+    lake_depth = max(
+        settings.min_lake_depth_m,
+        min(
+            settings.min_backbone_lake_depth_m,
+            water.BACKBONE_LAKE_DEPTH_RANGE_FRACTION * world.height_range_m,
+        ),
+    )
     for river in (f for f in major.features if f.kind == "river"):
-        # River beds stay close to the raw relief: midway between nodes the channel cuts little.
         x, y = np.asarray(river.geometry, float).T
         level = np.asarray(river.surface_m)
+        # Exact at cell centres (every other node); elsewhere the relief adds its own bumps.
+        centres = field(world, x[::2], y[::2]) * world.height_range_m
+        assert np.all(centres - level[::2] < lake_depth)
         if world.geometry == "flat" and np.abs(np.diff(x)).max() < world.width_m / 2:
             ground = field(world, (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2) * world.height_range_m
-            assert np.all(ground - (level[1:] + level[:-1]) / 2 < 5)
+            # 2 m: how far the relief between two nodes can stand above their own heights.
+            assert np.all(ground - (level[1:] + level[:-1]) / 2 < lake_depth + 2)
 
     raster = overview_water_raster(world, major)
     assert 0 < (raster == 3).sum() < 0.1 * (raster != 1).sum()

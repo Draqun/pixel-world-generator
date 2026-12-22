@@ -1035,3 +1035,67 @@ def test_recovery_through_a_junction_never_admits_a_new_channel():
     )
     parent, patch = refine_chain(base, "flat:3:95:505")
     assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [world(), world("sphere"), world(boundary="wrap_x")],
+    ids=["flat", "sphere", "wrap"],
+)
+def test_river_surfaces_cut_through_unretained_depressions(definition):
+    base = water.generate_backbone(
+        definition,
+        water.HydrologyDefinition(
+            model="hierarchical-v1", backbone_resolution=16, min_lake_depth_m=300.0
+        ),
+    )
+    mesh = base.mesh
+    # Rough ground: many pits, none deep enough to be a lake at this threshold.
+    ground = np.random.default_rng(3).uniform(90, 130, len(mesh.cell_ids))
+    filled = water.solve_backbone(mesh, ground, definition.sea_level_m, base.settings)
+    drainage = water.breach_surfaces(filled)
+    assert np.array_equal(drainage.targets, filled.targets)
+    still = drainage.sea | drainage.lake
+    ahead = np.full(len(still), -np.inf)  # level of the next lake or sea downstream
+    for i in np.argsort(drainage.rank):
+        parent = drainage.targets[i]
+        if still[i]:
+            ahead[i] = drainage.surface_m[i]
+        elif parent >= 0:
+            ahead[i] = ahead[parent]
+        if parent >= 0:
+            assert drainage.surface_m[i] >= drainage.surface_m[parent]
+    # A river stands above its ground only where water ahead of it holds it there.
+    held = drainage.surface_m == ahead
+    assert np.all((drainage.surface_m <= ground) | still | held)
+    assert np.all(drainage.surface_m <= filled.surface_m)
+    assert np.array_equal(drainage.surface_m[still], filled.surface_m[still])
+    assert np.any(drainage.surface_m < filled.surface_m)
+    saved = base.drainage
+    again = water.solve_backbone(mesh, saved.ground_m, definition.sea_level_m, base.settings)
+    assert np.array_equal(saved.surface_m, water.breach_surfaces(again).surface_m)
+
+
+def test_breaching_never_cuts_the_sill_that_holds_a_lake():
+    definition = world()
+    rough = water.HydrologyDefinition(
+        model="hierarchical-v1", backbone_resolution=16, min_lake_depth_m=15.0
+    )
+    mesh = water.backbone_mesh(definition, rough)
+    shared = 0  # sills that also carry a lower side depression, the case that used to drain them
+    for seed in range(10):
+        ground = np.random.default_rng(seed).uniform(90, 130, len(mesh.cell_ids))
+        filled = water.solve_backbone(mesh, ground, 2.0, rough)
+        drainage = water.breach_surfaces(filled)
+        for group in filled.lake_groups:
+            first = min(group, key=lambda i: filled.rank[i])
+            level = filled.surface_m[first]
+            i = filled.targets[first]
+            while i >= 0 and filled.surface_m[i] == level:
+                assert drainage.surface_m[i] == level
+                shared += any(
+                    ground[j] < level and not filled.lake[j]
+                    for j in np.flatnonzero(filled.targets == i)
+                )
+                i = filled.targets[i]
+    assert shared

@@ -135,9 +135,12 @@ level, so land never reaches a world edge that must be sea. Disabled worlds keep
 every byte. Adding relief to routing only was tested and rejected: rivers then cut 18 to 42 m deep
 into terrain that does not show a valley, and coastlines disagree with the ground.
 
-Coarse depressions shallower than the recorded depth are not lakes; rivers cross them. This only
-affects backbone lakes. Fine lakes keep their own smaller threshold. A lake outlet that carries a
-visible river is drawn from the shore, not from the next cell centre.
+Coarse depressions shallower than the recorded depth are not lakes; rivers cut through their sill
+instead of crossing on the fill, so backbone river surfaces follow the ground downstream. The sill
+that holds a retained lake is never cut, because that would drain the lake. This only affects
+backbone lakes. Fine lakes keep their own smaller threshold. A lake outlet that carries a visible
+river (one above the river area threshold) is drawn from the shore, not from the next cell centre.
+An outlet below that threshold stays a dry connection descriptor.
 
 ### 4. Refine canonical cells, never output rectangles
 

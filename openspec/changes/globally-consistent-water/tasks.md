@@ -31,7 +31,7 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 ## 5. Believable relief, oceans and large rivers
 
 - [x] 5.1 Give enabled worlds their own coordinate-keyed multi-octave coarse relief from the independent `world.water.backbone` stream, bump the generator version; verify disabled and standalone worlds stay byte-identical, wrap/seam/pole continuity, overview-anchor agreement, partition equality and that river beds stay close to the raw relief (report cut depth).
-- [ ] 5.2 Classify every sufficiently large below-datum component of a wrapped or spherical world as sea, retain only deep coarse depressions as lakes, and start each visible lake outlet river at the lake shore; verify several oceans, a small enclosed basin that stays inland, unchanged bounded-world connectivity, area conservation, acyclic routing and no dry gap between a lake and its outlet river.
+- [x] 5.2 Classify every sufficiently large below-datum component of a wrapped or spherical world as sea, retain only deep coarse depressions as lakes, and start each visible lake outlet river at the lake shore; verify several oceans, a small enclosed basin that stays inland, unchanged bounded-world connectivity, area conservation, acyclic routing and no dry gap between a lake and its outlet river.
 - [x] 5.3 Select major rivers relative to the backbone cell area and by the size of their river system, with a wider symbol for main stems; verify converging networks and a bounded share of land covered by river symbols on Earth-sized, 4000 km, 256 km and 16 km worlds over several seeds, unbroken symbols, recorded thresholds and before/after reference previews.
 
 ## 6. Natural shorelines and river courses
