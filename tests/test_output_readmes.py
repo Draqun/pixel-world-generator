@@ -11,7 +11,7 @@ from pixel_world.cli import generate
 from pixel_world.overview import generate_overview
 from pixel_world.params import Params
 from pixel_world.regional import Region
-from pixel_world.world import WorldDefinition
+from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.writer import create_project, load_project, write_overview, write_region
 
 
@@ -111,6 +111,33 @@ def test_world_guides_match_metadata_and_hashes(tmp_path, geometry):
         assert len(guides) == 1
         name, digest = guides[0]
         assert hashlib.sha256((path / name).read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("geometry", ["flat", "sphere"])
+def test_enabled_world_guides_state_conditioning_and_omitted_water(tmp_path, geometry):
+    size = {"radius_m": 10000} if geometry == "sphere" else {"width_m": 16000, "height_m": 8000}
+    world = WorldDefinition(
+        seed=42,
+        geometry=geometry,
+        geography="world",
+        overview_resolution=16,
+        hydrology=HydrologyDefinition(model="hierarchical-v1", backbone_resolution=4),
+        **size,
+    )
+    path = tmp_path / "world"
+    create_project(path, world)
+    anchor = {"anchor_lon": 0, "anchor_lat": 0} if geometry == "sphere" else {}
+    region = write_region(path, world, Region(0, 0, 8, 8, **anchor))
+    write_overview(path, world, generate_overview(world))
+    for area in (path, path / "overview", region):
+        guide = assert_file_table(area)
+        assert "Hydrology: hierarchical-v1" in guide
+        assert world.hydrology.model_id(world) in guide
+        assert "water-conditioned" in guide
+        assert "Water layers are omitted from the\nexport" in guide
+        assert "not absent from the world" in guide
+        assert "recorded generator" in guide
+        assert "World-linked water" not in guide and "No world-linked water" not in guide
 
 
 @pytest.mark.parametrize("kind", ["project", "overview", "region"])

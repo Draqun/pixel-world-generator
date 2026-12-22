@@ -70,16 +70,34 @@ def test_definition_rejects_invalid_controls(kwargs):
         water.HydrologyDefinition(**kwargs)
 
 
-def test_pending_enabled_project_is_rejected_before_any_write(tmp_path):
+@pytest.mark.parametrize(
+    "world,match",
+    [
+        (replace(sphere(), radius_m=1e13, hydrology=enabled()), "refinement depth"),
+        (flat(height_range_m=1e8, hydrology=enabled()), "vertical encoding"),
+        (
+            flat(hydrology=replace(enabled(), backbone_resolution=8192)),
+            "budget",
+        ),
+    ],
+)
+def test_backbone_preflight_failure_writes_nothing(tmp_path, world, match):
     out = tmp_path / "new-parent" / "world"
-    with pytest.raises(ValueError, match="terrain conditioning"):
-        create_project(out, flat(), hydrology=enabled())
+    with pytest.raises(ValueError, match=match):
+        create_project(out, world)
     assert not out.parent.exists()
-    create_project(tmp_path / "disabled", flat())
-    before = {p.name: p.read_bytes() for p in (tmp_path / "disabled").iterdir()}
-    with pytest.raises(ValueError, match="terrain conditioning"):
-        create_project(tmp_path / "disabled", flat(), hydrology=enabled())
-    assert {p.name: p.read_bytes() for p in (tmp_path / "disabled").iterdir()} == before
+
+
+def test_enabled_world_owns_its_hydrology_settings():
+    world = flat(hydrology=enabled())
+    result = water.generate_backbone(world, enabled())
+    assert result.model_id == enabled().model_id(world)
+    assert result.to_dict()["world"]["hydrology"] == enabled().to_dict()
+    for other in (replace(enabled(), min_river_area_m2=2000000), water.HydrologyDefinition()):
+        with pytest.raises(ValueError, match="recorded in the world"):
+            other.model_id(world)
+        with pytest.raises(ValueError, match="recorded in the world"):
+            water.generate_backbone(world, other)
 
 
 def test_flat_mesh_assigns_one_budget_to_each_quadrilateral_parent():
@@ -311,7 +329,7 @@ def test_generated_backbone_hashes_ignore_other_streams_and_preserve_disabled_ou
         assert result.model_id == enabled().model_id(world)
         assert result.to_dict()["exact_global_drainage"] is False
     create_project(tmp_path / "a", flat())
-    create_project(tmp_path / "b", flat(), hydrology=water.HydrologyDefinition())
+    create_project(tmp_path / "b", flat(hydrology=water.HydrologyDefinition()))
     assert {p.name: p.read_bytes() for p in (tmp_path / "a").iterdir()} == {
         p.name: p.read_bytes() for p in (tmp_path / "b").iterdir()
     }

@@ -7,7 +7,6 @@ import shutil
 import tempfile
 from dataclasses import asdict, fields
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,13 +17,12 @@ from pixel_world.png import write_png8, write_png16
 from pixel_world.regional import Region, generate_region, region_metadata
 from pixel_world.world import (
     CoverageRecord,
+    HydrologyDefinition,
     WorldDefinition,
     WorldProject,
     canonical_json,
 )
-
-if TYPE_CHECKING:
-    from pixel_world.world_water import HydrologyDefinition
+from pixel_world.world_water import backbone_layout
 
 
 def _file_table(files: dict[str, str]) -> str:
@@ -76,6 +74,19 @@ def _world_description(world: WorldDefinition) -> str:
     )
 
 
+def _hydrology_note(world: WorldDefinition) -> str:
+    if world.hydrology.model == "none":
+        return ""
+    return (
+        f"\nHydrology: {world.hydrology.model}; model identity\n"
+        f"`{world.hydrology.model_id(world)}`.\n"
+        "Terrain is water-conditioned for this model. Water layers are omitted from the\n"
+        "export; the water is not absent from the world. Drainage area is model-estimated,\n"
+        "not an exact metre-scale catchment. Projects from older generator versions are not\n"
+        "migrated; continue them with their recorded generator.\n"
+    )
+
+
 def _project_readme(world: WorldDefinition) -> str:
     files = {
         "README.md": "This static generated guide; later exports do not rewrite it.",
@@ -85,9 +96,10 @@ def _project_readme(world: WorldDefinition) -> str:
         ),
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
+    absent = "World-linked water, biomes" if world.hydrology.model == "none" else "Biomes"
     return f"""# World project
 
-{_world_description(world)}
+{_world_description(world)}{_hydrology_note(world)}
 {_file_table(files)}
 The optional `overview/` directory is created only when an overview is exported;
 its README.md explains the coarse heightmap.png and metadata.json.
@@ -98,7 +110,7 @@ may not exist yet. Consult coverage.json for what has actually been generated.
 Each export belongs to this saved definition, regardless of export order.
 Area guides are generated, hash-indexed artifacts: editing one invalidates its
 coverage hash. Older projects without guides remain readable and are not retrofitted.
-World-linked water, biomes, settlements, roads and borders are absent.
+{absent}, settlements, roads and borders are absent.
 """
 
 
@@ -157,9 +169,15 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
                 f"north-south spacing: {projection['pixel_height_m']} m.\n"
                 "East-west span = equatorial span * cos(latitude); poles collapse.\n"
             )
+    omitted = ", ".join(meta["omitted_layers"])
+    unavailable = (
+        "No world-linked water or exact global\ndrainage is available."
+        if world.hydrology.model == "none"
+        else "Exact global drainage is\nnot available."
+    )
     return f"""# {kind}
 
-{_world_description(world)}
+{_world_description(world)}{_hydrology_note(world)}
 {_file_table(files)}
 ## Scale and interpretation
 
@@ -171,8 +189,7 @@ The encoded minimum is {meta["height_min_m"]} m; the full range is {meta["height
 Sea datum is {meta["sea_level_m"]} m; subtract it from height_m for sea-relative elevation.
 Sea-datum height shading does not supply a water mask or river network.
 
-Omitted layers: {", ".join(meta["omitted_layers"])}. No world-linked water or exact global
-drainage is available. No preview image is exported here.
+Omitted layers: {omitted}. {unavailable} No preview image is exported here.
 See metadata.json for the recorded contract and coverage.json at the project root
 for artifact hashes. The project definition is world.json; this guide stays unchanged
 when neighbours or a later overview are generated.
@@ -204,19 +221,12 @@ def write_world(
     (out / "README.md").write_text(_standalone_readme(params), encoding="utf-8")
 
 
-def create_project(
-    out: Path, definition: WorldDefinition, *, hydrology: "HydrologyDefinition | None" = None
-) -> WorldProject:
+def create_project(out: Path, definition: WorldDefinition) -> WorldProject:
     """Create project files without replacing an existing directory or its contents."""
     if not isinstance(definition, WorldDefinition):
         raise ValueError("definition must be a WorldDefinition")
-    if hydrology is not None:
-        from pixel_world.world_water import HydrologyDefinition
-
-        if not isinstance(hydrology, HydrologyDefinition):
-            raise ValueError("hydrology must be a HydrologyDefinition")
-        if hydrology.model != "none":
-            raise ValueError("enabled world export requires pending terrain conditioning")
+    if definition.hydrology.model != "none":
+        backbone_layout(definition, definition.hydrology)  # budgets fail before any write
     manifest = canonical_json({"world_id": definition.world_id, "definition": definition.to_dict()})
     coverage = canonical_json({"schema_version": 1, "world_id": definition.world_id, "areas": []})
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -239,13 +249,21 @@ def load_project(out: Path, expected: WorldDefinition | None = None) -> WorldPro
         manifest = json.loads((out / "world.json").read_text(encoding="utf-8"))
         if set(manifest) != {"world_id", "definition"}:
             raise ValueError("invalid world manifest")
-        if not isinstance(manifest["definition"], dict) or set(manifest["definition"]) != {
+        saved = manifest["definition"]
+        recorded = saved.get("generator_version") if isinstance(saved, dict) else None
+        if isinstance(recorded, str) and recorded != __version__:
+            raise ValueError(
+                f"project records generator_version {recorded!r} but this is {__version__}; "
+                "continue it with the recorded generator (projects are not migrated)"
+            )
+        if not isinstance(saved, dict) or set(saved) != {
             field.name for field in fields(WorldDefinition)
         }:
             raise ValueError(
                 "incomplete or unknown world definition fields; use the recorded generator"
             )
-        definition = WorldDefinition(**manifest["definition"])
+        hydrology = HydrologyDefinition.from_dict(saved["hydrology"])
+        definition = WorldDefinition(**(saved | {"hydrology": hydrology}))
         if manifest["world_id"] != definition.world_id:
             raise ValueError("world identity does not match definition")
         if expected is not None and expected != definition:
