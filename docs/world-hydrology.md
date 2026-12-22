@@ -20,8 +20,11 @@ worlds. They use octaves of smooth coordinate-keyed value noise from the indepen
   (peninsula 0.12) with 4, 8, 16 and 32 cells;
 - each octave has 0.6 times the weight of the one before.
 
-The enabled peninsula also widens its landform, or it would be almost all sea. The constants are
-part of the saved definition. Worlds without hydrology keep their field and terrain bytes.
+The enabled peninsula also widens its landform, or it would be almost all sea. On `island` and
+`peninsula` the relief fades out where the landform signal is far below sea level (`sea_signal`),
+so it cannot carry land to an edge that the shape keeps as sea: every edge of a flat island, and
+every edge but the western one of a flat peninsula. A continent makes no such promise. The constants
+are part of the saved definition. Worlds without hydrology keep their field and terrain bytes.
 
 ## Major-water overview
 
@@ -38,7 +41,12 @@ mean backbone cell areas:
 
 - a river drains at least `major_river_cells` (8) cells and at least `min_river_area_m2`,
 - and its system drains at least `major_system_cells` (24) cells where it ends;
-- reaches draining at least `main_stem_cells` (48) cells are two pixels wide, never over sea or lake.
+- reaches draining at least `main_stem_cells / major_river_cells` (6) times the river threshold,
+  which is 48 cells on large worlds, are two pixels wide, never over sea or lake.
+
+On small worlds `min_river_area_m2` is more than 8 cells. It then sets the river threshold and the
+main stem threshold stays 6 times it. The system threshold stays 24 cells, or the river threshold
+if that is more.
 
 `water.json` and the metadata record these counts and the areas in m² they resolve to. They only
 change the picture, never the terrain. `water.png` samples physical sea and lake footprints at pixel centres (sea over

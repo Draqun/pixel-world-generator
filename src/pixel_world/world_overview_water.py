@@ -65,12 +65,14 @@ def river_thresholds(base: WorldBackbone) -> dict[str, float]:
     """Drainage areas in m2 that the saved cell counts mean on this backbone."""
     settings = base.settings
     cell = float(base.mesh.areas_m2.mean())
+    river = max(settings.min_river_area_m2, settings.major_river_cells * cell)
     return {
-        "major_river_drainage_area_m2": max(
-            settings.min_river_area_m2, settings.major_river_cells * cell
-        ),
-        "major_system_drainage_area_m2": settings.major_system_cells * cell,
-        "main_stem_drainage_area_m2": settings.main_stem_cells * cell,
+        "major_river_drainage_area_m2": river,
+        # Not scaled with the floor: on 4 and 8 km worlds that would hide every river. A mouth
+        # drains at least as much as any reach above it, so the river threshold is its minimum.
+        "major_system_drainage_area_m2": max(river, settings.major_system_cells * cell),
+        # Stems stay the same multiple of a river when the floor binds, or all would be stems.
+        "main_stem_drainage_area_m2": river * settings.main_stem_cells / settings.major_river_cells,
     }
 
 

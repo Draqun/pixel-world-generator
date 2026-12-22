@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from pixel_world import world_overview_water as wow
 from pixel_world import world_water as water
 from pixel_world.conditioning import water_model
 from pixel_world.overview import generate_overview, geography_field, overview_metadata
@@ -219,4 +220,134 @@ def test_shown_rivers_converge_and_cover_a_small_share_of_land(scale, seed, monk
     thresholds = overview_water_document(world, major)["thresholds"]
     assert (thresholds["major_river_cells"], thresholds["major_system_cells"]) == (8, 24)
     assert thresholds["main_stem_cells"] == 48
-    assert thresholds["main_stem_drainage_area_m2"] == pytest.approx(48 * base.mesh.areas_m2.mean())
+    assert thresholds["main_stem_drainage_area_m2"] == pytest.approx(
+        6 * thresholds["major_river_drainage_area_m2"]
+    )
+
+
+@pytest.mark.parametrize("geography", ["island", "peninsula"])
+def test_coasted_worlds_keep_their_sea_edges_and_their_land(geography):
+    along = (np.arange(64) + 0.5) / 64 * 10_000.0
+    shares = []
+    for seed in range(100):
+        world = WorldDefinition(
+            seed=seed,
+            geometry="flat",
+            geography=geography,
+            width_m=10_000.0,
+            height_m=10_000.0,
+            hydrology=ENABLED,
+        )
+        datum = world.sea_level_m / world.height_range_m
+        edges = [(along, 0.0), (along, 9999.9), (9999.9, along)]
+        if geography == "island":
+            edges.append((0.0, along))
+        for first, second in edges:
+            assert np.all(field(world, first, second) < datum), seed
+        shares.append((field(world, along[None, :], along[:, None]) > datum).mean())
+    # The old, narrower peninsula falloff leaves less than half of this.
+    assert min(shares) > 0.1 and np.mean(shares) > 0.15
+
+
+def test_enabled_spherical_peninsula_is_wide_enough_for_rivers():
+    lon = np.arange(-180.0, 180.0, 4.0)
+    lat = np.rad2deg(np.arcsin(np.linspace(-0.99, 0.99, 45)))
+    for seed in range(10):
+        world = WorldDefinition(
+            seed=seed, geography="peninsula", hydrology=ENABLED, **SIZES["sphere"]
+        )
+        land = field(world, lon[None, :], lat[:, None]) > world.sea_level_m / world.height_range_m
+        assert land.mean() > 0.18
+
+
+def test_very_tall_wrapped_worlds_keep_east_west_relief():
+    world = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="world",
+        boundary="wrap_x",
+        width_m=10_000.0,
+        height_m=1_000_000.0,
+        hydrology=ENABLED,
+    )
+    x = np.linspace(0, 10_000, 16, endpoint=False)
+    assert np.ptp(field(world, x, 500_000.0)) > 0.01
+
+
+def test_generated_backbone_lakes_follow_the_height_range():
+    world = WorldDefinition(
+        seed=1,
+        geometry="flat",
+        geography="world",
+        width_m=64_000.0,
+        height_m=64_000.0,
+        height_range_m=100.0,
+        sea_level_m=20.0,
+        hydrology=ENABLED,
+    )
+    drainage = water.generate_backbone(world, ENABLED).drainage
+    depths = [
+        (drainage.surface_m - drainage.ground_m)[list(group)].max()
+        for group in drainage.lake_groups
+    ]
+    # 2 m of a 100 m range, where the default 400 m range asks for 8 m.
+    assert depths and min(depths) >= 2 and min(depths) < 8
+
+
+def test_small_worlds_keep_thin_tributaries_beside_their_main_stems(monkeypatch):
+    world = WorldDefinition(seed=42, hydrology=ENABLED, **SCALES["16km"])
+    base, _ = water_model(world)
+    limits = river_thresholds(base)
+    river = limits["major_river_drainage_area_m2"]
+    assert river == ENABLED.min_river_area_m2 > 8 * base.mesh.areas_m2.mean()
+    assert limits["main_stem_drainage_area_m2"] == 6 * river
+    assert limits["major_system_drainage_area_m2"] == max(river, 24 * base.mesh.areas_m2.mean())
+
+    major = major_water(world)
+    drawn = overview_water_raster(world, major)
+    monkeypatch.setattr(wow, "_STEM_OFFSETS", ((0, 0),))
+    thin = overview_water_raster(world, major)
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        wow, "river_thresholds", lambda base: limits | {"main_stem_drainage_area_m2": 0.0}
+    )
+    every = overview_water_raster(world, major)
+    assert (drawn != thin).sum() < (every != thin).sum()  # some shown river stays one pixel
+
+
+def test_main_stems_stay_two_pixels_through_a_filtered_lake():
+    settings = replace(ENABLED, major_lake_area_m2=1e12)
+    world = WorldDefinition(
+        seed=7,
+        geometry="flat",
+        geography="world",
+        width_m=64_000.0,
+        height_m=64_000.0,
+        hydrology=settings,
+    )
+    base, _ = water_model(world)
+    major = major_water(world)
+    raster = overview_water_raster(world, major)
+    area = river_thresholds(base)["main_stem_drainage_area_m2"]
+    index = {cell_id: i for i, cell_id in enumerate(base.mesh.cell_ids)}
+    lakes = {f.feature_id: f for f in base.features if f.kind == "lake"}
+    segments = [
+        segment
+        for _, key, _ in major.crossings
+        for node, segment in wow._lake_links(base, lakes[key])
+        if base.drainage.accumulation_m2[index[node]] >= area
+    ]
+    assert segments
+    rows, columns = raster.shape
+    row, column = wow._line_pixels(world, np.asarray(segments, dtype=float))
+    for down, across in wow._STEM_OFFSETS:
+        r, c = np.minimum(row + down, rows - 1), np.minimum(column + across, columns - 1)
+        assert np.all(raster[r, c] > 0)
+
+
+def test_wide_river_symbols_wrap_at_the_join():
+    world = WorldDefinition(seed=42, geography="world", overview_resolution=16, **SIZES["wrap"])
+    raster = np.zeros((12, 16), dtype=np.uint8)
+    last_column = [((3900.0, 500.0), (3900.0, 1500.0))]
+    wow._draw_rivers(world, raster, last_column, wow._STEM_OFFSETS)
+    assert raster[:, 0].any() and raster[:, -1].any()

@@ -130,7 +130,8 @@ noise of several octaves, keyed by coordinates and drawn from `world.water.backb
 are fixed fractions of the long flat axis or cube-face edge, so relief matches the backbone at any
 world size. For the `world` and `region` geographies it replaces the six waves; for `island`,
 `continent` and `peninsula` it is added to the chosen shape. The peninsula shape is widened and gets
-weaker relief, because the old one left almost no land for rivers. Disabled worlds keep the old field and
+weaker relief, because the old one left almost no land for rivers. Island and peninsula relief fades out far below sea
+level, so land never reaches a world edge that must be sea. Disabled worlds keep the old field and
 every byte. Adding relief to routing only was tested and rejected: rivers then cut 18 to 42 m deep
 into terrain that does not show a valley, and coastlines disagree with the ground.
 
@@ -276,7 +277,8 @@ and water requests for disabled worlds before generation or writes. No `coarse` 
 An absolute river threshold is not selective: one backbone cell of a large world exceeds
 1,000 km². A river is major when it drains at least 8 mean backbone cells and at least the minimum
 river area, and belongs to a system whose mouth drains at least 24 cells. Main stems of at least
-48 cells use a two-pixel symbol. These are presentation rules and never change terrain.
+48 cells, or six times the river threshold where the minimum river area is larger, use a two-pixel
+symbol. These are presentation rules and never change terrain.
 
 Keep `overview/` and coverage ID `overview` for terrain-only output. Major presentation uses
 `overview-major/` and ID `overview-major`, with the same heightmap.png bytes and coordinate

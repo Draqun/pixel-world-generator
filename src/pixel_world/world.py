@@ -50,6 +50,9 @@ RELIEF = {
         "flat_falloff": (1.2, 0.75),
         "sphere_extent_rad": (1.0, 0.4),
     },
+    # Relief fades to nothing where the landform signal falls to this value, the highest it
+    # reaches on a flat edge that stays sea (island: any edge; peninsula: all but the west).
+    "sea_signal": {"island": -0.45, "peninsula": -0.11},
 }
 # Depression depths scale with the relief, so small height ranges get a lower lake threshold.
 BACKBONE_LAKE_DEPTH_RANGE_FRACTION = 0.02

@@ -168,7 +168,11 @@ def geography_field(
             height = datum + octaves["base_above_datum"] + _relief(world, coordinates, octaves)
         else:
             octaves = RELIEF["peninsula" if world.geography == "peninsula" else "shaped"]
-            height = height + _relief(world, coordinates, octaves)
+            relief = _relief(world, coordinates, octaves)
+            if world.geography in RELIEF["sea_signal"]:
+                fade = np.clip(1 - signal / RELIEF["sea_signal"][world.geography], 0, 1)
+                relief = relief * fade**2 * (3 - 2 * fade)
+            height = height + relief
     return np.clip(height, 0, 1)
 
 
@@ -191,7 +195,7 @@ def _relief(world: WorldDefinition, coordinates: tuple, octaves: dict) -> NDArra
             long = max(world.width_m, world.height_m)
             across = cells * world.width_m / long
             if world.boundary == "wrap_x":
-                across = period = max(1, round(across))
+                across = period = max(2, round(across))  # period 1 would be constant along x
             lattice = (x * across, y * (cells * world.height_m / long))
         weight = RELIEF["octave_gain"] ** level
         total += weight * value_noise(lattice, salt, period)
