@@ -70,11 +70,12 @@ Known limits, measured with default settings and seeds 42, 7, 1 and 2:
   outlines are a later slice.
 - A depression too shallow to be a lake is cut through, not crossed on its fill: river surfaces
   follow the ground downstream, except from a lake to the sill that holds it. At backbone cell
-  centres the cut is shallower than the lake depth. A river can still stand above the ground where
-  the lake or sea ahead holds it, or where the relief dips between two backbone cells: along shown
-  rivers 7–19% of samples lie more than 1 m above the coarse ground (99th percentile 3–6 m, at most
-  14 m), and the cut there reaches 8.8 m. These are seeds 42, 7, 1 and 2 on Earth-sized, 4,000 km,
-  256 km and 16 km worlds.
+  centres the cut is shallower than the lake depth, unless the depression is smaller than the
+  minimum lake area; that happens only on worlds of about 1 km. A river can still stand above the
+  ground where the lake or sea ahead holds it, where a side depression drains through the sill of a
+  lake, or where the relief dips between two backbone cells: along shown rivers 7–19% of samples lie
+  more than 1 m above the coarse ground (99th percentile 3–6 m, at most 14 m), and the cut there
+  reaches 8.8 m. These are seeds 42, 7, 1 and 2 on Earth-sized, 4,000 km, 256 km and 16 km worlds.
 - In 1 m regions of the same worlds (seeds 42 and 7, ten random windows along shown rivers each)
   0.5–46% of the water pixels bordering dry ground stand more than 1 m above it, at most 9.4 m. In
   the windows around the worst backbone points the step reaches 10.2 m.

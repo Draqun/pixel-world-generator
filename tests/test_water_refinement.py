@@ -1083,10 +1083,19 @@ def test_breaching_never_cuts_the_sill_that_holds_a_lake():
     )
     mesh = water.backbone_mesh(definition, rough)
     shared = 0  # sills that also carry a lower side depression, the case that used to drain them
+    dammed = 0  # river cells below the lake ahead, which must hold them at its level
     for seed in range(10):
         ground = np.random.default_rng(seed).uniform(90, 130, len(mesh.cell_ids))
         filled = water.solve_backbone(mesh, ground, 2.0, rough)
         drainage = water.breach_surfaces(filled)
+        ahead = np.full(len(ground), -np.inf)  # level of the next lake or sea downstream
+        for i in np.argsort(filled.rank):
+            if filled.sea[i] or filled.lake[i]:
+                ahead[i] = filled.surface_m[i]
+            elif filled.targets[i] >= 0:
+                ahead[i] = ahead[filled.targets[i]]
+        assert np.all(drainage.surface_m >= ahead)
+        dammed += np.count_nonzero((ground < ahead) & ~filled.sea & ~filled.lake)
         for group in filled.lake_groups:
             first = min(group, key=lambda i: filled.rank[i])
             level = filled.surface_m[first]
@@ -1098,4 +1107,4 @@ def test_breaching_never_cuts_the_sill_that_holds_a_lake():
                     for j in np.flatnonzero(filled.targets == i)
                 )
                 i = filled.targets[i]
-    assert shared
+    assert shared and dammed
