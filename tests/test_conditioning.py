@@ -306,6 +306,72 @@ def test_spatial_index_finds_the_same_constraints_as_testing_every_pair(definiti
         assert np.array_equal(found, expected, equal_nan=found.dtype.kind == "f")
 
 
+def test_work_per_sample_stays_small_when_banks_cover_the_whole_world(monkeypatch):
+    # At 500 m the shoreline triangles are 4 m wide and thousands lie within 128 m of a sample.
+    settings = water.HydrologyDefinition(model="hierarchical-v1")
+    base = water.generate_backbone(world(width_m=500, height_m=500), settings)
+    conditioner = WaterConditioner(base)
+    original, evaluated = conditioning._closest, [0]
+
+    def counted(*args):
+        result = original(*args)
+        evaluated[0] += result[0].size
+        return result
+
+    monkeypatch.setattr(conditioning, "_closest", counted)
+    # A one-metre window on dry land by the water, where every sample needs a bank distance.
+    coarse = np.arange(40.0, 460.0, 10.0)
+    cx, cy = np.meshgrid(coarse, coarse)
+    category, _ = conditioner.sample(cx, cy)
+    dry_wet = np.argwhere((category[:, :-4] == 0) & (category[:, 4:] > 0))
+    row, column = dry_wet[len(dry_wet) // 2]
+    evaluated[0] = 0
+    x, y = np.meshgrid(coarse[column] + np.arange(-32, 32), coarse[row] + np.arange(-32, 32))
+    result = conditioner.apply(x, y, np.ones_like(x))
+    assert np.any(result < 1) and np.any(conditioner.sample(x, y)[0] == 0)
+    assert 0 < evaluated[0] < 200 * x.size
+
+
+def lake_patchwork(seed, size=17.0):
+    """Lakes on a shared grid: common edges, T-junctions, duplicates, both windings, 3 levels."""
+    rng = np.random.default_rng(seed)
+    lakes = []
+    for k in range(60):
+        column, row = rng.integers(0, 8, 2)
+        side = size * float(rng.choice([1, 1, 1, 2, 0.5]))
+        level = float(rng.choice([100.0, 100.0, 100.0, 130.0, 90.0]))
+        lake = square(f"lake:{k}", "lake", 3000 + column * size, 3000 + row * size, side, level)
+        if k % 7 == 0:
+            lake = replace(lake, vertices=lake.vertices[::-1])
+        lakes.append(lake)
+        if k % 13 == 0:
+            lakes.append(replace(lake, feature_id=f"lake:copy{k}"))
+    return lakes
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_shared_shores_and_culling_give_the_minimum_over_single_lakes(seed, monkeypatch):
+    base = dry()
+    lakes = lake_patchwork(seed)
+    together = WaterConditioner(base, refined(base, footprints=lakes))
+    assert len(together._shore) < 4 * len(lakes)  # some shared edges cancelled
+    axis = np.arange(2850.25, 3300, 2.5)
+    x, y = np.meshgrid(axis, axis)
+    height = np.random.default_rng(seed).random(x.shape) / 2 + 0.5
+    alone = [WaterConditioner(base, refined(base, footprints=[lake])) for lake in lakes]
+    expected = np.min([one.apply(x, y, height) for one in alone], axis=0)
+    result = together.apply(x, y, height)
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-12)
+    wet = np.any([one.sample(x, y)[0] > 0 for one in alone], axis=0)
+    assert np.array_equal(together.sample(x, y)[0] > 0, wet)
+    # Splitting the candidates into tiny chunks changes the cost only.
+    monkeypatch.setattr(conditioning, "_PAIRS", 50)
+    assert np.array_equal(together.apply(x, y, height), result)
+    # Widely spaced samples take the direct lookup instead of the shared cull.
+    sparse = together.apply(x[::16, ::16], y[::16, ::16], height[::16, ::16])
+    assert np.array_equal(sparse, result[::16, ::16])
+
+
 def test_geometry_crossing_the_wrap_join_is_continuous():
     base = dry(world(boundary="wrap_x"))
     feature = river("river:a", [(15900, 3000), (100, 3000)], [150.0, 140.0])

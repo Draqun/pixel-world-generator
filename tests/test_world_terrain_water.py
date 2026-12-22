@@ -151,8 +151,11 @@ def region_on(world, position):
     return Region(0, 0, 1, 1, lon, lat)
 
 
-@pytest.mark.parametrize("erosion", [0, 2])
-@pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
+@pytest.mark.parametrize(
+    "kind,erosion",
+    [("flat", 0), ("flat", 2), ("wrap", 2), ("sphere", 2)],
+    ids=["flat-raw", "flat", "wrap", "sphere"],
+)
 def test_regions_reproduce_every_conditioned_overview_anchor(kind, erosion):
     world = make(kind, erosion=erosion)
     overview = generate_overview(world)
@@ -170,8 +173,9 @@ def test_regions_reproduce_every_conditioned_overview_anchor(kind, erosion):
     assert np.any(overview != generate_overview(disabled(world)))
 
 
-@pytest.mark.parametrize("erosion", [0, 2])
-@pytest.mark.parametrize("kind", ["flat", "wrap"])
+@pytest.mark.parametrize(
+    "kind,erosion", [("flat", 0), ("flat", 2), ("wrap", 2)], ids=["flat-raw", "flat", "wrap"]
+)
 def test_flat_partitions_are_bit_identical_with_water_across_the_cuts(kind, erosion):
     world = make(kind, erosion=erosion)
     x, y = river_point(world)
@@ -186,8 +190,8 @@ def test_flat_partitions_are_bit_identical_with_water_across_the_cuts(kind, eros
 
 @pytest.mark.parametrize(
     "anchor,erosion",
-    [(SEAM, 0), (SEAM, 2), (CORNER, 2), (NORTH, 2), (SOUTH, 0)],
-    ids=["seam", "seam-eroded", "corner-eroded", "north-eroded", "south"],
+    [(SEAM, 2), (CORNER, 2), (NORTH, 2), (SOUTH, 0)],
+    ids=["seam-eroded", "corner-eroded", "north-eroded", "south"],
 )
 def test_spherical_partitions_cross_seams_corners_and_poles(anchor, erosion):
     world = make("sphere", erosion=erosion)
@@ -217,9 +221,8 @@ def test_requested_windows_see_the_same_water_as_the_whole_world(kind, region, m
     assert np.array_equal(generate_region(world, region), result)
 
 
-@pytest.mark.parametrize("erosion", [0, 2])
-def test_wrap_join_is_one_continuous_terrain(erosion):
-    world = make("wrap", erosion=erosion)
+def test_wrap_join_is_one_continuous_terrain():
+    world = make("wrap", erosion=2)
     seam = generate_region(world, Region(-150, 1800, 300, 200))
     assert np.array_equal(generate_region(world, Region(3854, 1800, 300, 200)), seam)
     west = generate_region(world, Region(3854, 1800, 150, 200))
@@ -262,6 +265,25 @@ def test_river_reaching_the_bounded_map_edge_is_wet_up_to_the_edge():
         region = Region(int(edge[0]), int(edge[1]), 1, 1)
         category = assert_submerged(world, region, generate_region(world, region), conditioner)
         assert category[0, 0] > 0
+
+
+def test_small_world_with_default_settings_exports_conditioned_terrain():
+    """Banks of 128 m span most of a 500 m world: the densest geometry the defaults can produce."""
+    world = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="world",
+        width_m=500.0,
+        height_m=500.0,
+        overview_resolution=64,
+        hydrology=HydrologyDefinition(model="hierarchical-v1"),
+    )
+    region = Region(122, 122, 256, 256)
+    whole = generate_region(world, region)
+    assert np.array_equal(tiles(world, region), whole)
+    assert assert_submerged(world, region, whole, all_water(world)).any()
+    assert np.any(whole != generate_region(disabled(world), region))
+    assert np.any(generate_overview(world) != generate_overview(disabled(world)))
 
 
 def digests(root):

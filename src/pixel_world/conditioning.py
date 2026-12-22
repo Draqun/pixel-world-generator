@@ -14,7 +14,10 @@ from pixel_world.world_water import WorldBackbone, generate_backbone
 
 _SEA, _LAKE, _RIVER = 1, 2, 3
 _BATCH = 32_768
-_CELL_M = 256.0
+_PAIRS = 1 << 18  # candidates expanded at once: bounds memory however dense the geometry is
+_TILES_M = (8.0, 16.0, 32.0)  # samples this close share one cull of the shorelines around them
+_SHARED = 16  # widen the tile until it holds about this many samples, to repay its cull
+_SNUG_M = 1e-3  # wet boxes leave room for the tolerance, not for banks
 _TOLERANCE_M = 1e-6  # shared polygon edges and wet rims must not flicker on roundoff
 _ANCHOR_M = 1e-6  # a sample centre computed in floating point is still the anchor itself
 
@@ -64,6 +67,35 @@ def _closest(p: NDArray, a: NDArray, b: NDArray, radius: float | None) -> tuple:
     return 2 * radius * np.arcsin(np.minimum(chord / 2, 1)), from_a, to_b
 
 
+def _spans(start: NDArray, count: NDArray) -> Iterator[tuple[NDArray, NDArray]]:
+    """(row, position) for every position in each row's span, about _PAIRS at a time."""
+    total = np.cumsum(count)
+    if not len(total):
+        return
+    cuts = np.searchsorted(total, np.arange(_PAIRS, total[-1], _PAIRS))
+    bounds = np.unique(np.concatenate(([0], cuts, [len(count)])))
+    for begin, end in zip(bounds[:-1], bounds[1:], strict=True):
+        length = count[begin:end]
+        row = np.repeat(np.arange(begin, end), length)
+        offset = np.repeat(start[begin:end] - np.cumsum(length) + length, length)
+        yield row, np.arange(len(row)) + offset
+
+
+def _listed(rows: NDArray, table: NDArray) -> NDArray:
+    """Which rows occur in table. Looked up by a weighted sum and then compared exactly, so a
+    collision can only report a row as absent, never a wrong one as present."""
+    if not len(table):
+        return np.zeros(len(rows), dtype=bool)
+
+    def mix(values: NDArray) -> NDArray:
+        return sum(values[:, k] * math.sqrt(2 * k + 3) for k in range(values.shape[1]))
+
+    sums = mix(table)
+    order = np.argsort(sums, kind="stable")
+    found = order[np.minimum(np.searchsorted(sums[order], mix(rows)), len(table) - 1)]
+    return _every(rows == table[found])
+
+
 class _Index:
     """Multi-level grid over boxes: an item no wider than its cell spans at most 2 per axis."""
 
@@ -96,22 +128,20 @@ class _Index:
         return key
 
     def pairs(self, points: NDArray) -> Iterator[tuple[NDArray, NDArray]]:
-        """Matching (point, item) indices whose boxes contain the point."""
+        """Matching (point, item) indices whose boxes contain the point, in bounded chunks."""
         for size, keys, owners in self.levels:
             wanted = self._key(np.floor(points / size).astype(np.int64))
             start = np.searchsorted(keys, wanted, "left")
             count = np.searchsorted(keys, wanted, "right") - start
-            point = np.repeat(np.arange(len(points)), count)
-            item = owners[
-                np.arange(len(point)) + np.repeat(start - np.cumsum(count) + count, count)
-            ]
-            for axis in range(points.shape[1]):
-                value = points[:, axis].take(point)
-                keep = (value >= self.low[:, axis].take(item)) & (
-                    value <= self.high[:, axis].take(item)
-                )
-                point, item = point[keep], item[keep]
-            yield point, item
+            for point, position in _spans(start, count):
+                item = owners[position]
+                for axis in range(points.shape[1]):
+                    value = points[:, axis].take(point)
+                    keep = (value >= self.low[:, axis].take(item)) & (
+                        value <= self.high[:, axis].take(item)
+                    )
+                    point, item = point[keep], item[keep]
+                yield point, item
 
 
 @lru_cache(maxsize=1)
@@ -137,6 +167,9 @@ class WaterConditioner:
         self._scale = self._radius or 1.0
         self._period = world.width_m if world.boundary == "wrap_x" else None
         self._bank_m = float(base.settings.to_dict()["max_bank_span_m"])
+        extent = 2 * self._radius if self._radius else max(world.width_m, world.height_m)
+        # Coarser only where tile keys would overflow.
+        self._tiles = tuple(max(size, extent / 2**19) for size in _TILES_M)
         cells = root_cells(base) if cells is None else cells
         features = {f.feature_id: f for c in cells for f in c.inherited}
         shapes = {(s.feature_id, s.parent_id, s.vertices): s for c in cells for s in c.footprints}
@@ -182,11 +215,13 @@ class WaterConditioner:
         return np.concatenate(kept), np.concatenate(moved)
 
     def _box_index(self, vertices: NDArray, pad: NDArray) -> _Index:
-        cell = _CELL_M
         low = vertices.min(axis=1) * self._scale - pad[:, None]
         high = vertices.max(axis=1) * self._scale + pad[:, None]
+        cell = 1.0
         if len(low):
-            cell = max(cell, float(max(abs(low).max(), abs(high).max())) / 2**19)
+            # Bins sized to the items: a fixed size would put a whole small world in one bin.
+            typical = float(np.median((high - low).max(axis=1)))
+            cell = max(cell, typical, float(max(abs(low).max(), abs(high).max())) / 2**19)
         return _Index(low, high, cell)
 
     def _build_rivers(self, rivers: list) -> None:
@@ -227,6 +262,7 @@ class WaterConditioner:
         self._river_index = self._box_index(ends, pad)
 
     def _build_polygons(self, shapes: list) -> None:
+        """Convex sea and lake polygons: inside them is wet."""
         dimensions = 2 if self._radius is None else 3
         corners = max((len(s.vertices) for s, _ in shapes), default=3)
         vertices = np.zeros((len(shapes), corners, dimensions))
@@ -239,7 +275,8 @@ class WaterConditioner:
         surface = np.asarray([s.surface_m for s, _ in shapes], dtype=float)
         if (self._bed(surface) < 0).any():
             raise ValueError("sea or lake surface is too low to encode a submerged bed")
-        items, vertices = self._copies(vertices, np.full(len(shapes), self._bank_m))
+        reach = self._bank_m + 2 * self._tiles[-1]  # a tile centre lies this much beyond a sample
+        items, vertices = self._copies(vertices, np.full(len(shapes), reach))
         self._vertices = vertices
         self._level = surface[items]
         self._code = np.asarray(
@@ -248,7 +285,7 @@ class WaterConditioner:
         self._polygon_fine = np.asarray([fine for _, fine in shapes], dtype=bool)[items]
         following = np.roll(vertices, -1, axis=1)
         centre = vertices.mean(axis=1, keepdims=True)
-        pad = np.full(len(vertices), self._bank_m + _TOLERANCE_M)
+        bulge = np.zeros(len(vertices))
         if self._radius is None:
             step = following - vertices
             normals = _unit(np.stack((-step[..., 1], step[..., 0]), axis=-1))
@@ -258,12 +295,57 @@ class WaterConditioner:
             offsets = np.zeros(vertices.shape[:2])
             centre = _unit(centre)
             cosine = np.clip(_dot(vertices, centre).min(axis=1, initial=1), -1, 1)
-            pad = pad + self._radius * (1 - cosine)
+            bulge = self._radius * (1 - cosine)
         sign = np.where((_dot(normals, centre) - offsets).sum(axis=1) < 0, -1.0, 1.0)
         self._normals = normals * sign[:, None, None]
         self._offsets = offsets * sign[:, None]
         self._centres = centre[:, 0]
-        self._polygon_index = self._box_index(vertices, pad)
+        self._polygon_index = self._box_index(vertices, bulge + _SNUG_M)
+        self._build_shores(vertices, following, sign, centre)
+
+    def _build_shores(
+        self, vertices: NDArray, following: NDArray, sign: NDArray, centre: NDArray
+    ) -> None:
+        """Index the edges banks can be measured from: those not shared inside one water body.
+
+        An edge with solid polygons of one surface on both sides lies inside their union, so it
+        is never the nearest point of that union. Keeping such an edge only costs time.
+        """
+        count, corners = vertices.shape[:2]
+        real = (vertices != following).any(axis=2)
+        depth = (_dot(self._normals, centre) - self._offsets) * self._scale
+        solid = real.any(axis=1) & _every((depth > _SNUG_M) | ~real)
+        keep = real.copy()
+        keep[:, 0] |= ~real.any(axis=1)  # a collapsed polygon still has a bank around its point
+        forward = (sign > 0)[:, None, None]
+        a = np.where(forward, vertices, following).reshape(count * corners, vertices.shape[2])
+        b = np.where(forward, following, vertices).reshape(a.shape)
+        levels, group = np.unique(
+            np.stack((self._level, self._polygon_fine), axis=1), axis=0, return_inverse=True
+        )
+        owner = np.repeat(np.arange(count), corners)
+        group = group.reshape(count)[owner]
+        solid = solid[owner]
+
+        shared = solid & _listed(
+            np.column_stack((group, a, b)), np.column_stack((group, b, a))[solid]
+        )
+        used = keep.ravel() & ~shared
+        self._shore = np.stack((a[used], b[used]), axis=1)
+        if self._radius is not None:
+            normal = _unit(np.cross(a[used], b[used]))
+            # The arc's plane and the two planes that bound its ends, once per edge.
+            self._shore_planes = np.stack(
+                (normal, np.cross(normal, a[used]), np.cross(b[used], normal)), axis=1
+            )
+        self._shore_group = group[used]
+        self._group_level, self._group_fine = levels[:, 0], levels[:, 1].astype(bool)
+        reach = self._bank_m + 2 * self._tiles[-1]
+        pad = np.full(len(self._shore), reach + _TOLERANCE_M)
+        if self._radius is not None:
+            half = np.linalg.norm(self._shore[:, 1] - self._shore[:, 0], axis=1) / 2
+            pad = pad + self._radius * (1 - np.sqrt(np.maximum(1 - half**2, 0)))
+        self._shore_index = self._box_index(self._shore, pad)
 
     def _points(self, first: NDArray, second: NDArray) -> NDArray:
         if self._radius is not None:
@@ -272,7 +354,7 @@ class WaterConditioner:
             first = first % self._period
         return np.stack((first, second), axis=-1)
 
-    def _hits(self, points: NDArray) -> Iterator[tuple]:
+    def _hits(self, points: NDArray, banks: bool = True) -> Iterator[tuple]:
         """Every (sample, constraint) within influence: distance, wet/bank reach, surface."""
         boxed = points * self._scale
         for sample, item in self._river_index.pairs(boxed):
@@ -292,49 +374,103 @@ class WaterConditioner:
                 np.full(len(item), _RIVER, dtype=np.uint8),
                 self._river_fine[item],
             )
-        yield from self._polygon_hits(points, boxed)
-
-    def _polygon_hits(self, points: NDArray, boxed: NDArray) -> Iterator[tuple]:
-        """Polygons are convex: inside is wet; outside, only violated edges can be nearest."""
-        candidates = []
         covered = np.full((2, len(points)), np.inf)  # wet surface already found: backbone, finer
         for sample, item in self._polygon_index.pairs(boxed):
             p = points[sample]
             side = (_dot(self._normals[item], p[:, None]) - self._offsets[item]) * self._scale
             inside = _every(side >= -_TOLERANCE_M)
-            near = _every(side > -self._bank_m)
             if self._radius is not None:
-                front = _dot(p, self._centres[item]) > 0
-                inside &= front
-                near &= front
-            fine = self._polygon_fine[item].astype(np.intp)
-            np.minimum.at(covered, (fine[inside], sample[inside]), self._level[item[inside]])
-            outside = near & ~inside
-            candidates.append((sample[outside], item[outside], side[outside] < 0))
-            yield self._polygon_hit(sample[inside], item[inside], np.zeros(inside.sum()))
-        covered[1] = covered.min(axis=0)
-        for sample, item, violated in candidates:
-            # A bank cannot dig below a bed at the same or a lower surface, so skip those.
-            used = self._level[item] < covered[self._polygon_fine[item].astype(np.intp), sample]
-            sample, item, violated = sample[used], item[used], violated[used]
-            row, edge = np.nonzero(violated)
-            a = self._vertices[item[row], edge]
-            b = self._vertices[item[row], (edge + 1) % self._vertices.shape[1]]
-            distance = np.full(len(item), np.inf)
-            np.minimum.at(distance, row, _closest(points[sample[row]], a, b, self._radius)[0])
-            near = distance < self._bank_m
-            yield self._polygon_hit(sample[near], item[near], distance[near])
+                inside &= _dot(p, self._centres[item]) > 0
+            sample, item = sample[inside], item[inside]
+            fine = self._polygon_fine[item]
+            np.minimum.at(covered, (fine.astype(np.intp), sample), self._level[item])
+            yield self._shape_hit(
+                sample, np.zeros(len(item)), self._level[item], self._code[item], fine
+            )
+        if banks:
+            covered[1] = covered.min(axis=0)
+            yield from self._bank_hits(points, boxed, covered)
 
-    def _polygon_hit(self, sample: NDArray, item: NDArray, distance: NDArray) -> tuple:
-        return (
-            sample,
-            distance,
-            np.zeros(len(item)),
-            np.full(len(item), self._bank_m),
-            self._level[item],
-            self._code[item],
-            self._polygon_fine[item],
+    def _metres(self, a: NDArray, b: NDArray) -> NDArray:
+        chord = np.sqrt(_dot(a - b, a - b))
+        if self._radius is None:
+            return chord
+        return 2 * self._radius * np.arcsin(np.minimum(chord / 2, 1))
+
+    def _shore_distance(self, p: NDArray, edge: NDArray) -> NDArray:
+        """The distance of _closest, several times cheaper on the sphere, for the many shores."""
+        a, b = self._shore[edge, 0], self._shore[edge, 1]
+        if self._radius is None:
+            return _closest(p, a, b, None)[0]
+        planes = self._shore_planes[edge]
+        off, past_a, short_of_b = (_dot(p, planes[:, k]) for k in range(3))
+        between = (past_a >= 0) & (short_of_b >= 0) & (past_a + short_of_b > 0)
+        chord = np.sqrt(np.minimum(_dot(p - a, p - a), _dot(p - b, p - b)))
+        sine = np.where(between, abs(off), chord / 2)
+        return np.where(between, 1, 2) * self._radius * np.arcsin(np.minimum(sine, 1))
+
+    def _bank_hits(self, points: NDArray, boxed: NDArray, covered: NDArray) -> Iterator[tuple]:
+        """Distances to shorelines. Neighbouring samples first discard, together, every edge
+        that cannot be the nearest of its body for any of them."""
+        if not len(self._shore):
+            return
+        # A bank cannot dig below a bed already found at the same or a lower surface.
+        need = np.flatnonzero(covered[0] > self._group_level.min())
+        if not need.size:
+            return
+        for width in self._tiles:  # any width gives the same result, only at a different cost
+            cells = np.floor(boxed[need] / width).astype(np.int64)
+            _, tile = np.unique(_Index._key(cells), return_inverse=True)
+            size = np.bincount(tile)
+            if need.size >= _SHARED * len(size):
+                break
+        if need.size < 2 * len(size):  # nothing to share: a cull would only repeat the lookup
+            for row, edge in self._shore_index.pairs(boxed[need]):
+                yield self._banks(points, covered, need[row], edge)
+            return
+        centre = np.stack(
+            [np.bincount(tile, weights=column) / size for column in points[need].T], axis=1
         )
+        if self._radius is not None:
+            centre = _unit(centre)
+        radius = np.zeros(len(size))
+        np.maximum.at(radius, tile, self._metres(points[need], centre[tile]))
+        tiles, edges = [np.empty(0, np.int64)], [np.empty(0, np.int64)]
+        for block, edge in self._shore_index.pairs(centre * self._scale):
+            distance = self._shore_distance(centre[block], edge)
+            near = distance - radius[block] < self._bank_m
+            block, edge, distance = block[near], edge[near], distance[near]
+            body = block * len(self._group_level) + self._shore_group[edge]
+            bodies, body = np.unique(body, return_inverse=True)
+            nearest = np.full(len(bodies), np.inf)
+            np.minimum.at(nearest, body, distance)
+            useful = distance <= nearest[body] + 2 * radius[block] + _TOLERANCE_M
+            tiles.append(block[useful])
+            edges.append(edge[useful])
+        tiles, edges = np.concatenate(tiles), np.concatenate(edges)
+        order = np.argsort(tiles, kind="stable")
+        tiles, edges = tiles[order], edges[order]
+        start = np.searchsorted(tiles, tile, "left")
+        count = np.searchsorted(tiles, tile, "right") - start
+        for row, position in _spans(start, count):
+            yield self._banks(points, covered, need[row], edges[position])
+
+    def _banks(self, points: NDArray, covered: NDArray, sample: NDArray, edge: NDArray) -> tuple:
+        group = self._shore_group[edge]
+        level, fine = self._group_level[group], self._group_fine[group]
+        used = level < covered[fine.astype(np.intp), sample]
+        sample, edge = sample[used], edge[used]
+        level, fine = level[used], fine[used]
+        distance = self._shore_distance(points[sample], edge)
+        near = distance < self._bank_m
+        code = np.zeros(near.sum(), np.uint8)  # sample() never asks for banks
+        return self._shape_hit(sample[near], distance[near], level[near], code, fine[near])
+
+    def _shape_hit(
+        self, sample: NDArray, distance: NDArray, level: NDArray, code: NDArray, fine: NDArray
+    ) -> tuple:
+        wet = np.zeros(len(sample))
+        return sample, distance, wet, np.full(len(sample), self._bank_m), level, code, fine
 
     def apply(self, first: NDArray, second: NDArray, height: NDArray) -> NDArray[np.float64]:
         """Lower encoded height fractions at metres (flat) or lon/lat degrees (sphere)."""
@@ -374,7 +510,7 @@ class WaterConditioner:
         surfaces = np.full((3, x.size), np.inf)
         for start in range(0, x.size, _BATCH):
             points = self._points(x[start : start + _BATCH], y[start : start + _BATCH])
-            for sample, distance, wet, _, surface, code, _ in self._hits(points):
+            for sample, distance, wet, _, surface, code, _ in self._hits(points, banks=False):
                 used = distance <= wet + _TOLERANCE_M
                 np.minimum.at(surfaces, (code[used] - 1, sample[used] + start), surface[used])
         present = np.isfinite(surfaces)
