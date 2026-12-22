@@ -6,7 +6,9 @@ import subprocess
 import pytest
 
 from pixel_world import writer
-from pixel_world.world import WorldDefinition
+from pixel_world.overview import generate_overview
+from pixel_world.regional import Region
+from pixel_world.world import HydrologyDefinition, WorldDefinition, canonical_json
 
 
 def flat(**kwargs):
@@ -102,6 +104,95 @@ def test_corrupt_manifest_and_unsupported_versions_do_not_change_data(tmp_path):
     with pytest.raises(ValueError, match="version"):
         writer.load_project(path)
     assert hashes(path) == before
+
+
+def small(**kwargs):
+    return WorldDefinition(
+        seed=42, geometry="flat", geography="region", width_m=16000, height_m=8000, **kwargs
+    )
+
+
+ENABLED = HydrologyDefinition(model="hierarchical-v1", backbone_resolution=4)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        small(),
+        small(hydrology=ENABLED),
+        WorldDefinition(
+            seed=42, geometry="sphere", geography="world", radius_m=10000, hydrology=ENABLED
+        ),
+    ],
+)
+def test_hydrology_round_trips_through_project_files(tmp_path, definition):
+    writer.create_project(tmp_path / "world", definition)
+    saved = json.loads((tmp_path / "world/world.json").read_bytes())["definition"]
+    assert saved["schema_version"] == 3
+    assert saved["hydrology"] == definition.hydrology.to_dict()
+    assert writer.load_project(tmp_path / "world", expected=definition).definition == definition
+
+
+def test_hydrology_is_disabled_by_default_and_part_of_world_identity():
+    assert small().hydrology == HydrologyDefinition()
+    assert small().hydrology.model == "none"
+    assert small().world_id != small(hydrology=ENABLED).world_id
+    for value in (None, "none", ENABLED.to_dict()):
+        with pytest.raises(ValueError, match="hydrology"):
+            small(hydrology=value)
+
+
+def rewrite_definition(path, change):
+    """Edit the saved definition and re-sign it, so only the changed field can be at fault."""
+    manifest = path / "world.json"
+    data = json.loads(manifest.read_bytes())
+    change(data["definition"])
+    data["world_id"] = hashlib.sha256(canonical_json(data["definition"])).hexdigest()
+    manifest.write_bytes(canonical_json(data))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d.pop("hydrology"),
+        lambda d: d.update(hydrology=None),
+        lambda d: d["hydrology"].pop("limits"),
+        lambda d: d["hydrology"].update(extra=1),
+        lambda d: d["hydrology"].update(model="future"),
+        lambda d: d["hydrology"].update(refinement_factor=2),
+        lambda d: d["hydrology"]["limits"].update(cache_bytes=1),
+    ],
+)
+def test_tampered_or_missing_hydrology_is_rejected_without_changes(tmp_path, change):
+    path = tmp_path / "world"
+    writer.create_project(path, small(hydrology=ENABLED))
+    rewrite_definition(path, change)
+    before = hashes(path)
+    with pytest.raises(ValueError, match="hydrology|definition"):
+        writer.load_project(path)
+    assert hashes(path) == before
+
+
+@pytest.mark.parametrize("schema,version", [(2, "0.7.0"), (3, "0.7.0"), (2, "0.6.0")])
+def test_older_projects_name_their_recorded_generator(tmp_path, schema, version):
+    path = tmp_path / "world"
+    writer.create_project(path, small())
+
+    def age(definition):
+        definition.update(schema_version=schema, generator_version=version)
+        if schema == 2:
+            del definition["hydrology"]
+
+    rewrite_definition(path, age)
+    before = hashes(path)
+    with pytest.raises(ValueError, match=f"generator_version '{version}'.*recorded generator"):
+        writer.load_project(path)
+    with pytest.raises(ValueError, match="recorded generator"):
+        writer.write_overview(path, small(), generate_overview(small()))
+    with pytest.raises(ValueError, match="recorded generator"):
+        writer.write_region(path, small(), Region(0, 0, 8, 8))
+    assert hashes(path) == before
+    assert [p.name for p in tmp_path.iterdir()] == ["world"]
 
 
 def test_definition_identity_is_checked(tmp_path):

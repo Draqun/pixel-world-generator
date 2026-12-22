@@ -5,7 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from pixel_world.coordinates import surface_distance
 from pixel_world.overview import (
+    anchor_distance_m,
     generate_overview,
     geography_field,
     overview_shape,
@@ -254,3 +256,33 @@ def test_overview_pole_edges_have_one_canonical_owner():
         assert overview_to_world(sphere, column, 32) == (0, -90)
     assert world_to_overview(sphere, 120, 90) == (32, 0)
     assert world_to_overview(sphere, -120, -90) == (32, 32)
+
+
+@pytest.mark.parametrize("boundary", ["bounded", "wrap_x"])
+def test_anchor_distance_matches_exhaustive_flat_lattice(boundary):
+    world = replace(flat(boundary=boundary), width_m=900, height_m=500, overview_resolution=9)
+    rows, columns = overview_shape(world)
+    x, y = np.random.default_rng(1).uniform((0, 0), (900, 500), size=(200, 2)).T
+    anchors = [
+        overview_to_world(world, c + 0.5, r + 0.5) for r in range(rows) for c in range(columns)
+    ]
+    dx = abs(x[:, None] - np.array([a[0] for a in anchors]))
+    if boundary == "wrap_x":
+        dx = np.minimum(dx, 900 - dx)
+    expected = np.hypot(dx, y[:, None] - np.array([a[1] for a in anchors])).min(axis=1)
+    assert np.allclose(anchor_distance_m(world, x, y), expected, atol=1e-9)
+
+
+def test_anchor_distance_matches_exhaustive_sphere_lattice():
+    world = WorldDefinition(
+        seed=42, geometry="sphere", geography="world", radius_m=1000, overview_resolution=6
+    )
+    rows, columns = overview_shape(world)
+    points = [(-180, 0), (179.9, 12), (20, 90), (0, -90), (33, 84), (-71, -52), (15, 75)]
+    anchors = [
+        overview_to_world(world, c + 0.5, r + 0.5) for r in range(rows) for c in range(columns)
+    ]
+    for lon, lat in points:
+        expected = min(surface_distance(lon, lat, *a, world.radius_m) for a in anchors)
+        assert anchor_distance_m(world, lon, lat) == pytest.approx(expected, abs=1e-6)
+    assert np.allclose(anchor_distance_m(world, *np.array(anchors).T), 0, atol=1e-6)

@@ -1,27 +1,25 @@
 # World hydrology implementation status
 
-The first two slices provide an internal, bounded global backbone and canonical local refinement. It does not export world water,
-condition terrain or enable `--hydrology` on the CLI. Existing world projects, overviews and
-regional terrain keep their existing formats and bytes. Standalone water is unchanged.
+Worlds created with `--hydrology hierarchical` have a persistent water network, and their overview
+and regional terrain are conditioned to it. Water itself is not exported yet: there is no water
+layer on the overview or in regions. Worlds without hydrology keep their terrain bytes, and
+standalone water is unchanged.
 
-The next slices add water-compatible terrain, optional major-water
-world overviews and detailed regional water. See the
+The next slices add the optional major-water world overview and detailed regional water. See the
 [tracked tasks](../openspec/changes/globally-consistent-water/tasks.md).
 
 ## Definition and publication boundary
 
-`pixel_world.world_water.HydrologyDefinition` is immutable. Its default model is `none`;
-`hierarchical-v1` enables internal backbone and refinement calculation. Its canonical dictionary includes all
+`pixel_world.world.HydrologyDefinition` is immutable. Its default model is `none`;
+`hierarchical-v1` enables the backbone, its refinement and terrain conditioning. Its canonical dictionary includes all
 settings and versioned constants. Loading a dictionary rejects missing/unknown fields, invalid
 units/ranges, unsupported model versions and altered constants. Model identity hashes this full
 definition together with the immutable world definition; coverage, file paths and display mode
 are excluded.
 
-The hydrology definition can round-trip in memory, but is not yet added to saved `world.json`.
-Schema 3, enabled-world persistence, generator-version changes and CLI selection belong to the
-terrain-conditioning slice. The writer explicitly refuses enabled project creation before
-creating a parent directory or touching an existing project. Disabled project creation is
-byte-compatible, including when passed an explicit disabled hydrology definition.
+Schema 3 saves the expanded definition in `world.json`, so `world_id` covers it and the choice
+cannot change later. Creating an enabled project validates the model before any write. Projects
+from older generators are rejected without migration; continue them with their recorded generator.
 
 No generated hydrology snapshot is advertised as a stable public output format. The internal
 snapshot exists for repeatability checks and records its format, model/world identities,
@@ -80,8 +78,8 @@ Ocean geometry is fixed by clipping the backbone triangles at the sea datum and 
 the selected ocean components. Shared intersections use one arithmetic direction per edge.
 Future regional materialization consumes these facets; it cannot infer a new ocean connection
 from local elevations. Coarse islands remain dry, but sub-backbone straits and coastal islands
-are unresolved. Sea-bed conditioning is still required before these facets can be exported
-with regional terrain.
+are unresolved. Conditioning keeps the sea bed below the
+datum inside these facets.
 
 ## Canonical refinement and shared geometry
 
@@ -128,7 +126,36 @@ exact solution of the eventual metre-resolution heightmap.
 The internal query takes face-grid windows in coarse-cell units. It expands them by a fixed
 128 m context, splits wrapped windows and maps spherical edge/corner context onto adjacent
 faces. It returns complete ancestor-owned features touching the canonical working patches;
-regional raster clipping and terrain conditioning are pending later slices.
+regional raster clipping is pending a later slice.
+
+## Overview anchors
+
+Every overview pixel centre is an anchor: its height is fixed by the coarse geography and backbone
+water only, so a region and the overview agree there whichever is exported first. The lattice comes
+from the saved `overview_resolution`, not from exported images.
+
+Finer water therefore keeps clear of anchors. The centreline of a new river stays at least half its
+width plus 1 m away, and a new lake contains no anchor and none within 1 m of its shore. A
+conflicting river is retried once on a bounded detour inside its child cells, then omitted; a
+conflicting lake is omitted. The outcome belongs to the model and never depends on the request.
+Backbone water is exempt because it defines the anchor heights.
+
+This costs detail in small worlds with a dense overview: at 16 km and the default resolution of 512,
+anchors are about 31 m apart, so no new lake of the minimum 4,096 m² fits. Lower
+`--overview-resolution` to keep small lakes. Planetary worlds are practically unaffected.
+
+## Terrain conditioning
+
+`pixel_world.conditioning.WaterConditioner` runs after regional relief and erosion and only lowers
+terrain. Each wet bed is at least one 16-bit height step below its water surface. River banks blend
+back to untouched terrain at twice the channel width from the centreline, at most 128 m; sea and
+lake banks end 128 m from the shore. Beyond that, terrain is identical to an unconditioned world.
+Overlapping constraints take the lowest bed. A surface too low to encode a submerged bed is an
+error, not a dry pixel.
+
+The result depends only on position, original height and canonical geometry, so tiles, crops and
+request order give identical samples. Finer influence fades to zero within 1 m of an anchor.
+Dry ground beside a river may still lie below its surface: conditioning never builds levees.
 
 ## Determinism and resource limits
 
@@ -153,7 +180,7 @@ upstream catchments; excessive requests fail instead of silently reducing detail
 Run the focused regression checks through the existing target:
 
 ```sh
-make test ARGS="tests/test_world_water.py tests/test_water_refinement.py"
+make test ARGS="tests/test_world_water.py tests/test_water_refinement.py tests/test_conditioning.py tests/test_world_terrain_water.py"
 ```
 
 Tests cover definition round trips, no-write rejection, shared geometry, physical area, ocean-free

@@ -6,11 +6,14 @@ from dataclasses import asdict, dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from pixel_world.coordinates import MAX_SCALE_ERROR, projection_scale_error
+from pixel_world.conditioning import WaterConditioner, water_model
+from pixel_world.coordinates import FACES, MAX_SCALE_ERROR, projection_scale_error
 from pixel_world.erosion import SWEEPS, erode
-from pixel_world.overview import ROW_BATCH, geography_field, overview_shape
+from pixel_world.overview import ROW_BATCH, geography_field, overview_shape, water_metadata
 from pixel_world.seeds import step_rng
+from pixel_world.water_refinement import WaterWindow, query_water
 from pixel_world.world import WorldDefinition, finite
+from pixel_world.world_water import WorldBackbone
 
 MAX_REGION_SAMPLES = 1_048_576
 MAX_COORDINATE_M = 2**50
@@ -154,7 +157,11 @@ def _terrain_field(world: WorldDefinition, first: NDArray, second: NDArray) -> N
 
 
 def terrain_samples(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray[np.uint16]:
-    """Un-eroded uint16 terrain at metres (flat) or longitude/latitude degrees (sphere)."""
+    """Raw uint16 terrain at metres (flat) or longitude/latitude degrees (sphere).
+
+    Never eroded or water-conditioned, even for hydrology-enabled worlds: refinement routes
+    water over this field, so conditioning it would define the water in terms of itself.
+    """
     return np.rint(_terrain_field(world, first, second) * 65535).astype(np.uint16)
 
 
@@ -221,6 +228,61 @@ def _positions(world: WorldDefinition, region: Region, x: NDArray, y: NDArray) -
     return longitude, np.rad2deg(np.arctan2(c, np.hypot(a, b)))
 
 
+def water_windows(
+    world: WorldDefinition, base: WorldBackbone, region: Region
+) -> tuple[WaterWindow, ...]:
+    """Backbone-cell boxes holding every requested pixel centre; query_water adds context."""
+    columns, rows = base.mesh.layout.columns, base.mesh.layout.rows
+    if world.geometry == "flat":
+        west = region.x_m % world.width_m if world.boundary == "wrap_x" else region.x_m
+        x0 = west / world.width_m * columns
+        x1 = (west + region.width) / world.width_m * columns
+        x1 = min(x1, x0 + columns if world.boundary == "wrap_x" else columns)
+        y0 = region.y_m / world.height_m * rows
+        y1 = min((region.y_m + region.height) / world.height_m * rows, rows)
+        return (WaterWindow("flat", x0, y0, x1, y1),)
+    # The projection bends a rectangle, so bound the actual pixel positions on each cube face.
+    faces = sorted(FACES)
+    frames = np.asarray([FACES[face] for face in faces], dtype=float)  # normal, right, down
+    low, high = np.full((6, 2), np.inf), np.full((6, 2), -np.inf)
+    x = region.x_m + np.arange(region.width, dtype=float) + 0.5
+    for start in range(0, region.height, ROW_BATCH):
+        y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
+        lon, lat = map(np.deg2rad, _positions(world, region, x[None, :], y[:, None]))
+        cosine = np.cos(lat)
+        direction = np.stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)), axis=-1)
+        direction = direction.reshape(-1, 3)
+        owner = (direction @ frames[:, 0].T).argmax(axis=1)
+        for i in np.unique(owner):
+            normal, right, down = frames[i]
+            mine = direction[owner == i]
+            local = np.stack((mine @ right, mine @ down), axis=1) / (mine @ normal)[:, None]
+            cell = (1 + local) * (columns, rows) / 2
+            low[i] = np.minimum(low[i], cell.min(axis=0))
+            high[i] = np.maximum(high[i], cell.max(axis=0))
+    margin = 1e-6  # positive extent for a single row or column of pixels
+    low = np.maximum(low - margin, 0)
+    high = np.minimum(high + margin, (columns, rows))
+    return tuple(
+        WaterWindow(face, float(a), float(b), float(c), float(d))
+        for face, (a, b), (c, d) in zip(faces, low, high, strict=True)
+        if a < c
+    )
+
+
+def _condition_water(world: WorldDefinition, region: Region, height: NDArray) -> None:
+    """Lower cropped height fractions in place around the water of the finest saved scale."""
+    base, cells = water_model(world)
+    water = query_water(base, water_windows(world, base, region), cells)
+    conditioner = WaterConditioner(base, water, cells)
+    x = region.x_m + np.arange(region.width, dtype=float) + 0.5
+    for start in range(0, region.height, ROW_BATCH):
+        y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
+        first, second = _positions(world, region, x[None, :], y[:, None])
+        target = height[start : start + len(y)]
+        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1))
+
+
 def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16]:
     """Generate only the requested grid and proven context; never depend on project coverage."""
     halo, _ = region_context(world, region)
@@ -258,6 +320,8 @@ def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16
             original = _terrain_field(world, first, second)
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
+    if world.hydrology.model != "none":
+        _condition_water(world, region, height)
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 
@@ -327,10 +391,5 @@ def region_metadata(world: WorldDefinition, region: Region, *, water: str = "non
             "anchor_displacement_gated": True,
         },
         "omitted_layers": ["water", "biomes", "settlements", "roads", "borders"],
-        "water": {
-            "status": "omitted",
-            "coverage": None,
-            "resolution_m": None,
-            "exact_global_drainage": False,
-        },
+        "water": water_metadata(world, refined=True),
     }

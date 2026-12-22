@@ -1,94 +1,21 @@
-"""Bounded world hydrology primitives; enabled project export is not yet available."""
+"""Bounded world hydrology primitives; water layers are not exported yet."""
 
-import hashlib
 import heapq
 import math
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
-from pixel_world.world import WorldDefinition, canonical_json, finite
+from pixel_world.world import (
+    LIMITS,
+    HydrologyDefinition,
+    WorldDefinition,
+    finite,
+)
 
 FACE_ORDER = ("+x", "-x", "+y", "-y", "+z", "-z")
-
-LIMITS = {
-    "backbone_cells": 1_048_576,
-    "backbone_vertices": 1_048_576,
-    "geometry_vertices": 1_048_576,
-    "refinement_patches": 65_536,
-    "refinement_windows": 64,
-    "cache_bytes": 64 * 1024 * 1024,
-}
-
-
-@dataclass(frozen=True)
-class HydrologyDefinition:
-    model: str = "none"
-    backbone_resolution: int = 64
-    finest_cell_span_m: float = 64.0
-    max_refinement_depth: int = 16
-    min_river_area_m2: float = 1_000_000.0
-    min_lake_area_m2: float = 4096.0
-    min_lake_depth_m: float = 0.5
-    major_river_area_m2: float = 1_000_000_000.0
-    major_lake_area_m2: float = 1_000_000.0
-    max_channel_width_m: float = 64.0
-
-    def __post_init__(self) -> None:
-        if self.model not in ("none", "hierarchical-v1"):
-            raise ValueError("unsupported hydrology model; use a compatible generator")
-        for name, low, high in (
-            ("backbone_resolution", 2, 8192),
-            ("max_refinement_depth", 0, 16),
-        ):
-            value = getattr(self, name)
-            if type(value) is not int or not low <= value <= high:
-                raise ValueError(f"{name} must be an integer in [{low}, {high}]")
-        for field in fields(self):
-            if field.name in ("model", "backbone_resolution", "max_refinement_depth"):
-                continue
-            value = getattr(self, field.name)
-            finite(value, field.name)
-            if value <= 0:
-                raise ValueError(f"{field.name} must be positive")
-            object.__setattr__(self, field.name, float(value))
-        if not 1 <= self.max_channel_width_m <= 64:
-            raise ValueError("max_channel_width_m must be in [1, 64] metres")
-        if self.major_river_area_m2 < self.min_river_area_m2:
-            raise ValueError("major_river_area_m2 must not be below min_river_area_m2")
-        if self.major_lake_area_m2 < self.min_lake_area_m2:
-            raise ValueError("major_lake_area_m2 must not be below min_lake_area_m2")
-
-    def to_dict(self) -> dict:
-        """Expand versioned constants as well as validated settings for canonical serialization."""
-        return asdict(self) | {
-            "refinement_factor": 4,
-            "bank_width_factor": 2,
-            "max_bank_span_m": 128,
-            "anchor_clearance_m": 1,
-            "lake_bank_fraction": 0.0625,
-            "width_area_scale_m2": 1_000_000,
-            "limits": dict(LIMITS),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "HydrologyDefinition":
-        """Reject incomplete, future or tampered model definitions without filling defaults."""
-        if not isinstance(data, dict) or set(data) != set(cls().to_dict()):
-            raise ValueError("incomplete or unknown hydrology definition fields")
-        names = {field.name for field in fields(cls)}
-        definition = cls(**{name: data[name] for name in sorted(names)})
-        if canonical_json(definition.to_dict()) != canonical_json(data):
-            raise ValueError("unsupported hydrology constants; use a compatible generator")
-        return definition
-
-    def model_id(self, world: WorldDefinition) -> str:
-        """Identity excludes coverage, paths and presentation, just like world identity."""
-        return hashlib.sha256(
-            canonical_json({"world": world.to_dict(), "hydrology": self.to_dict()})
-        ).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -513,14 +440,14 @@ def backbone_features(
         indices = members
         width = 0.0
         if kind == "river":
-            i = members[0]
-            indices = (i, int(drainage.targets[i]))
-            area = float(drainage.accumulation_m2[i])
-            width = min(settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
-        elif kind in ("world-outlet", "terminal-basin"):
-            area = float(drainage.accumulation_m2[members[0]])
-        else:
+            indices = (members[0], int(drainage.targets[members[0]]))
+        if kind in ("sea", "lake"):
             area = float(mesh.areas_m2[list(members)].sum())
+        else:
+            area = float(drainage.accumulation_m2[members[0]])
+        # An outlet carrying a river keeps it wet from the last cell centre to the map edge.
+        if kind == "river" or (kind == "world-outlet" and area >= settings.min_river_area_m2):
+            width = min(settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
         route_points = [mesh.positions[i] for i in indices]
         route_ids = [mesh.cell_ids[i] for i in indices]
         surfaces = [float(drainage.surface_m[i]) for i in indices]
@@ -614,6 +541,7 @@ class WorldBackbone:
 
 def generate_backbone(world: WorldDefinition, settings: HydrologyDefinition) -> WorldBackbone:
     """Sample the saved coarse geography and solve the complete bounded graph, without I/O."""
+    settings.require_match(world)
     from pixel_world.overview import geography_field
     from pixel_world.seeds import step_rng
 

@@ -19,9 +19,9 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 ## 3. Water-compatible terrain and versioned enabled worlds
 
-- [ ] 3.1 Add coordinate-defined channel/basin conditioning after existing erosion with bounded influence, common vertical encoding and protected overview anchors; verify an obstructing hill, positive post-quantization sea/river/lake depth, flat lake surfaces, inherited river crossing an anchor, backbone-only anchor ownership, fine tributary detour/exclusion and exclusion of anchors inside new lake polygons and unchanged terrain outside influence.
-- [ ] 3.2 Integrate the fully reproducible model into enabled world creation and terrain sampling, bump generator/schema versions and reject incompatible saved projects; verify overview-anchor agreement, partition/overlap/wrap/spherical continuity, reopened/cache-free terrain hashes and identical terrain with water shown or hidden, while preserving disabled/standalone pixel fixtures.
-- [ ] 3.3 Expose validated --hydrology selection in world-create and describe model readiness in world-info and generated project guides; verify executable creation examples, disabled defaults, unsupported model/no-write failures and deliberate version-bearing fixture changes, and document that old projects require their recorded generator.
+- [x] 3.1 Add coordinate-defined channel/basin conditioning after existing erosion with bounded influence, common vertical encoding and protected overview anchors; verify an obstructing hill, positive post-quantization sea/river/lake depth, flat lake surfaces, inherited river crossing an anchor, backbone-only anchor ownership, fine tributary detour/exclusion and exclusion of anchors inside new lake polygons and unchanged terrain outside influence.
+- [x] 3.2 Integrate the fully reproducible model into enabled world creation and terrain sampling, bump generator/schema versions and reject incompatible saved projects; verify overview-anchor agreement, partition/overlap/wrap/spherical continuity, reopened/cache-free terrain hashes and identical terrain with water shown or hidden, while preserving disabled/standalone pixel fixtures.
+- [x] 3.3 Expose validated --hydrology selection in world-create and describe model readiness in world-info and generated project guides; verify executable creation examples, disabled defaults, unsupported model/no-write failures and deliberate version-bearing fixture changes, and document that old projects require their recorded generator.
 
 ## 4. Optional major-water overview presentation
 

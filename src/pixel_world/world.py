@@ -3,7 +3,7 @@
 import hashlib
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 
 from pixel_world import __version__
 
@@ -25,6 +25,90 @@ def canonical_json(value: object) -> bytes:
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
+LIMITS = {
+    "backbone_cells": 1_048_576,
+    "backbone_vertices": 1_048_576,
+    "geometry_vertices": 1_048_576,
+    "refinement_patches": 65_536,
+    "refinement_windows": 64,
+    "cache_bytes": 64 * 1024 * 1024,
+}
+
+
+@dataclass(frozen=True)
+class HydrologyDefinition:
+    model: str = "none"
+    backbone_resolution: int = 64
+    finest_cell_span_m: float = 64.0
+    max_refinement_depth: int = 16
+    min_river_area_m2: float = 1_000_000.0
+    min_lake_area_m2: float = 4096.0
+    min_lake_depth_m: float = 0.5
+    major_river_area_m2: float = 1_000_000_000.0
+    major_lake_area_m2: float = 1_000_000.0
+    max_channel_width_m: float = 64.0
+
+    def __post_init__(self) -> None:
+        if self.model not in ("none", "hierarchical-v1"):
+            raise ValueError("unsupported hydrology model; use a compatible generator")
+        for name, low, high in (
+            ("backbone_resolution", 2, 8192),
+            ("max_refinement_depth", 0, 16),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer in [{low}, {high}]")
+        for item in fields(self):
+            if item.name in ("model", "backbone_resolution", "max_refinement_depth"):
+                continue
+            value = getattr(self, item.name)
+            finite(value, item.name)
+            if value <= 0:
+                raise ValueError(f"{item.name} must be positive")
+            object.__setattr__(self, item.name, float(value))
+        if not 1 <= self.max_channel_width_m <= 64:
+            raise ValueError("max_channel_width_m must be in [1, 64] metres")
+        if self.major_river_area_m2 < self.min_river_area_m2:
+            raise ValueError("major_river_area_m2 must not be below min_river_area_m2")
+        if self.major_lake_area_m2 < self.min_lake_area_m2:
+            raise ValueError("major_lake_area_m2 must not be below min_lake_area_m2")
+
+    def to_dict(self) -> dict:
+        """Expand versioned constants as well as validated settings for canonical serialization."""
+        return asdict(self) | {
+            "refinement_factor": 4,
+            "bank_width_factor": 2,
+            "max_bank_span_m": 128,
+            "anchor_clearance_m": 1,
+            "lake_bank_fraction": 0.0625,
+            "width_area_scale_m2": 1_000_000,
+            "limits": dict(LIMITS),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "HydrologyDefinition":
+        """Reject incomplete, future or tampered model definitions without filling defaults."""
+        if not isinstance(data, dict) or set(data) != set(cls().to_dict()):
+            raise ValueError("incomplete or unknown hydrology definition fields")
+        names = {field.name for field in fields(cls)}
+        definition = cls(**{name: data[name] for name in sorted(names)})
+        if canonical_json(definition.to_dict()) != canonical_json(data):
+            raise ValueError("unsupported hydrology constants; use a compatible generator")
+        return definition
+
+    def require_match(self, world: "WorldDefinition") -> None:
+        """An enabled world owns its model; separate settings only apply to disabled worlds."""
+        if world.hydrology.model != "none" and self != world.hydrology:
+            raise ValueError("hydrology settings differ from the ones recorded in the world")
+
+    def model_id(self, world: "WorldDefinition") -> str:
+        """Identity excludes coverage, paths and presentation, just like world identity."""
+        self.require_match(world)
+        return hashlib.sha256(
+            canonical_json({"world": world.to_dict(), "hydrology": self.to_dict()})
+        ).hexdigest()
+
+
 @dataclass(frozen=True)
 class WorldDefinition:
     seed: int
@@ -40,16 +124,19 @@ class WorldDefinition:
     sea_level_m: float = 80.0
     overview_resolution: int = 512
     parameters: tuple[tuple[str, int | float], ...] = ()
-    schema_version: int = 2
+    schema_version: int = 3
     coordinate_version: int = 1
     generator_version: str = __version__
+    hydrology: HydrologyDefinition = field(default_factory=HydrologyDefinition)
 
     def __post_init__(self) -> None:
-        for name, version in (("schema_version", 2), ("coordinate_version", 1)):
+        for name, version in (("schema_version", 3), ("coordinate_version", 1)):
             if type(getattr(self, name)) is not int or getattr(self, name) != version:
                 raise ValueError(f"unsupported {name}; use a compatible generator")
         if self.generator_version != __version__:
             raise ValueError("unsupported generator_version; use the project's recorded generator")
+        if not isinstance(self.hydrology, HydrologyDefinition):
+            raise ValueError("hydrology must be a HydrologyDefinition")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("seed must be a non-negative integer")
         if self.extent not in ("world", "region"):
@@ -102,7 +189,7 @@ class WorldDefinition:
 
     def to_dict(self) -> dict:
         """Generation-defining state only; paths and coverage are deliberately excluded."""
-        return asdict(self)
+        return asdict(self) | {"hydrology": self.hydrology.to_dict()}
 
     @property
     def world_id(self) -> str:

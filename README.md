@@ -16,8 +16,8 @@ The interactive terminal form continues to generate standalone maps.
 
 See [the roadmap](docs/roadmap.md), [planning decisions](openspec/roadmap.md) and
 [world project proposal](openspec/changes/archive/2026-11-16-planetary-world-regions/proposal.md).
-World-linked water has an [internal backbone and canonical refinement](docs/world-hydrology.md);
-water-compatible terrain is still pending before export support and the remaining stages: biomes,
+World-linked water is opt-in: [hydrology](docs/world-hydrology.md) conditions the terrain of
+enabled worlds, but water layers are not exported yet. The remaining stages follow: biomes,
 settlements, roads and bridges, then borders. Existing downstream proposals target single maps.
 
 ## Usage
@@ -137,7 +137,8 @@ A project contains:
 
 - `world.json`: the immutable definition and its SHA-256 `world_id`. It records the seed,
   generator/schema/coordinate versions, geometry, metre dimensions or radius, starting extent and geography,
-  vertical minimum/range, absolute sea datum, overview resolution and numeric generation parameters.
+  vertical minimum/range, absolute sea datum, overview resolution, numeric generation parameters
+  and the fully expanded hydrology definition (`model` is `none` unless enabled).
   Numeric parameters remain reserved configuration; the current coarse field has fixed, versioned rules.
 - `coverage.json`: separately versioned, canonically ordered completed areas and relative artifact
   paths with SHA-256 hashes. Adding coverage checks completed artifact hashes, preserves existing
@@ -293,10 +294,11 @@ only their recorded generator version changes.
 
 ### Shared terrain and regional export
 
-Generator 0.7.0 exposes the regional API through world commands and explicitly records omitted
-water coverage and resolution. Use a new project: saved 0.5.0/0.6.0 projects require their recorded
-generator. Coarse geography samples, regional terrain algorithms and legacy standalone
-terrain/water pixel bytes remain unchanged; recorded version and water metadata change deliberately.
+Generator 0.7.0 exposed the regional API through world commands and explicitly records omitted
+water coverage and resolution. Generator 0.8.0 adds schema 3 with the saved hydrology definition.
+Use a new project: saved 0.7.0 and older projects require their recorded generator and are not
+migrated. Terrain of worlds without hydrology and legacy standalone terrain/water pixel bytes remain
+unchanged; recorded versions, world identity and `world.json` change deliberately.
 
 ```python
 from pathlib import Path
@@ -411,6 +413,31 @@ without erosion took 0.83–1.39 s, and 512² with four erosion iterations took 
 16-km and 16-million-metre flat worlds and a sphere at a cube
 face seam. These are measurements, not hardware-independent limits. Tests instrument sampling
 batch sizes to verify allocation is independent of total physical world area.
+
+### World hydrology
+
+`world-create` accepts `--hydrology none` (default) or `--hydrology hierarchical`, which saves model
+`hierarchical-v1` with its default settings. The choice is part of the world identity and cannot be
+changed later. `world-info` reports the model, its identity and whether terrain is conditioned.
+
+```sh
+make world-create PROJECT=out/water-sphere \
+  ARGS="--seed 42 --geometry sphere --geography world --radius-m 6371000 --hydrology hierarchical"
+make world-info PROJECT=out/water-sphere
+make world-create PROJECT=out/water-flat \
+  ARGS="--seed 42 --geometry flat --geography region --width-m 16000 --height-m 16000 --hydrology hierarchical"
+make world-info PROJECT=out/water-flat
+```
+
+Limits of this stage:
+
+- Terrain of enabled worlds is water-conditioned. No water layer is exported yet: neither major
+  water on the overview nor a regional `water.png`. The water is omitted, not absent from the world.
+- Drainage areas are model estimates on a bounded graph, not exact metre-scale catchments. Features
+  below the 64 m finest routing span are unresolved.
+- Creation fails before writing if the world is too large to reach that span in 16 refinements,
+  the backbone exceeds 1,048,576 cells or vertices, or the sea datum is less than one height step
+  above the encoded minimum.
 
 ### World commands and location selection
 

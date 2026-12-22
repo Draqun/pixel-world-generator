@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -271,6 +272,61 @@ def test_python_water_requests_fail_before_generation(tmp_path, monkeypatch, wat
     assert hashes(tmp_path) == before
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--hydrology", "coarse"],
+        ["--hydrology", "hierarchical-v1"],
+        ["--hydrology", "hierarchical", "--height-range-m", "100000000"],
+    ],
+)
+def test_create_rejected_hydrology_writes_nothing(capsys, tmp_path, extra):
+    path = tmp_path / "parent" / "world"
+    args = "--seed 42 --geometry flat --geography region --width-m 16000 --height-m 16000"
+    with pytest.raises(SystemExit):
+        main(["world-create", "--project", str(path), *args.split(), *extra])
+    assert not path.parent.exists()
+
+
+def test_world_info_defaults_to_disabled_hydrology(capsys, tmp_path):
+    create(capsys, tmp_path / "world")
+    info = command(capsys, "world-info", tmp_path / "world")
+    assert info["definition"]["hydrology"]["model"] == "none"
+    assert info["hydrology"]["model"] == "none"
+    assert info["hydrology"]["model_id"] is None
+    assert info["hydrology"]["terrain_conditioning"] is False
+
+
+def readme_hydrology_args():
+    readme = Path("README.md").read_text(encoding="utf-8")
+    return re.findall(r'ARGS="(--seed [^"]*--hydrology hierarchical)"', readme)
+
+
+@pytest.mark.parametrize("args", readme_hydrology_args(), ids=["sphere", "flat"])
+def test_readme_hydrology_examples_run(tmp_path, args):
+    def make(target, extra=""):
+        result = subprocess.run(
+            ["make", "--no-print-directory", "-s", target, f"PROJECT={tmp_path / 'w'}", extra],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(result.stdout)
+
+    created = make("world-create", f"ARGS={args}")
+    info = make("world-info")
+    assert info["world_id"] == created["world_id"]
+    world = load_project(tmp_path / "w").definition
+    assert info["hydrology"] == {
+        "model": "hierarchical-v1",
+        "model_id": world.hydrology.model_id(world),
+        "terrain_conditioning": True,
+        "drainage_area": "model-estimated",
+        "exact_global_drainage": False,
+        "water_layers": "not exported yet (overview major water, regional water.png)",
+    }
+
+
 def test_world_help_lists_commands(capsys):
     assert main(["--help"]) == 0
     text = capsys.readouterr().out
@@ -343,13 +399,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "b564dd20aa4b93a0214f212091e334865fbd9f781cf4a1586a6c8ce4e84bbfce"
+        "831bc99cc17b4cab7e2f7304ceb1e197650e2d42b4de68e6111da034fc2f781c"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "223f70b2f899a7aeb64b9ed3825723136e3dcafb7f97f3c984e26ec8fd7155f3"
+    assert digest.hexdigest() == "0b3cd65bc59591d6a0259e48613d89903bd4ddfa4b4dad43104a8aaab36d60a8"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])

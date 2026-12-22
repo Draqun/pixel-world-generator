@@ -16,10 +16,11 @@ from pixel_world.overview import (
     overview_to_world,
 )
 from pixel_world.regional import Region, region_context, regional_controls
-from pixel_world.world import WorldDefinition
+from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.writer import create_project, load_project, write_overview, write_region
 
 PROJECT_OPTION = typer.Option(..., "--project")
+HYDROLOGY_MODELS = {"none": "none", "hierarchical": "hierarchical-v1"}
 
 
 def world_create(
@@ -42,11 +43,15 @@ def world_create(
     erosion_iterations: int = 0,
     erosion_strength: float = 0.02,
     erosion_talus: float = 0.01,
+    hydrology: str = typer.Option("none", "--hydrology", help="none or hierarchical"),
 ) -> None:
     """Create a new saved world definition without generating any rasters."""
     try:
+        if hydrology not in HYDROLOGY_MODELS:
+            raise ValueError("unsupported hydrology; use none or hierarchical")
         definition = WorldDefinition(
             seed=seed,
+            hydrology=HydrologyDefinition(model=HYDROLOGY_MODELS[hydrology]),
             geometry=geometry,
             geography=geography,
             extent=extent,
@@ -81,9 +86,19 @@ def world_info(project: Path = PROJECT_OPTION) -> None:
         state = load_project(project)
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
+    world = state.definition
+    enabled = world.hydrology.model != "none"
     typer.echo(
         json.dumps(
             {
+                "hydrology": {
+                    "model": world.hydrology.model,
+                    "model_id": world.hydrology.model_id(world) if enabled else None,
+                    "terrain_conditioning": enabled,
+                    "drainage_area": "model-estimated" if enabled else None,
+                    "exact_global_drainage": False,
+                    "water_layers": "not exported yet (overview major water, regional water.png)",
+                },
                 "world_id": state.definition.world_id,
                 "definition": state.definition.to_dict(),
                 "coverage": [asdict(record) for record in state.coverage],
@@ -168,7 +183,7 @@ def region_export(
     anchor_lon: float | None = None,
     anchor_lat: float | None = None,
     water: str = typer.Option(
-        "none", help="Only none is available; world-linked drainage is unavailable"
+        "none", help="Only none is available; water layers are not exported yet"
     ),
 ) -> None:
     """Export terrain on a saved world's fixed grid, without generating regional water."""
