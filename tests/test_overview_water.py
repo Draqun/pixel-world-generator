@@ -22,6 +22,7 @@ from pixel_world.world_overview_water import (
     overview_water_document,
     overview_water_preview,
     overview_water_raster,
+    river_thresholds,
 )
 from pixel_world.writer import create_project, load_project, write_overview, write_region
 
@@ -38,7 +39,8 @@ def make(topology, **settings):
         "model": "hierarchical-v1",
         "backbone_resolution": 8 if sphere else 16,
         "min_river_area_m2": 100_000,
-        "major_river_area_m2": 1_000_000 if sphere else 500_000,
+        "major_river_cells": 8 if sphere else 2,  # about 1 km2 and 0.5 km2 of backbone cells
+        "major_system_cells": 8 if sphere else 2,  # no system filtering beyond the river's own
         "major_lake_area_m2": 100_000,
     } | settings
     size = (
@@ -47,7 +49,7 @@ def make(topology, **settings):
         else {"geometry": "flat", "width_m": 8000.0, "height_m": 8000.0, "boundary": topology}
     )
     return WorldDefinition(
-        seed=1 if sphere else 5,
+        seed=3,
         geography="world",
         overview_resolution=32,
         hydrology=HydrologyDefinition(**hydrology),
@@ -98,14 +100,11 @@ def test_thresholds_filter_presentation_and_never_leave_dangling_references(topo
     world = make(topology)
     settings = world.hydrology
     base, cells = water_model(world)
+    river_area = river_thresholds(base)["major_river_drainage_area_m2"]
     physical = {f.feature_id: f for cell in cells for f in cell.inherited}
     major = major_water(world)
     shown = {f.feature_id for f in major.features}
-    hidden = {
-        key
-        for key, f in physical.items()
-        if f.width_m > 0 and f.area_m2 < settings.major_river_area_m2
-    }
+    hidden = {key for key, f in physical.items() if f.width_m > 0 and f.area_m2 < river_area}
     assert hidden and not hidden & shown  # still in the model, only filtered from the image
     assert dict(major.omitted)["river"] == len(hidden)
     for key, feature in physical.items():
@@ -114,7 +113,7 @@ def test_thresholds_filter_presentation_and_never_leave_dangling_references(topo
         elif feature.kind == "lake":
             assert (key in shown) == (feature.area_m2 >= settings.major_lake_area_m2)
         elif feature.width_m > 0:
-            assert (key in shown) == (feature.area_m2 >= settings.major_river_area_m2)
+            assert (key in shown) == (feature.area_m2 >= river_area)
 
     document = overview_water_document(world, major)
     records = {record["id"]: record for record in document["features"]}
@@ -431,7 +430,7 @@ def node_pixel(world, base, index):
 
 def test_major_paths_through_selected_lakes_are_unbroken():
     world = replace(
-        make("sphere", backbone_resolution=8, major_river_area_m2=500_000),
+        make("sphere", backbone_resolution=8, major_river_cells=4, major_system_cells=4),
         seed=3,
         overview_resolution=256,
     )
@@ -442,7 +441,9 @@ def test_major_paths_through_selected_lakes_are_unbroken():
     drainage = base.drainage
     checked = 0
     for i, j in enumerate(drainage.targets):
-        large = drainage.accumulation_m2[i] >= world.hydrology.major_river_area_m2
+        large = (
+            drainage.accumulation_m2[i] >= river_thresholds(base)["major_river_drainage_area_m2"]
+        )
         if j < 0 or not large or drainage.sea[i]:
             continue
         ends = labels[node_pixel(world, base, i)], labels[node_pixel(world, base, j)]
@@ -490,7 +491,7 @@ def test_terminal_basin_is_listed_as_the_end_of_a_major_river(monkeypatch):
     monkeypatch.setattr("pixel_world.overview.geography_field", all_above_sea)
     water_model.cache_clear()
     try:
-        world = make("sphere", major_river_area_m2=600_000)
+        world = make("sphere", major_river_cells=5, major_system_cells=5)
         major = major_water(world)
         records = {r["id"]: r for r in overview_water_document(world, major)["features"]}
     finally:

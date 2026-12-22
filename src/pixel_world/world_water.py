@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
 from pixel_world.world import (
+    BACKBONE_LAKE_DEPTH_RANGE_FRACTION,
     LIMITS,
     HydrologyDefinition,
     WorldDefinition,
@@ -220,6 +221,8 @@ def solve_backbone(
     ground_m: NDArray,
     sea_level_m: float,
     settings: HydrologyDefinition,
+    *,
+    height_range_m: float = math.inf,
 ) -> BackboneDrainage:
     """Route a whole bounded graph; only actual world outlets seed priority-flood."""
     finite(sea_level_m, "sea_level_m")
@@ -229,7 +232,15 @@ def solve_backbone(
         raise ValueError("ground must contain one finite elevation per backbone cell")
     ground = ground.astype(np.float64, copy=True)
     below_groups = _components(mesh, ground < sea_level_m)
-    ocean_groups = tuple(group for group in below_groups if mesh.boundary[list(group)].any())
+    # A bounded world's sea reaches a real edge; a closed one can also hold large inland oceans.
+    least = math.inf
+    if mesh.topology != "bounded":
+        least = settings.min_sea_share * mesh.areas_m2.sum()
+    ocean_groups = tuple(
+        group
+        for group in below_groups
+        if mesh.boundary[list(group)].any() or mesh.areas_m2[list(group)].sum() >= least
+    )
     if not ocean_groups and below_groups and mesh.topology != "bounded":
         ocean_groups = (
             min(
@@ -269,11 +280,19 @@ def solve_backbone(
     rank[order] = np.arange(size)
     lake = np.zeros(size, dtype=bool)
     lake_groups = []
+    # Shallower depressions are crossed by rivers instead; fine lakes keep min_lake_depth_m.
+    lake_depth = max(
+        settings.min_lake_depth_m,
+        min(
+            settings.min_backbone_lake_depth_m,
+            BACKBONE_LAKE_DEPTH_RANGE_FRACTION * height_range_m,
+        ),
+    )
     for group in _components(mesh, ~sea & (surface > ground), surface):
         indices = list(group)
         if (
             mesh.areas_m2[indices].sum() >= settings.min_lake_area_m2
-            and np.max(surface[indices] - ground[indices]) >= settings.min_lake_depth_m
+            and np.max(surface[indices] - ground[indices]) >= lake_depth
         ):
             lake[indices] = True
             lake_groups.append(group)
@@ -554,10 +573,12 @@ def generate_backbone(world: WorldDefinition, settings: HydrologyDefinition) -> 
     else:
         first = np.minimum(mesh.positions[:, 0], np.nextafter(world.width_m, 0))
         second = np.minimum(mesh.positions[:, 1], np.nextafter(world.height_m, 0))
-    # Hydrology routes the existing geography; the solver itself is deterministic and RNG-free.
+    # Hydrology routes the world's own geography; the solver is deterministic and RNG-free.
     height = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
     ground = world.height_min_m + height * world.height_range_m
-    drainage = solve_backbone(mesh, ground, world.sea_level_m, settings)
+    drainage = solve_backbone(
+        mesh, ground, world.sea_level_m, settings, height_range_m=world.height_range_m
+    )
     oceans = ocean_polygons(mesh, drainage, world.sea_level_m)
     remaining = LIMITS["geometry_vertices"] - sum(len(p.vertices) for p in oceans)
     features = backbone_features(mesh, drainage, settings, vertex_budget=remaining)

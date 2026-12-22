@@ -1,4 +1,4 @@
-"""Fractal gradient (Perlin-style) noise, vectorised."""
+"""Fractal gradient (Perlin-style) and coordinate-keyed value noise, vectorised."""
 
 import numpy as np
 from numpy.typing import NDArray
@@ -43,3 +43,36 @@ def fbm(seed: int, size: int, octaves: int, step: str = "noise") -> NDArray[np.f
         norm += amplitude
         amplitude *= 0.5
     return total / norm
+
+
+def _hash_noise(indices: tuple, salt: np.uint64) -> NDArray[np.float64]:
+    key = np.full(np.broadcast_shapes(*(i.shape for i in indices)), salt, dtype=np.uint64)
+    with np.errstate(over="ignore"):
+        for index, prime in zip(
+            indices, (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9), strict=False
+        ):
+            key ^= index.astype(np.uint64) * np.uint64(prime)
+        key ^= key >> np.uint64(30)
+        key *= np.uint64(0xBF58476D1CE4E5B9)
+        key ^= key >> np.uint64(27)
+        key *= np.uint64(0x94D049BB133111EB)
+        key ^= key >> np.uint64(31)
+    return (key >> np.uint64(11)).astype(np.float64) / 2**52 - 1
+
+
+def value_noise(coordinates: tuple, salt: np.uint64, period: int | None) -> NDArray:
+    """Smooth noise in [-1, 1] at lattice coordinates; `period` wraps the first axis."""
+    lower = tuple(np.floor(c).astype(np.int64) for c in coordinates)
+    blends = tuple(
+        (c - i) ** 2 * (3 - 2 * (c - i)) for c, i in zip(coordinates, lower, strict=True)
+    )
+    noise = np.zeros_like(coordinates[0])
+    for corner in range(2 ** len(coordinates)):
+        indices, weight = [], np.ones_like(noise)
+        for axis, (index, blend) in enumerate(zip(lower, blends, strict=True)):
+            upper = (corner >> axis) & 1
+            value = index + upper
+            indices.append(value % period if axis == 0 and period is not None else value)
+            weight *= blend if upper else 1 - blend
+        noise += weight * _hash_noise(tuple(indices), salt)
+    return noise

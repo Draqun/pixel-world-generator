@@ -72,7 +72,7 @@ Proposed v1 constants/defaults (implementation decisions, adjustable during revi
 | Maximum refinement depth | 16 | Reject worlds that cannot reach the target within this depth |
 | Minimum river drainage estimate | 1,000,000 m² | Physical feature selection |
 | Minimum lake area / retained depth | 4,096 m² / 0.5 m | Physical feature selection |
-| Minimum depth of a coarse backbone lake | 8 m | Shallower coarse depressions are crossed by rivers |
+| Minimum depth of a coarse backbone lake | 8 m, at most 2% of the height range | Shallower coarse depressions are crossed by rivers |
 | Minimum sea share on wrapped or spherical worlds | 0.5% of the world surface | Ocean selection |
 | Major river / river system / main stem | 8 / 24 / 48 mean backbone cells | Overview presentation defaults |
 | Major lake display threshold | 1,000,000 m² | Overview presentation default |
@@ -129,7 +129,8 @@ and never converges: the median cell drained 3 to 7 cells. Enabled worlds theref
 noise of several octaves, keyed by coordinates and drawn from `world.water.backbone`. Wavelengths
 are fixed fractions of the long flat axis or cube-face edge, so relief matches the backbone at any
 world size. For the `world` and `region` geographies it replaces the six waves; for `island`,
-`continent` and `peninsula` it is added to the chosen shape. Disabled worlds keep the old field and
+`continent` and `peninsula` it is added to the chosen shape. The peninsula shape is widened and gets
+weaker relief, because the old one left almost no land for rivers. Disabled worlds keep the old field and
 every byte. Adding relief to routing only was tested and rejected: rivers then cut 18 to 42 m deep
 into terrain that does not show a valley, and coastlines disagree with the ground.
 

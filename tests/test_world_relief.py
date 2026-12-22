@@ -1,0 +1,222 @@
+"""Enabled worlds: own coarse relief, several oceans and rivers selected relative to the world."""
+
+import hashlib
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from pixel_world import world_water as water
+from pixel_world.conditioning import water_model
+from pixel_world.overview import generate_overview, geography_field, overview_metadata
+from pixel_world.regional import Region, generate_region
+from pixel_world.seeds import step_rng
+from pixel_world.world import HydrologyDefinition, WorldDefinition
+from pixel_world.world_overview_water import (
+    major_water,
+    overview_water_document,
+    overview_water_raster,
+    river_thresholds,
+)
+
+ENABLED = HydrologyDefinition(model="hierarchical-v1")
+SIZES = {
+    "flat": {"geometry": "flat", "width_m": 4000.0, "height_m": 3000.0},
+    "wrap": {"geometry": "flat", "width_m": 4000.0, "height_m": 3000.0, "boundary": "wrap_x"},
+    "sphere": {"geometry": "sphere", "radius_m": 2000.0},
+}
+GEOGRAPHIES = ("region", "island", "peninsula", "continent", "world")
+# Overview and 64 m region of seed 42, recorded from generator 0.8.0 before the relief existed.
+DISABLED_HASHES = {
+    "flat": "d64865b1c033d736 7a249cd54eb9b862 6eaf4da95aba960d b3ff061b7128c570",
+    "wrap": "d64865b1c033d736 7a249cd54eb9b862 158d1334c2ad39fe e2ecebe693bafade",
+    "sphere": "779b576b053ea499 2b088d66f086e740 7a5aa79cf78d43c6 94f8c5a98de454cf",
+}
+
+
+def field(world, first, second):
+    return geography_field(world, first, second, step_rng(world.seed, "world.geography"))
+
+
+@pytest.mark.parametrize("kind", SIZES)
+@pytest.mark.parametrize("geography", GEOGRAPHIES)
+def test_disabled_worlds_are_byte_identical_to_the_previous_generator(kind, geography):
+    world = WorldDefinition(seed=42, geography=geography, overview_resolution=64, **SIZES[kind])
+    digest = hashlib.sha256(generate_overview(world).astype("<u2").tobytes())
+    sphere = kind == "sphere"
+    anchor = (20.0, 10.0) if sphere else ()
+    corner = (-32, -32) if sphere else (1900, 1400)
+    region = generate_region(world, Region(*corner, 64, 64, *anchor))
+    digest.update(region.astype("<u2").tobytes())
+    # "world" shares the hash of "region": both are the open field.
+    expected = DISABLED_HASHES[kind].split()[GEOGRAPHIES.index(geography) % 4]
+    assert digest.hexdigest()[:16] == expected
+
+
+@pytest.mark.parametrize("kind", SIZES)
+@pytest.mark.parametrize("geography", GEOGRAPHIES)
+def test_enabled_worlds_have_their_own_recorded_field(kind, geography):
+    plain = WorldDefinition(seed=42, geography=geography, overview_resolution=16, **SIZES[kind])
+    world = replace(plain, hydrology=ENABLED)
+    x = np.linspace(-170, 170, 40) if kind == "sphere" else np.linspace(1, 3999, 40)
+    y = np.linspace(-80, 80, 40) if kind == "sphere" else np.linspace(1, 2999, 40)
+    assert not np.array_equal(field(world, x, y), field(plain, x, y))
+    assert not np.array_equal(field(world, x, y), field(replace(world, seed=43), x, y))
+    recorded = overview_metadata(world, generate_overview(plain))["sampling"]
+    assert recorded["field"] != "six-wave-world-geography-v1"
+    assert "world.water.backbone" in recorded["step"]
+
+
+@pytest.mark.parametrize("geography", ["world", "continent"])
+def test_relief_is_continuous_across_the_join_the_seam_and_the_poles(geography):
+    y = np.linspace(1, 2999, 100)
+    wrap = WorldDefinition(seed=42, geography=geography, hydrology=ENABLED, **SIZES["wrap"])
+    np.testing.assert_allclose(field(wrap, 0.0, y), field(wrap, 4000.0, y), atol=1e-12)
+    np.testing.assert_allclose(field(wrap, -1e-6, y), field(wrap, 0.0, y), atol=1e-6)
+    globe = WorldDefinition(seed=42, geography=geography, hydrology=ENABLED, **SIZES["sphere"])
+    latitude = np.linspace(-90, 90, 181)
+    np.testing.assert_allclose(
+        field(globe, -180.0, latitude), field(globe, 180.0, latitude), atol=1e-12
+    )
+    for pole in (-90.0, 90.0):
+        values = field(globe, np.linspace(-180, 180, 73), pole)
+        np.testing.assert_allclose(values, values[0], atol=1e-12)
+
+
+def test_relief_constants_are_saved_and_validated_on_load():
+    saved = ENABLED.to_dict()
+    assert saved["relief"]["octave_gain"] == 0.6
+    assert HydrologyDefinition.from_dict(saved) == ENABLED
+    saved["relief"]["open"]["amplitude"] = 0.3
+    with pytest.raises(ValueError):
+        HydrologyDefinition.from_dict(saved)
+
+
+def basins(boundary, depth_m=20.0, height_range_m=400.0):
+    """Flat ground at 100 m with two large and one tiny enclosed area below the 80 m datum."""
+    settings = replace(ENABLED, backbone_resolution=32)
+    world = WorldDefinition(
+        seed=1,
+        geometry="flat",
+        geography="world",
+        width_m=32_000.0,
+        height_m=32_000.0,
+        boundary=boundary,
+        hydrology=settings,
+    )
+    mesh = water.backbone_mesh(world, settings)
+    column, row = (mesh.positions[:, :2] / 1000).astype(int).T
+    west = (4 <= column) & (column < 10) & (4 <= row) & (row < 10)
+    east = (20 <= column) & (column < 26) & (4 <= row) & (row < 10)
+    pit = (column == 15) & (row == 20)
+    ground = np.where(west | east | pit, 80.0 - depth_m, 100.0)
+    drainage = water.solve_backbone(mesh, ground, 80.0, settings, height_range_m=height_range_m)
+    return mesh, drainage, (west, east, pit)
+
+
+def assert_conserved_and_acyclic(mesh, drainage):
+    child = drainage.targets >= 0
+    assert np.all(drainage.rank[drainage.targets[child]] < drainage.rank[child])
+    assert np.all(drainage.surface_m[drainage.targets[child]] <= drainage.surface_m[child])
+    assert drainage.accumulation_m2[~child].sum() == pytest.approx(mesh.areas_m2.sum())
+
+
+def test_wrapped_world_has_several_oceans_and_keeps_small_basins_inland():
+    mesh, drainage, (west, east, pit) = basins("wrap_x")
+    assert len(drainage.ocean_groups) == 2
+    assert drainage.sea[west].all() and drainage.sea[east].all()
+    assert not drainage.sea[pit].any() and drainage.lake[pit].all()
+    assert_conserved_and_acyclic(mesh, drainage)
+
+
+def test_bounded_world_keeps_enclosed_low_ground_inland():
+    mesh, drainage, (west, east, _) = basins("bounded")
+    assert not drainage.ocean_groups and not drainage.sea.any()
+    assert drainage.lake[west].all() and drainage.lake[east].all()
+    assert_conserved_and_acyclic(mesh, drainage)
+
+
+@pytest.mark.parametrize(
+    "height_range_m,depression_m,lake",
+    [(400.0, 7.0, False), (400.0, 9.0, True), (100.0, 1.5, False), (100.0, 3.0, True)],
+)
+def test_backbone_lakes_need_depth_scaled_to_the_height_range(height_range_m, depression_m, lake):
+    # A pit above the datum, so only its depth below the 100 m rim decides.
+    mesh, _, (_, _, pit) = basins("wrap_x")
+    ground = np.where(pit, 100.0 - depression_m, 100.0)
+    settings = replace(ENABLED, backbone_resolution=32)
+    drainage = water.solve_backbone(mesh, ground, 80.0, settings, height_range_m=height_range_m)
+    assert drainage.lake[pit].all() == lake
+
+
+def test_worlds_with_a_tiny_height_range_can_still_be_created():
+    world = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="world",
+        width_m=4000.0,
+        height_m=4000.0,
+        height_range_m=2.0,
+        sea_level_m=1.0,
+        hydrology=ENABLED,
+    )
+    assert water.generate_backbone(world, ENABLED).drainage.sea.size
+
+
+SCALES = {
+    "earth": {"geometry": "sphere", "geography": "world", "radius_m": 6_371_000.0},
+    "4000km": {
+        "geometry": "flat",
+        "geography": "world",
+        "boundary": "wrap_x",
+        "width_m": 4_000_000.0,
+        "height_m": 4_000_000.0,
+    },
+    "256km": {"geometry": "flat", "geography": "island", "width_m": 256e3, "height_m": 256e3},
+    "16km": {"geometry": "flat", "geography": "island", "width_m": 16e3, "height_m": 16e3},
+}
+
+
+@pytest.mark.parametrize("seed", [42, 7])
+@pytest.mark.parametrize("scale", SCALES)
+def test_shown_rivers_converge_and_cover_a_small_share_of_land(scale, seed, monkeypatch):
+    # A coarser backbone on the globe only, to keep the test short.
+    settings = replace(ENABLED, backbone_resolution=32) if scale == "earth" else ENABLED
+    world = WorldDefinition(seed=seed, hydrology=settings, **SCALES[scale])
+    base, _ = water_model(world)
+    drainage, limits = base.drainage, river_thresholds(base)
+    major = major_water(world)
+    index = {cell_id: i for i, cell_id in enumerate(base.mesh.cell_ids)}
+    sources = {index[f.nodes[0]] for f in major.features if f.kind == "river"}
+    assert sources
+    for i in sources:
+        assert drainage.accumulation_m2[i] >= limits["major_river_drainage_area_m2"]
+        while drainage.targets[i] >= 0 and not drainage.sea[drainage.targets[i]]:
+            i = drainage.targets[i]
+        assert drainage.accumulation_m2[i] >= limits["major_system_drainage_area_m2"]
+    inflows = np.bincount([drainage.targets[i] for i in sources if drainage.targets[i] >= 0])
+    assert inflows.max() > 1  # a confluence
+    for river in (f for f in major.features if f.kind == "river"):
+        # River beds stay close to the raw relief: midway between nodes the channel cuts little.
+        x, y = np.asarray(river.geometry, float).T
+        level = np.asarray(river.surface_m)
+        if world.geometry == "flat" and np.abs(np.diff(x)).max() < world.width_m / 2:
+            ground = field(world, (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2) * world.height_range_m
+            assert np.all(ground - (level[1:] + level[:-1]) / 2 < 5)
+
+    raster = overview_water_raster(world, major)
+    assert 0 < (raster == 3).sum() < 0.1 * (raster != 1).sum()
+
+    # Main stems add a second pixel beside dry rivers only, never over sea or lake.
+    monkeypatch.setattr("pixel_world.world_overview_water._STEM_OFFSETS", ((0, 0),))
+    thin = overview_water_raster(world, major)
+    changed = raster != thin
+    assert np.all((thin[changed] == 0) & (raster[changed] == 3))
+    assert changed.any() == any(
+        drainage.accumulation_m2[i] >= limits["main_stem_drainage_area_m2"] for i in sources
+    )
+
+    thresholds = overview_water_document(world, major)["thresholds"]
+    assert (thresholds["major_river_cells"], thresholds["major_system_cells"]) == (8, 24)
+    assert thresholds["main_stem_cells"] == 48
+    assert thresholds["main_stem_drainage_area_m2"] == pytest.approx(48 * base.mesh.areas_m2.mean())

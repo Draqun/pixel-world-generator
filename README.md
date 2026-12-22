@@ -268,7 +268,8 @@ is applied. Heights are clipped against the shared vertical encoding, not stretc
 The coarse field uses six seeded waves (`world.geography`) evaluated at normalized world positions
 or unit-sphere Cartesian directions. Landform envelopes add a central island/cap, broad continent,
 or connected peninsula; region/world leave boundaries unforced. Wrapped flat envelopes remain
-periodic. The reference bounded peninsula connects to mainland through the west edge and has
+periodic. [Hydrology-enabled worlds](docs/world-hydrology.md#coarse-relief) add their own relief,
+which replaces the waves for region and world. The reference bounded peninsula connects to mainland through the west edge and has
 water beside its tongue and beyond its tip; this does not mark the edge of a regional export as
 a new world boundary. The spherical peninsula joins a southern-equatorial mainland near 90°W
 and extends east towards 0°. Arbitrary parameter choices are not a guarantee of any chosen coast.
@@ -297,6 +298,8 @@ only their recorded generator version changes.
 
 Generator 0.7.0 exposed the regional API through world commands and explicitly records omitted
 water coverage and resolution. Generator 0.8.0 adds schema 3 with the saved hydrology definition.
+Generator 0.9.0 gives hydrology-enabled worlds their own [coarse relief](docs/world-hydrology.md#coarse-relief),
+several oceans and river selection relative to the world.
 Use a new project: saved 0.7.0 and older projects require their recorded generator and are not
 migrated. Terrain of worlds without hydrology and legacy standalone terrain/water pixel bytes remain
 unchanged; recorded versions, world identity and `world.json` change deliberately.
@@ -442,10 +445,11 @@ make world-overview PROJECT=out/water-flat ARGS="--water none"
 make world-overview PROJECT=out/water-flat ARGS="--water major"
 ```
 
-The same commands work for `out/water-sphere`. The image is a generalisation: the modelled sea,
-lakes of at least 1 km² and rivers with at least 1,000 km² of estimated drainage, with rivers drawn
-one pixel wide. `water.json` records physical widths. A 16 km world is too small to hold such a
-river, so its major water has none. In Python, pass `water="major"` to `write_overview`.
+The same commands work for `out/water-sphere`. The image is a generalisation: every modelled sea,
+lakes of at least 1 km² and the rivers of the world's large river systems, selected relative to the
+world's size ([rules](docs/world-hydrology.md#major-water-overview)), with main stems two pixels
+wide. `water.json` records physical widths and the resolved thresholds. In Python, pass
+`water="major"` to `write_overview`.
 
 Limits of this stage:
 

@@ -957,7 +957,10 @@ def test_backbone_river_reaching_behind_a_cube_face_is_refined(seed, resolution,
     base = water.generate_backbone(
         definition,
         water.HydrologyDefinition(
-            model="hierarchical-v1", backbone_resolution=2, min_river_area_m2=1000
+            model="hierarchical-v1",
+            backbone_resolution=2,
+            min_river_area_m2=1000,
+            min_sea_share=1,
         ),
     )
     parent = next(p for p in fine.root_cells(base) if p.address == fine.CellAddress(*address))

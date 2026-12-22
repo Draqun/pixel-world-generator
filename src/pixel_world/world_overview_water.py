@@ -19,6 +19,7 @@ _SEA, _LAKE, _RIVER = 1, 2, 3
 _COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
 _CHANNELS = ("river", "world-outlet")  # a wide outlet is the last reach of its river
 _SUBSTEPS = 4  # line samples per overview pixel
+_STEM_OFFSETS = ((0, 0), (0, 1), (1, 0), (1, 1))  # a two-pixel line in any direction
 
 
 def check_overview_water(world: WorldDefinition, water: str) -> None:
@@ -60,12 +61,39 @@ def _lake_links(base: WorldBackbone, lake: WaterFeature) -> list[tuple[str, tupl
     return links
 
 
+def river_thresholds(base: WorldBackbone) -> dict[str, float]:
+    """Drainage areas in m2 that the saved cell counts mean on this backbone."""
+    settings = base.settings
+    cell = float(base.mesh.areas_m2.mean())
+    return {
+        "major_river_drainage_area_m2": max(
+            settings.min_river_area_m2, settings.major_river_cells * cell
+        ),
+        "major_system_drainage_area_m2": settings.major_system_cells * cell,
+        "main_stem_drainage_area_m2": settings.main_stem_cells * cell,
+    }
+
+
+def _mouth_areas(base: WorldBackbone) -> dict[str, float]:
+    """For every backbone cell, the drainage area where its river system ends."""
+    drainage = base.drainage
+    mouth = drainage.accumulation_m2.copy()
+    for i in np.argsort(drainage.rank):  # receivers before their tributaries
+        target = drainage.targets[i]
+        if target >= 0 and not drainage.sea[target]:
+            mouth[i] = mouth[target]
+    return dict(zip(base.mesh.cell_ids, mouth.tolist(), strict=True))
+
+
 def major_water(world: WorldDefinition) -> MajorWater:
-    """Select the sea, large lakes and large rivers by the world's saved thresholds."""
+    """Select the sea, large lakes and the rivers of large river systems by saved thresholds."""
     check_overview_water(world, "major")
     base, cells = water_model(world)
     settings = world.hydrology
     physical = {f.feature_id: f for cell in cells for f in cell.inherited}
+    limits, mouths = river_thresholds(base), _mouth_areas(base)
+    river_area = limits["major_river_drainage_area_m2"]
+    system_area = limits["major_system_drainage_area_m2"]
     chosen, omitted = set(), {"lake": 0, "river": 0}
     for key, feature in sorted(physical.items()):
         if feature.kind == "sea":
@@ -76,7 +104,8 @@ def major_water(world: WorldDefinition) -> MajorWater:
             else:
                 omitted["lake"] += 1
         elif feature.kind in _CHANNELS and feature.width_m > 0:
-            if feature.area_m2 >= settings.major_river_area_m2:
+            # A channel starts at its backbone cell, which names its river system.
+            if feature.area_m2 >= river_area and mouths[feature.nodes[0]] >= system_area:
                 chosen.add(key)
             else:
                 omitted["river"] += 1
@@ -101,7 +130,7 @@ def major_water(world: WorldDefinition) -> MajorWater:
         segments = tuple(
             segment
             for node, segment in _lake_links(base, lake)
-            if drainage.accumulation_m2[index[node]] >= settings.major_river_area_m2
+            if drainage.accumulation_m2[index[node]] >= river_area
         )
         crossings.append((outlet, key, segments))
 
@@ -213,11 +242,48 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
         for pair in zip(f.geometry[:-1], f.geometry[1:], strict=True)
     ]
     segments += [pair for _, _, crossing in major.crossings for pair in crossing]
-    if segments:
-        row, column = _line_pixels(world, np.asarray(segments, dtype=float))
-        dry = water[row, column] == 0
-        water[row[dry], column[dry]] = _RIVER
+    _draw_rivers(world, water, segments)
+    stem_area = river_thresholds(base)["main_stem_drainage_area_m2"]
+    _draw_rivers(world, water, _main_stem_segments(base, major, stem_area), _STEM_OFFSETS)
     return water
+
+
+def _main_stem_segments(base: WorldBackbone, major: MajorWater, area: float) -> list[tuple]:
+    """Shown channel segments, also through filtered lakes, that drain at least `area`."""
+    segments = [
+        pair
+        for f in major.features
+        if f.kind in _CHANNELS and f.area_m2 >= area
+        for pair in zip(f.geometry[:-1], f.geometry[1:], strict=True)
+    ]
+    index = {cell_id: i for i, cell_id in enumerate(base.mesh.cell_ids)}
+    lakes = {f.feature_id: f for f in base.features if f.kind == "lake"}
+    for _, key, _ in major.crossings:
+        segments += [
+            segment
+            for node, segment in _lake_links(base, lakes[key])
+            if base.drainage.accumulation_m2[index[node]] >= area
+        ]
+    return segments
+
+
+def _draw_rivers(
+    world: WorldDefinition,
+    water: NDArray[np.uint8],
+    segments: list[tuple],
+    offsets: tuple[tuple[int, int], ...] = ((0, 0),),
+) -> None:
+    """Colour dry pixels along each segment, so a symbol never covers sea or lake."""
+    if not segments:
+        return
+    rows, columns = water.shape
+    wraps = world.geometry == "sphere" or world.boundary == "wrap_x"
+    row, column = _line_pixels(world, np.asarray(segments, dtype=float))
+    for down, across in offsets:
+        r = np.minimum(row + down, rows - 1)
+        c = (column + across) % columns if wraps else np.minimum(column + across, columns - 1)
+        dry = water[r, c] == 0
+        water[r[dry], c[dry]] = _RIVER
 
 
 def overview_water_preview(
@@ -233,17 +299,29 @@ def overview_water_preview(
 
 def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
     settings = world.hydrology
+    base, _ = water_model(world)
     return {
         "legend": LEGEND,
         "precedence": "sea over lake over river",
         "thresholds": {
-            "major_river_drainage_area_m2": settings.major_river_area_m2,
+            "major_river_cells": settings.major_river_cells,
+            "major_system_cells": settings.major_system_cells,
+            "main_stem_cells": settings.main_stem_cells,
+            "mean_backbone_cell_area_m2": float(base.mesh.areas_m2.mean()),
+            **river_thresholds(base),
+            "river": (
+                "drains at least major_river_drainage_area_m2 in a system whose mouth drains at "
+                "least major_system_drainage_area_m2"
+            ),
             "major_lake_area_m2": settings.major_lake_area_m2,
             "sea": "every modelled sea",
         },
         "generalisation": {
             "sampling": "physical footprints at overview pixel centres, plus symbols",
             "river_display_width": "at least one overview pixel, 8-connected",
+            "main_stem_display_width": (
+                "two overview pixels at or above main_stem_drainage_area_m2, never over sea or lake"
+            ),
             "sea_display_size": "at least one overview pixel at each backbone node",
             "lake_display_size": (
                 "at least one overview pixel at each backbone node, joined along drainage links"

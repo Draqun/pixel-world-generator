@@ -39,7 +39,7 @@ def routed(base, ground):
 
 def dry(definition=None):
     """A backbone without any wet geometry, so tests own every constraint."""
-    base = backbone(definition, min_river_area_m2=1e15, major_river_area_m2=1e15)
+    base = backbone(definition, min_river_area_m2=1e15)
     return routed(base, np.full(len(base.mesh.cell_ids), 200.0))
 
 
