@@ -71,6 +71,15 @@ Build them in this order; each depends on the previous one.
 
 - Run `make check` (lint, tests, `openspec validate --all --strict`).
 - Keep each PR focused on one slice.
+- When a PR changes what a generated map looks like, its description has a `## Map preview` section:
+  - an image of the change, before and after with the same seed and settings;
+  - what to look for and where it is in the image;
+  - the generated file the image shows (for example `overview-major/water-preview.png`) and the
+    `make` commands that reproduce it.
+
+  Otherwise that section says "No visible map change".
+- Commit PR images to the `pr-assets` branch, in a directory named after the PR number, and link them
+  by commit SHA. That branch is never merged, so the images stay out of `main`.
 
 ## VCS
 
