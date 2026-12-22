@@ -67,6 +67,29 @@ def overview_scale(world: WorldDefinition, first: float, second: float) -> tuple
     return 2 * math.pi * world.radius_m / columns * cosine, math.pi * world.radius_m / rows
 
 
+def anchor_distance_m(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray:
+    """Physical distance to the nearest saved overview sample centre, whatever was exported."""
+    rows, columns = overview_shape(world)
+    first, second = np.broadcast_arrays(
+        np.asarray(first, dtype=float), np.asarray(second, dtype=float)
+    )
+    if world.geometry == "flat":
+        u, v = first / world.width_m * columns - 0.5, second / world.height_m * rows - 0.5
+        column, row = np.rint(u), np.clip(np.rint(v), 0, rows - 1)
+        if world.boundary == "bounded":
+            column = np.clip(column, 0, columns - 1)
+        return np.hypot((u - column) * world.width_m / columns, (v - row) * world.height_m / rows)
+    u, v = (first + 180) % 360 / 360 * columns - 0.5, (90 - second) / 180 * rows - 0.5
+    delta = np.deg2rad((u - np.rint(u)) * 360 / columns)
+    latitude, result = np.deg2rad(second), np.full(u.shape, np.inf)
+    for candidate in (np.floor(v), np.ceil(v)):
+        other = np.deg2rad(90 - (np.clip(candidate, 0, rows - 1) + 0.5) * 180 / rows)
+        chord = np.sin((latitude - other) / 2) ** 2
+        chord += np.cos(latitude) * np.cos(other) * np.sin(delta / 2) ** 2
+        result = np.minimum(result, 2 * world.radius_m * np.arcsin(np.sqrt(np.minimum(chord, 1))))
+    return result
+
+
 def geography_field(
     world: WorldDefinition,
     first: NDArray[np.float64],
