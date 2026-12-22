@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world import __version__
+from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.params import Params
 from pixel_world.png import write_png8, write_png16
 from pixel_world.regional import Region, generate_region, region_metadata
@@ -22,7 +23,6 @@ from pixel_world.world import (
     WorldProject,
     canonical_json,
 )
-from pixel_world.world_water import backbone_layout
 
 
 def _file_table(files: dict[str, str]) -> str:
@@ -226,7 +226,8 @@ def create_project(out: Path, definition: WorldDefinition) -> WorldProject:
     if not isinstance(definition, WorldDefinition):
         raise ValueError("definition must be a WorldDefinition")
     if definition.hydrology.model != "none":
-        backbone_layout(definition, definition.hydrology)  # budgets fail before any write
+        base, cells = water_model(definition)  # the actual model must build before any write
+        WaterConditioner(base, cells=cells)
     manifest = canonical_json({"world_id": definition.world_id, "definition": definition.to_dict()})
     coverage = canonical_json({"schema_version": 1, "world_id": definition.world_id, "areas": []})
     out.parent.mkdir(parents=True, exist_ok=True)

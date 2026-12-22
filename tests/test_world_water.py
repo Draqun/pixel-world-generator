@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
@@ -351,6 +352,22 @@ def test_backbone_features_have_stable_connections_widths_and_estimated_areas():
             assert feature.surface_m[-1] >= downstream.surface_m[0]
     changed = water.generate_backbone(replace(sphere(), seed=43), settings)
     assert canonical_json(changed.to_dict()) != canonical_json(result.to_dict())
+
+
+def test_only_outlets_carrying_a_river_get_its_width():
+    settings = replace(enabled(), backbone_resolution=16, min_river_area_m2=2_000_000)
+    result = water.generate_backbone(flat(boundary="wrap_x"), settings)
+    outlets = [f for f in result.features if f.kind == "world-outlet"]
+    wide = [f for f in outlets if f.area_m2 >= settings.min_river_area_m2]
+    assert wide and len(wide) < len(outlets)
+    for outlet in outlets:
+        river = math.sqrt(outlet.area_m2 / 1_000_000)
+        assert outlet.width_m == (min(64, river) if outlet in wide else 0)
+    by_id = {f.feature_id: f for f in result.features}
+    for feature in result.features:
+        for downstream in feature.downstream_ids:
+            if by_id[downstream].width_m:
+                assert by_id[downstream].width_m >= feature.width_m
 
 
 def test_one_retained_lake_has_one_spill_connection_and_conserves_all_area():

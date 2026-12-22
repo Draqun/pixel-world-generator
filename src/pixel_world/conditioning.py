@@ -2,13 +2,15 @@
 
 import math
 from collections.abc import Iterator
+from functools import lru_cache
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world.overview import anchor_distance_m
-from pixel_world.water_refinement import RefinedWater, root_cells
-from pixel_world.world_water import WorldBackbone
+from pixel_world.water_refinement import CellState, RefinedWater, root_cells
+from pixel_world.world import WorldDefinition
+from pixel_world.world_water import WorldBackbone, generate_backbone
 
 _SEA, _LAKE, _RIVER = 1, 2, 3
 _BATCH = 32_768
@@ -112,10 +114,22 @@ class _Index:
             yield point, item
 
 
+@lru_cache(maxsize=1)
+def water_model(world: WorldDefinition) -> tuple[WorldBackbone, tuple[CellState, ...]]:
+    """An enabled world's backbone and root cells, kept for one world; a pure function of it."""
+    base = generate_backbone(world, world.hydrology)
+    return base, root_cells(base)
+
+
 class WaterConditioner:
     """Lower terrain around physical water; only finer geometry is tapered at overview anchors."""
 
-    def __init__(self, base: WorldBackbone, water: RefinedWater | None = None) -> None:
+    def __init__(
+        self,
+        base: WorldBackbone,
+        water: RefinedWater | None = None,
+        cells: tuple[CellState, ...] | None = None,
+    ) -> None:
         if water is not None and water.model_id != base.model_id:
             raise ValueError("refined water belongs to a different hydrology model")
         self._world = world = base.world
@@ -123,7 +137,7 @@ class WaterConditioner:
         self._scale = self._radius or 1.0
         self._period = world.width_m if world.boundary == "wrap_x" else None
         self._bank_m = float(base.settings.to_dict()["max_bank_span_m"])
-        cells = root_cells(base)
+        cells = root_cells(base) if cells is None else cells
         features = {f.feature_id: f for c in cells for f in c.inherited}
         shapes = {(s.feature_id, s.parent_id, s.vertices): s for c in cells for s in c.footprints}
         rivers = [(f, False) for f in features.values()]
@@ -135,7 +149,10 @@ class WaterConditioner:
                 for s in water.footprints
                 if (s.feature_id, s.parent_id, s.vertices) not in shapes
             ]
-        self._build_rivers([(f, fine) for f, fine in rivers if f.kind == "river" and f.width_m > 0])
+        channels = ("river", "world-outlet")  # a wide outlet is the river's last reach
+        self._build_rivers(
+            [(f, fine) for f, fine in rivers if f.kind in channels and f.width_m > 0]
+        )
         self._build_polygons(polygons)
 
     def _bed(self, surface: NDArray) -> NDArray:

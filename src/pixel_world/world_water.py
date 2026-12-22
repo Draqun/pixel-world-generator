@@ -440,14 +440,14 @@ def backbone_features(
         indices = members
         width = 0.0
         if kind == "river":
-            i = members[0]
-            indices = (i, int(drainage.targets[i]))
-            area = float(drainage.accumulation_m2[i])
-            width = min(settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
-        elif kind in ("world-outlet", "terminal-basin"):
-            area = float(drainage.accumulation_m2[members[0]])
-        else:
+            indices = (members[0], int(drainage.targets[members[0]]))
+        if kind in ("sea", "lake"):
             area = float(mesh.areas_m2[list(members)].sum())
+        else:
+            area = float(drainage.accumulation_m2[members[0]])
+        # An outlet carrying a river keeps it wet from the last cell centre to the map edge.
+        if kind == "river" or (kind == "world-outlet" and area >= settings.min_river_area_m2):
+            width = min(settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
         route_points = [mesh.positions[i] for i in indices]
         route_ids = [mesh.cell_ids[i] for i in indices]
         surfaces = [float(drainage.surface_m[i]) for i in indices]

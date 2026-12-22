@@ -390,6 +390,17 @@ def test_unrepresentable_depth_is_rejected(kind):
         WaterConditioner(base, water_model)
 
 
+def test_wide_world_outlet_is_conditioned_as_river_up_to_the_map_edge():
+    base = dry()
+    outlet = replace(
+        river("world-outlet:a", [(500, 500), (0, 500)], [150.0, 150.0]), kind="world-outlet"
+    )
+    conditioner = WaterConditioner(base, refined(base, [outlet]))
+    x = np.array([0.0, 250.0, 500.0])
+    category, _ = assert_submerged(base, conditioner, x, np.full(3, 500.0), np.ones(3))
+    assert category.tolist() == [RIVER] * 3
+
+
 def test_zero_width_roots_are_dry_and_foreign_models_are_rejected():
     base = dry()
     assert {f.kind for f in base.features} == {"world-outlet"}

@@ -7,6 +7,7 @@ from numpy.typing import NDArray
 
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, finite
+from pixel_world.world_water import backbone_layout
 
 MAX_OVERVIEW_SAMPLES = 1_048_576
 ROW_BATCH = 64
@@ -153,8 +154,17 @@ def geography_field(
 
 
 def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
-    """Sample only the saved coarse lattice; no erosion or regional detail is implied."""
+    """Sample only the saved coarse lattice; no erosion or regional detail is implied.
+
+    Hydrology-enabled worlds lower it for backbone water only; finer water is absent here.
+    """
     rows, columns = overview_shape(world)
+    conditioner = None
+    if world.hydrology.model != "none":
+        from pixel_world.conditioning import WaterConditioner, water_model  # imports this module
+
+        base, cells = water_model(world)
+        conditioner = WaterConditioner(base, cells=cells)
     pixels = np.empty((rows, columns), dtype=np.uint16)
     x = (np.arange(columns) + 0.5) / columns
     for start in range(0, rows, ROW_BATCH):
@@ -164,8 +174,39 @@ def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
         else:
             first, second = -180 + 360 * x[None, :], 90 - 180 * y[:, None]
         values = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
+        if conditioner is not None:
+            values = conditioner.apply(first, second, values)
         pixels[start : start + len(y)] = np.rint(values * 65535).astype(np.uint16)
     return pixels
+
+
+def water_metadata(world: WorldDefinition, *, refined: bool) -> dict:
+    """The water block of a terrain-only export; `refined` selects regional conditioning."""
+    omitted = {"coverage": None, "resolution_m": None, "exact_global_drainage": False}
+    if world.hydrology.model == "none":
+        return {"status": "omitted"} | omitted
+    layout = backbone_layout(world, world.hydrology)
+    if world.geometry == "sphere":
+        span = 2 * world.radius_m / layout.columns
+    else:
+        span = max(world.width_m / layout.columns, world.height_m / layout.rows)
+    if refined:
+        span /= 4**layout.depth
+        conditioning = "backbone and canonical refinement to the finest saved scale"
+        unresolved = f"water features and routing below the {span} m cell span"
+    else:
+        conditioning = "backbone only, evaluated at overview sample centres"
+        unresolved = f"refined water and everything below the {span} m backbone cell span"
+    return omitted | {
+        "status": "omitted from this export",
+        "resolution_m": span,
+        "model": world.hydrology.model,
+        "model_id": world.hydrology.model_id(world),
+        "parameters": world.hydrology.to_dict(),
+        "drainage": "model-estimated areas in m2, not exact metre-scale catchments",
+        "terrain_conditioning": conditioning,
+        "unresolved_detail": unresolved,
+    }
 
 
 def overview_metadata(world: WorldDefinition, pixels: NDArray[np.uint16]) -> dict:
@@ -233,11 +274,6 @@ def overview_metadata(world: WorldDefinition, pixels: NDArray[np.uint16]) -> dic
             "erosion": False,
         },
         "omitted_layers": ["water", "biomes", "settlements", "roads", "borders"],
-        "water": {
-            "status": "omitted",
-            "coverage": None,
-            "resolution_m": None,
-            "exact_global_drainage": False,
-        },
+        "water": water_metadata(world, refined=False),
         "reference_samples": references,
     }
