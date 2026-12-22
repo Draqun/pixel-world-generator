@@ -25,8 +25,8 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 ## 4. Optional major-water overview presentation
 
-- [ ] 4.1 Add pure major-feature filtering/generalized water raster and overlay using fixed physical thresholds; verify hidden small features remain in the model, visible subpixel river symbols retain physical-width metadata, sea/lake precedence, matching heightmap bytes and identical coordinate selection in both modes.
-- [ ] 4.2 Add keyword-only writer and world-overview --water none|major support with distinct coverage IDs/paths and staged publication; verify both export orders, repeat-variant refusal, JSON/PNG/overlay/guide hashes, failure/cancellation rollback and preserved regional files, and document both existing Make commands and generalized fidelity in output guides.
+- [x] 4.1 Add pure major-feature filtering/generalized water raster and overlay using fixed physical thresholds; verify hidden small features remain in the model, visible subpixel river symbols retain physical-width metadata, sea/lake precedence, matching heightmap bytes and identical coordinate selection in both modes.
+- [x] 4.2 Add keyword-only writer and world-overview --water none|major support with distinct coverage IDs/paths and staged publication; verify both export orders, repeat-variant refusal, JSON/PNG/overlay/guide hashes, failure/cancellation rollback and preserved regional files, and document both existing Make commands and generalized fidelity in output guides.
 
 ## 5. Detailed regional water and end-to-end reference evidence
 

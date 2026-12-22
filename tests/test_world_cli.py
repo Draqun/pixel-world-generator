@@ -323,8 +323,31 @@ def test_readme_hydrology_examples_run(tmp_path, args):
         "terrain_conditioning": True,
         "drainage_area": "model-estimated",
         "exact_global_drainage": False,
-        "water_layers": "not exported yet (overview major water, regional water.png)",
+        "water_layers": (
+            "major overview water available (world-overview --water major); "
+            "regional water.png not exported yet"
+        ),
     }
+
+
+def test_readme_overview_water_examples_run(tmp_path):
+    readme = Path("README.md").read_text(encoding="utf-8")
+    variants = re.findall(r'world-overview PROJECT=out/water-flat ARGS="([^"]*)"', readme)
+    assert variants == ["--water none", "--water major"]
+    path = tmp_path / "w"
+
+    def make(target, args):
+        subprocess.run(
+            ["make", "--no-print-directory", "-s", target, f"PROJECT={path}", f"ARGS={args}"],
+            check=True,
+            capture_output=True,
+        )
+
+    make("world-create", readme_hydrology_args()[1])
+    for variant in variants:
+        make("world-overview", variant)
+    areas = [record.area_id for record in load_project(path).coverage]
+    assert areas == ["overview", "overview-major"]
 
 
 def test_world_help_lists_commands(capsys):

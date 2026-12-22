@@ -1,12 +1,43 @@
 # World hydrology implementation status
 
 Worlds created with `--hydrology hierarchical` have a persistent water network, and their overview
-and regional terrain are conditioned to it. Water itself is not exported yet: there is no water
-layer on the overview or in regions. Worlds without hydrology keep their terrain bytes, and
-standalone water is unchanged.
+and regional terrain are conditioned to it. The overview can optionally show major water; regions
+have no water layer yet. Worlds without hydrology keep their terrain bytes, and standalone water
+is unchanged.
 
-The next slices add the optional major-water world overview and detailed regional water. See the
+The next slice adds detailed regional water. See the
 [tracked tasks](../openspec/changes/globally-consistent-water/tasks.md).
+
+## Major-water overview
+
+`world-overview --water none|major`, or `write_overview(..., water=...)`. `none` is the default and
+keeps `overview/` (coverage ID `overview`). `major` publishes `overview-major/` under its own ID
+with the same `heightmap.png` bytes, `water.png`, `water.json`, `water-preview.png`,
+`metadata.json` and `README.md`. It never rewrites the other variant, regions or `world.json`.
+`major` on a world without hydrology, `detailed`, `exact` and unknown values are rejected before
+generation. `world-select` needs no image and behaves the same with either variant.
+
+Selection uses the saved thresholds on backbone features only: every modelled sea, lakes by
+`major_lake_area_m2` (1 km²), rivers and wide world outlets by `major_river_area_m2` (1,000 km² of
+estimated drainage). `water.png` samples physical sea and lake footprints at pixel centres (sea over
+lake over river), then draws each river as an 8-connected line at least one pixel wide, across the
+wrapped join, the longitude seam and the poles. A selected lake marks at least one pixel per
+backbone node. A river passing through a lake that is filtered out is carried through it.
+
+`water.json` is compact canonical JSON in world coordinates (metres, or longitude/latitude degrees):
+feature IDs, kinds, upstream and downstream IDs, lake outlet IDs, sea and lake polygons, river lines
+with node surface elevations, physical width and estimated drainage area. A reference to a filtered
+feature is listed under `omitted_upstream_ids`, `omitted_downstream_ids` or `omitted_outlet_id`.
+Filtered water is counted in `omitted_by_presentation`; it remains part of the model.
+
+Known limits, measured with seed 42 and default settings:
+
+- Backbone cells of large worlds drain far more than 1,000 km² each, so nearly every land cell
+  carries a "major" river. At 4,000 km and on an Earth-sized sphere the rivers form a dense mesh.
+- A lake is any filled backbone depression of any size; on the Earth-sized sphere one covers a
+  large part of the globe.
+- The Earth-sized `water.json` is about 18.5 MB (about 105,000 polygons); the 4,000 km flat
+  examples are about 2 MB.
 
 ## Definition and publication boundary
 

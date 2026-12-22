@@ -23,6 +23,14 @@ from pixel_world.world import (
     WorldProject,
     canonical_json,
 )
+from pixel_world.world_overview_water import (
+    check_overview_water,
+    major_water,
+    overview_water_document,
+    overview_water_metadata,
+    overview_water_preview,
+    overview_water_raster,
+)
 
 
 def _file_table(files: dict[str, str]) -> str:
@@ -74,14 +82,19 @@ def _world_description(world: WorldDefinition) -> str:
     )
 
 
-def _hydrology_note(world: WorldDefinition) -> str:
+def _hydrology_note(world: WorldDefinition, *, major: bool = False) -> str:
     if world.hydrology.model == "none":
         return ""
+    layers = (
+        "Major water only is depicted; smaller water is omitted from this\npresentation,"
+        if major
+        else "Water layers are omitted from the\nexport;"
+    )
     return (
         f"\nHydrology: {world.hydrology.model}; model identity\n"
         f"`{world.hydrology.model_id(world)}`.\n"
-        "Terrain is water-conditioned for this model. Water layers are omitted from the\n"
-        "export; the water is not absent from the world. Drainage area is model-estimated,\n"
+        f"Terrain is water-conditioned for this model. {layers} the water is not absent from "
+        "the world. Drainage area is model-estimated,\n"
         "not an exact metre-scale catchment. Projects from older generator versions are not\n"
         "migrated; continue them with their recorded generator.\n"
     )
@@ -97,6 +110,12 @@ def _project_readme(world: WorldDefinition) -> str:
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
     absent = "World-linked water, biomes" if world.hydrology.model == "none" else "Biomes"
+    if world.hydrology.model != "none":
+        absent = (
+            "The optional `overview-major/` directory holds the same terrain with a generalised\n"
+            "major-water layer. Regional water is not exported yet.\n"
+            f"{absent}"
+        )
     return f"""# World project
 
 {_world_description(world)}{_hydrology_note(world)}
@@ -125,6 +144,11 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     files["metadata.json"] = (
         "World identity, seed, version, sampling, projection and vertical datum."
     )
+    major = "layers" in meta["water"]
+    if major:
+        files["water.png"] = "Categorical uint8 water labels, aligned with heightmap.png."
+        files["water.json"] = "Major water features, connections, physical widths and surfaces."
+        files["water-preview.png"] = "RGB terrain shading with blue water; preview only."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -175,9 +199,33 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         if world.hydrology.model == "none"
         else "Exact global drainage is\nnot available."
     )
+    if major:
+        water = meta["water"]
+        limits = water["thresholds"]
+        shading = (
+            "Water comes from water.png, not from sea-datum height shading.\n\n"
+            "## Major water\n\n"
+            "water.png labels: 0 = dry, 1 = sea, 2 = lake, 3 = river; sea takes precedence\n"
+            "over lake, lake over river. It is a generalised depiction of the whole world:\n"
+            "every modelled sea, lakes of at least "
+            f"{limits['major_lake_area_m2']} m2 and rivers\n"
+            "with an estimated drainage area of at least "
+            f"{limits['major_river_drainage_area_m2']} m2.\n"
+            "Rivers and small lakes are drawn at least one overview pixel wide. That symbolic\n"
+            "width is not physical; water.json records physical width_m and surfaces in metres,\n"
+            "in world coordinates. Smaller tributaries and lakes are filtered out of this image\n"
+            f"({water['omitted_by_presentation']['river']} river reaches, "
+            f"{water['omitted_by_presentation']['lake']} lakes of the backbone) but stay in the\n"
+            "model. Detail finer than the backbone is not shown; regional water is not exported\n"
+            "yet. Terrain is conditioned to this water. water-preview.png is the overlay."
+        )
+        preview = ""
+    else:
+        shading = "Sea-datum height shading does not supply a water mask or river network."
+        preview = " No preview image is exported here."
     return f"""# {kind}
 
-{_world_description(world)}{_hydrology_note(world)}
+{_world_description(world)}{_hydrology_note(world, major=major)}
 {_file_table(files)}
 ## Scale and interpretation
 
@@ -187,9 +235,9 @@ to light (high), using the shared world encoding, without per-export normalizati
 Decode `height_m = {meta["height_min_m"]} + value / 65535 * {meta["height_range_m"]}`.
 The encoded minimum is {meta["height_min_m"]} m; the full range is {meta["height_range_m"]} m.
 Sea datum is {meta["sea_level_m"]} m; subtract it from height_m for sea-relative elevation.
-Sea-datum height shading does not supply a water mask or river network.
+{shading}
 
-Omitted layers: {omitted}. {unavailable} No preview image is exported here.
+Omitted layers: {omitted}. {unavailable}{preview}
 See metadata.json for the recorded contract and coverage.json at the project root
 for artifact hashes. The project definition is world.json; this guide stays unchanged
 when neighbours or a later overview are generated.
@@ -320,40 +368,77 @@ def write_coverage(out: Path, project: WorldProject) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def write_overview(out: Path, definition: WorldDefinition, pixels: NDArray[np.uint16]) -> None:
-    """Publish an overview once and index its completed artifacts, preserving old project data."""
-    from pixel_world.overview import overview_metadata
-    from pixel_world.png import encode_png
-
-    project = load_project(out, expected=definition)
-    meta = overview_metadata(definition, pixels)
-    metadata = canonical_json(meta)
-    image = encode_png(pixels)
-    if any(record.area_id == "overview" for record in project.coverage):
-        raise FileExistsError("overview already registered")
-    directory = out / "overview"
-    directory.mkdir()
-    files = {
-        "heightmap.png": image,
-        "metadata.json": metadata,
-        "README.md": _area_readme(definition, meta).encode("utf-8"),
-    }
+def _publish(
+    out: Path, project: WorldProject, area_id: str, directory: Path, files: dict[str, bytes]
+) -> None:
+    """Stage every file, rename the directory into place, then index the hashes atomically."""
+    parent_existed = directory.parent.exists()
+    directory.parent.mkdir(exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=f".{area_id.split('-')[0]}-", dir=directory.parent))
+    published = False
     try:
+        staged.chmod(out.stat().st_mode & 0o777)  # mkdtemp is owner-only
         for name, data in files.items():
-            (directory / name).write_bytes(data)
+            with (staged / name).open("wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        os.replace(staged, directory)
+        published = True
         record = CoverageRecord(
-            "overview",
+            area_id,
             tuple(
-                (f"overview/{name}", hashlib.sha256(data).hexdigest())
+                (
+                    (directory / name).relative_to(out).as_posix(),
+                    hashlib.sha256(data).hexdigest(),
+                )
                 for name, data in files.items()
             ),
         )
-        write_coverage(out, WorldProject(definition, (*project.coverage, record)))
-    except (OSError, ValueError):
-        for name in files:
-            (directory / name).unlink(missing_ok=True)
-        directory.rmdir()
+        write_coverage(out, WorldProject(project.definition, (*project.coverage, record)))
+    except BaseException:
+        # A signal can arrive after the atomic index commit; indexed files must survive.
+        if published and any(r.area_id == area_id for r in load_project(out).coverage):
+            raise
+        shutil.rmtree(directory if published else staged)
+        if not parent_existed:
+            directory.parent.rmdir()
         raise
+
+
+def write_overview(
+    out: Path,
+    definition: WorldDefinition,
+    pixels: NDArray[np.uint16],
+    *,
+    water: str = "none",
+) -> None:
+    """Publish one overview variant once and index it, preserving old project data."""
+    from pixel_world.overview import overview_metadata
+    from pixel_world.png import encode_png
+
+    check_overview_water(definition, water)
+    project = load_project(out, expected=definition)
+    meta = overview_metadata(definition, pixels)
+    area_id = "overview" if water == "none" else "overview-major"
+    directory = out / area_id
+    if directory.exists() or any(record.area_id == area_id for record in project.coverage):
+        raise FileExistsError(f"{area_id} already exists; overview exports are never replaced")
+    files = {"heightmap.png": encode_png(pixels)}
+    if water == "major":
+        major = major_water(definition)
+        raster = overview_water_raster(definition, major)
+        files["water.png"] = encode_png(raster)
+        # Compact, unlike other project JSON: planetary polygon lists are large.
+        document = overview_water_document(definition, major)
+        files["water.json"] = (
+            json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+        ).encode("utf-8")
+        files["water-preview.png"] = encode_png(overview_water_preview(pixels, raster))
+        meta = overview_water_metadata(definition, major, meta)
+    files["metadata.json"] = canonical_json(meta)
+    files["README.md"] = _area_readme(definition, meta).encode("utf-8")
+    _publish(out, project, area_id, directory, files)
 
 
 def write_region(
@@ -378,32 +463,5 @@ def write_region(
         "metadata.json": metadata,
         "README.md": _area_readme(definition, meta).encode("utf-8"),
     }
-    parent_existed = directory.parent.exists()
-    directory.parent.mkdir(exist_ok=True)
-    staged = Path(tempfile.mkdtemp(prefix=".region-", dir=directory.parent))
-    published = False
-    try:
-        for name, data in files.items():
-            with (staged / name).open("wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-        os.replace(staged, directory)
-        published = True
-        record = CoverageRecord(
-            area_id,
-            tuple(
-                (f"regions/{area_id}/{name}", hashlib.sha256(data).hexdigest())
-                for name, data in files.items()
-            ),
-        )
-        write_coverage(out, WorldProject(definition, (*project.coverage, record)))
-    except BaseException:
-        # A signal can arrive after the atomic index commit; indexed files must survive.
-        if published and any(r.area_id == area_id for r in load_project(out).coverage):
-            raise
-        shutil.rmtree(directory if published else staged)
-        if not parent_existed:
-            directory.parent.rmdir()
-        raise
+    _publish(out, project, area_id, directory, files)
     return directory

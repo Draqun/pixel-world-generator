@@ -17,6 +17,7 @@ from pixel_world.overview import (
 )
 from pixel_world.regional import Region, region_context, regional_controls
 from pixel_world.world import HydrologyDefinition, WorldDefinition
+from pixel_world.world_overview_water import check_overview_water
 from pixel_world.writer import create_project, load_project, write_overview, write_region
 
 PROJECT_OPTION = typer.Option(..., "--project")
@@ -97,7 +98,12 @@ def world_info(project: Path = PROJECT_OPTION) -> None:
                     "terrain_conditioning": enabled,
                     "drainage_area": "model-estimated" if enabled else None,
                     "exact_global_drainage": False,
-                    "water_layers": "not exported yet (overview major water, regional water.png)",
+                    "water_layers": (
+                        "major overview water available (world-overview --water major); "
+                        "regional water.png not exported yet"
+                        if enabled
+                        else "none; this world was created without hydrology"
+                    ),
                 },
                 "world_id": state.definition.world_id,
                 "definition": state.definition.to_dict(),
@@ -108,17 +114,22 @@ def world_info(project: Path = PROJECT_OPTION) -> None:
     )
 
 
-def world_overview(project: Path = PROJECT_OPTION) -> None:
+def world_overview(
+    project: Path = PROJECT_OPTION,
+    water: str = typer.Option(
+        "none", help="none (terrain only) or major (adds generalised major water)"
+    ),
+) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
         world = load_project(project).definition
-        write_overview(project, world, generate_overview(world))
+        check_overview_water(world, water)
+        write_overview(project, world, generate_overview(world), water=water)
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
+    directory = project / ("overview" if water == "none" else "overview-major")
     typer.echo(
-        json.dumps(
-            {"directory": str(project / "overview"), "world_id": world.world_id}, sort_keys=True
-        )
+        json.dumps({"directory": str(directory), "world_id": world.world_id}, sort_keys=True)
     )
 
 
@@ -183,7 +194,7 @@ def region_export(
     anchor_lon: float | None = None,
     anchor_lat: float | None = None,
     water: str = typer.Option(
-        "none", help="Only none is available; water layers are not exported yet"
+        "none", help="Only none is available; regional water is not exported yet"
     ),
 ) -> None:
     """Export terrain on a saved world's fixed grid, without generating regional water."""
