@@ -273,7 +273,7 @@ def water_windows(
 def _condition_water(world: WorldDefinition, region: Region, height: NDArray) -> None:
     """Lower cropped height fractions in place around the water of the finest saved scale."""
     base, cells = water_model(world)
-    water = query_water(base, water_windows(world, base, region))
+    water = query_water(base, water_windows(world, base, region), cells)
     conditioner = WaterConditioner(base, water, cells)
     x = region.x_m + np.arange(region.width, dtype=float) + 0.5
     for start in range(0, region.height, ROW_BATCH):

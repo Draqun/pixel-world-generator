@@ -1886,8 +1886,15 @@ class RefinedWater:
         }
 
 
-def query_water(base: WorldBackbone, windows: tuple[WaterWindow, ...]) -> RefinedWater:
-    """Stream only intersecting canonical patches and a fixed bank context; retain no fine cache."""
+def query_water(
+    base: WorldBackbone,
+    windows: tuple[WaterWindow, ...],
+    cells: tuple[CellState, ...] | None = None,
+) -> RefinedWater:
+    """Stream only intersecting canonical patches and a fixed bank context; retain no fine cache.
+
+    `cells` reuses an already computed root_cells(base).
+    """
     working = _working_windows(base, windows)
     expected = _work_count(base, working)
     features, footprints = {}, {}
@@ -1919,7 +1926,7 @@ def query_water(base: WorldBackbone, windows: tuple[WaterWindow, ...]) -> Refine
             if _touches(child.address, working):
                 visit(child)
 
-    for parent in root_cells(base):
+    for parent in root_cells(base) if cells is None else cells:
         if _touches(parent.address, working):
             collect(parent.inherited, parent.footprints)
             visit(parent)
