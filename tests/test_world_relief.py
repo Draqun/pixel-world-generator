@@ -9,6 +9,7 @@ import pytest
 from pixel_world import world_overview_water as wow
 from pixel_world import world_water as water
 from pixel_world.conditioning import water_model
+from pixel_world.displacement import Displacement
 from pixel_world.overview import generate_overview, geography_field, overview_metadata
 from pixel_world.regional import Region, generate_region
 from pixel_world.seeds import step_rng
@@ -326,6 +327,7 @@ def test_small_worlds_keep_thin_tributaries_beside_their_main_stems(monkeypatch)
     assert (drawn != thin).sum() < (every != thin).sum()  # some shown river stays one pixel
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_main_stems_stay_two_pixels_through_a_filtered_lake():
     settings = replace(ENABLED, major_lake_area_m2=1e12)
     world = WorldDefinition(
@@ -356,9 +358,17 @@ def test_main_stems_stay_two_pixels_through_a_filtered_lake():
         assert np.all(raster[r, c] > 0)
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_wide_river_symbols_wrap_at_the_join():
-    world = WorldDefinition(seed=42, geography="world", overview_resolution=16, **SIZES["wrap"])
+    world = WorldDefinition(
+        seed=42,
+        geography="world",
+        overview_resolution=16,
+        hydrology=HydrologyDefinition(model="hierarchical-v1"),
+        **SIZES["wrap"],
+    )
     raster = np.zeros((12, 16), dtype=np.uint8)
     last_column = [((3900.0, 500.0), (3900.0, 1500.0))]
-    wow._draw_rivers(world, raster, last_column, wow._STEM_OFFSETS)
+    moved = Displacement(water_model(world)[0])
+    wow._draw_rivers(world, moved, raster, last_column, wow._STEM_OFFSETS)
     assert raster[:, 0].any() and raster[:, -1].any()

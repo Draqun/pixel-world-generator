@@ -350,6 +350,25 @@ class OceanPolygon:
     vertices: tuple[tuple[float, float, float], ...]
 
 
+def shore_height(mesh: BackboneMesh, ground_m: NDArray, level_m: float, vertex: int) -> float:
+    """Elevation of one shoreline vertex, for water standing at `level_m`.
+
+    Edge midpoints and corners take the mean of the incident cells, so a shore crosses the grid
+    at a slant instead of as a sawtooth. A corner whose low cells meet only diagonally takes the
+    highest of them: water never connects across a dry cell.
+    """
+    cells = mesh.vertex_sources[vertex]
+    values = [float(ground_m[i]) for i in cells]
+    mean = math.fsum(values) / len(values)
+    if not mesh.vertex_is_corner[vertex] or mean >= level_m:
+        return mean
+    low = {i for i in cells if ground_m[i] < level_m}
+    reached = [min(low)]
+    for i in reached:
+        reached += [j for j in mesh.neighbours[i] if j in low and j not in reached]
+    return mean if len(reached) == len(low) else max(values)
+
+
 def ocean_polygons(
     mesh: BackboneMesh, drainage: BackboneDrainage, sea_level_m: float
 ) -> tuple[OceanPolygon, ...]:
@@ -360,10 +379,8 @@ def ocean_polygons(
             cell_owners[i] = "sea:" + mesh.cell_ids[group[0]]
     ground = np.asarray(
         [
-            max(drainage.ground_m[list(cells)])
-            if corner
-            else math.fsum(float(drainage.ground_m[i]) for i in cells) / len(cells)
-            for cells, corner in zip(mesh.vertex_sources, mesh.vertex_is_corner, strict=True)
+            shore_height(mesh, drainage.ground_m, sea_level_m, vertex)
+            for vertex in range(len(mesh.vertex_sources))
         ]
     )
     owners = [

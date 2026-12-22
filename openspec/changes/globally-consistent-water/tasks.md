@@ -36,9 +36,9 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 ## 6. Natural shorelines and river courses
 
-- [ ] 6.1 Evaluate water geometry through a bounded, invertible, coordinate-keyed displacement and smooth river bends; verify it is injective, partition and order independent, continuous across joins, seams and poles, keeps river connections and overview-anchor agreement, and never breaks positive bed depth.
-- [ ] 6.2 Replace rectangular fine lakes and narrow dry coastal spits with rounded outlines; verify thresholds use the final area, lakes keep their spill connections, banks and anchor clearance, and neighbouring lakes with different surfaces never touch.
-- [ ] 6.3 Provide densified displaced geometry for JSON within the vertex budget and update the overview products; verify JSON geometry matches the raster footprint within a stated tolerance, and record cost and before/after regional references.
+- [x] 6.1 Evaluate water geometry through a bounded, invertible, coordinate-keyed displacement and smooth river bends; verify it is injective, partition and order independent, continuous across joins, seams and poles, keeps river connections and overview-anchor agreement, and never breaks positive bed depth.
+- [x] 6.2 Replace rectangular fine lakes and narrow dry coastal spits with rounded outlines; verify thresholds use the final area, lakes keep their spill connections, banks and anchor clearance, and neighbouring lakes with different surfaces never touch.
+- [x] 6.3 Provide densified displaced geometry for JSON within the vertex budget and update the overview products; verify JSON geometry matches the raster footprint within a stated tolerance, and record cost and before/after regional references.
 
 ## 7. Detailed regional water and end-to-end reference evidence
 

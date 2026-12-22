@@ -11,12 +11,14 @@ import pytest
 from pixel_world import writer
 from pixel_world.cli import main
 from pixel_world.conditioning import WaterConditioner, water_model
+from pixel_world.displacement import Displacement
 from pixel_world.overview import generate_overview, overview_shape, world_to_overview
 from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_overview_water import (
     _line_pixels,
+    _tolerance_m,
     check_overview_water,
     major_water,
     overview_water_document,
@@ -83,7 +85,15 @@ def connected(water, start, goal, wraps):
     return False
 
 
+def placed(world, position):
+    """Where a saved (carrier) position lies in the world."""
+    moved = Displacement(water_model(world)[0])
+    at = moved.points(*np.asarray(position, dtype=float)[:2, None])
+    return tuple(float(v[0]) for v in moved.positions(moved.real(at, _tolerance_m(world))))
+
+
 def pixel(world, position):
+    position = placed(world, position)
     rows, columns = overview_shape(world)
     column, row = world_to_overview(world, *position) if world.geometry == "sphere" else (0, 0)
     if world.geometry == "flat":
@@ -510,7 +520,7 @@ def test_lines_through_a_filtered_lake_name_it():
     entries = [(r, e) for r in records for e in r.get("lines_through_omitted_lake", ())]
     assert entries
     for record, entry in entries:
-        assert entry["lake_id"].startswith("lake:") and len(entry["line"]) == 2
+        assert entry["lake_id"].startswith("lake:") and len(entry["line"]) >= 2
         assert entry["lake_id"] in record["omitted_upstream_ids"]
 
 

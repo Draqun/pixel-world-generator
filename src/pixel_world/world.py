@@ -54,6 +54,19 @@ RELIEF = {
     # reaches on a flat edge that stays sea (island: any edge; peninsula: all but the west).
     "sea_signal": {"island": -0.45, "peninsula": -0.11},
 }
+# Real positions are displaced before the carrier geometry and relief are evaluated, one noise
+# octave after another. Coarse wavelengths count backbone cells, fine ones are metres and apply
+# below half the smallest coarse one. An amplitude is a fraction of its wavelength, small enough
+# that each octave alone is invertible (6 x flat and 9 x sphere fraction stay below 1).
+DISPLACEMENT = {
+    "coarse_wavelength_cells": (4.0, 2.0, 2.0, 1.0, 1.0, 0.5),
+    "fine_wavelengths_m": (1024, 192, 32),
+    "flat_amplitude_fraction": 0.15,
+    "sphere_amplitude_fraction": 0.1,
+    "edge_fade_amplitudes": 16,
+    # Share of the way a river bend's cell centre moves towards the middle of its two ports.
+    "bend_cut": 0.8,
+}
 # Depression depths scale with the relief, so small height ranges get a lower lake threshold.
 BACKBONE_LAKE_DEPTH_RANGE_FRACTION = 0.02
 
@@ -120,6 +133,9 @@ class HydrologyDefinition:
                     else value
                 )
                 for name, value in RELIEF.items()
+            },
+            "displacement": {
+                k: list(v) if isinstance(v, tuple) else v for k, v in DISPLACEMENT.items()
             },
             "limits": dict(LIMITS),
         }

@@ -9,10 +9,17 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
-from pixel_world.overview import anchor_distance_m, overview_shape
+from pixel_world.displacement import Displacement, along
+from pixel_world.overview import overview_shape
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, finite
-from pixel_world.world_water import LIMITS, HydrologyDefinition, WaterFeature, WorldBackbone
+from pixel_world.world_water import (
+    LIMITS,
+    HydrologyDefinition,
+    WaterFeature,
+    WorldBackbone,
+    shore_height,
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -170,7 +177,7 @@ def _footprint_intersects(
 
 
 def _clip_facet(
-    base: WorldBackbone, triangle: NDArray, points: NDArray, ground: NDArray, level: float
+    base: WorldBackbone, triangle: NDArray, points: NDArray, ground: dict, level: float
 ) -> tuple:
     vertices = []
     for edge in range(3):
@@ -207,14 +214,13 @@ def _root_footprints(base: WorldBackbone) -> tuple[tuple[WaterFootprint, ...], .
         count += len(polygon.vertices)
     if d.lake_groups:
         labels = {i: number for number, group in enumerate(d.lake_groups) for i in group}
-        ground = np.asarray(
-            [
-                max(d.ground_m[list(cells)])
-                if corner
-                else math.fsum(float(d.ground_m[i]) for i in cells) / len(cells)
-                for cells, corner in zip(mesh.vertex_sources, mesh.vertex_is_corner, strict=True)
-            ]
-        )
+        heights = {}
+
+        def shore(vertex: int, level: float) -> float:
+            if (vertex, level) not in heights:
+                heights[vertex, level] = shore_height(mesh, d.ground_m, level, vertex)
+            return heights[vertex, level]
+
         for k, (triangle, points) in enumerate(
             zip(mesh.triangles, mesh.triangle_points, strict=True)
         ):
@@ -226,8 +232,9 @@ def _root_footprints(base: WorldBackbone) -> tuple[tuple[WaterFootprint, ...], .
             ):
                 group = d.lake_groups[number]
                 level = float(d.surface_m[group[0]])
+                ground = {int(vertex): shore(int(vertex), level) for vertex in triangle}
                 if not any(
-                    ground[vertex] < level
+                    ground[int(vertex)] < level
                     and any(labels.get(i) == number for i in mesh.vertex_sources[vertex])
                     for vertex in triangle
                 ):
@@ -639,113 +646,192 @@ def _channel_preserves_inlets(
     return True
 
 
-def _near_anchors(base: WorldBackbone, starts: list, ends: list, clearance: float) -> NDArray:
-    """Which segments come within clearance of an overview sample centre, over their whole length.
+MIN_HALF_M = 0.75  # in the world; above half a pixel diagonal, so a course wets an unbroken line
+_REACH_STRETCH = 8.0  # carrier metres per real metre around an anchor, at most
+_anchor_cache: list = [None, None, {}]  # the backbone, its displacement, anchors per cell
 
-    Segments are metres on flat worlds and great-circle arcs between unit vectors on spheres.
-    Distance to the nearest anchor is 1-Lipschitz, so bisection settles whole intervals at once.
-    """
+
+def _anchors_too_dense(base: WorldBackbone) -> bool:
+    """Overview anchors so close together that finer water has no room between them."""
     world = base.world
-    a, b = np.asarray(starts, dtype=float), np.asarray(ends, dtype=float)
-    if world.boundary == "wrap_x":
-        b[:, 0] += world.width_m * np.rint((a[:, 0] - b[:, 0]) / world.width_m)
-    near = np.zeros(len(a), dtype=bool)
-    owner = np.arange(len(a))
-    while len(a):
-        middle = (a + b) / 2
-        if world.geometry == "sphere":
-            middle /= np.linalg.norm(middle, axis=1, keepdims=True)
-            chord = np.minimum(np.linalg.norm(a - middle, axis=1) / 2, 1)
-            half = 2 * np.arcsin(chord) * world.radius_m
-            x, y, z = middle.T
-            distance = anchor_distance_m(
-                world, np.rad2deg(np.arctan2(y, x)), np.rad2deg(np.arctan2(z, np.hypot(x, y)))
-            )
+    rows, columns = overview_shape(world)
+    if world.geometry == "sphere":
+        spacing = math.pi * world.radius_m / rows
+    else:
+        spacing = max(world.width_m / columns, world.height_m / rows)
+    clearance = base.settings.to_dict()["anchor_clearance_m"]
+    return spacing <= 2 * (clearance + MIN_HALF_M)
+
+
+def _anchor_positions(base: WorldBackbone, boundary: NDArray, pad_m: float) -> tuple:
+    """Longitude/latitude or metres of the overview sample centres in the box of `boundary`."""
+    world = base.world
+    rows, columns = overview_shape(world)
+    if world.geometry == "sphere":
+        centre = boundary.sum(axis=0)
+        centre /= np.linalg.norm(centre)
+        angle = float(np.arccos(np.clip(boundary @ centre, -1, 1)).max()) + pad_m / world.radius_m
+        latitude, longitude = math.asin(float(centre[2])), math.atan2(centre[1], centre[0])
+        step = math.pi / rows
+        row = np.arange(
+            max(0, math.ceil((math.pi / 2 - latitude - angle) / step - 0.5)),
+            min(rows - 1, math.floor((math.pi / 2 - latitude + angle) / step - 0.5)) + 1,
+        )
+        if abs(latitude) + angle >= math.pi / 2 - 1e-9:
+            column = np.arange(columns)
         else:
-            half = np.linalg.norm(a - middle, axis=1)
-            distance = anchor_distance_m(world, middle[:, 0], middle[:, 1])
-        unsettled = distance - half <= clearance
-        # Grazing within a millimetre counts as a conflict.
-        near[owner[(distance <= clearance) | (unsettled & (half < 1e-3))]] = True
-        unsettled &= ~near[owner]
-        a, b, middle = a[unsettled], b[unsettled], middle[unsettled]
-        owner = np.tile(owner[unsettled], 2)
-        a, b = np.concatenate((a, middle)), np.concatenate((middle, b))
+            half = math.asin(min(1.0, math.sin(angle) / math.cos(latitude)))
+            step = 2 * math.pi / columns
+            column = np.arange(
+                math.ceil((longitude + math.pi - half) / step - 0.5),
+                math.floor((longitude + math.pi + half) / step - 0.5) + 1,
+            )
+        column, row = np.meshgrid(column % columns, row)
+        return -180 + (column + 0.5) * 360 / columns, 90 - (row + 0.5) * 180 / rows
+    size = (world.width_m, world.height_m)
+    points = boundary.copy()
+    if world.boundary == "wrap_x":
+        points[:, 0] -= np.rint((points[:, 0] - points[0, 0]) / size[0]) * size[0]
+    axes = []
+    for axis, count in enumerate((columns, rows)):
+        step = size[axis] / count
+        first = math.ceil((points[:, axis].min() - pad_m) / step - 0.5)
+        last = math.floor((points[:, axis].max() + pad_m) / step - 0.5)
+        if axis == 0 and world.boundary == "wrap_x":
+            index = np.arange(first, min(last + 1, first + count)) % count
+        else:
+            index = np.arange(max(first, 0), min(last, count - 1) + 1)
+        axes.append((index + 0.5) * step)
+    x, y = np.meshgrid(*axes)
+    return x, y
+
+
+def _anchors_around(base: WorldBackbone, address: CellAddress, reach_m: float) -> tuple:
+    """Overview anchors that can lie within reach_m of a cell: carrier points and their stretch.
+
+    Anchors are fixed real positions, water lives on the carrier. The box of the cell's inverse
+    image picks the candidates, which are then carried forward, so distances are exact.
+    """
+    if _anchor_cache[0] is not base:
+        _anchor_cache[:] = base, Displacement(base), {}
+    moved, cache = _anchor_cache[1], _anchor_cache[2]
+    key = address, math.ceil(reach_m)
+    if key not in cache:
+        steps = [i / 16 for i in range(16)]
+        rim = [(t, 0.0) for t in steps] + [(1.0, t) for t in steps]
+        rim += [(1 - t, 1.0) for t in steps] + [(0.0, 1 - t) for t in steps]
+        ring = np.asarray([flow_port(base, address, u, v, 0.0, 0.0).position for u, v in rim])
+        if base.world.geometry == "flat":
+            ring = ring[:, :2]
+        ring = moved.real(ring, 0.1)
+        step = ring - np.roll(ring, 1, axis=0)
+        if base.world.boundary == "wrap_x":
+            step[:, 0] -= np.rint(step[:, 0] / base.world.width_m) * base.world.width_m
+        scale = base.world.radius_m if base.world.geometry == "sphere" else 1.0
+        # Between two samples the rim may bulge by half their distance.
+        pad = float(np.linalg.norm(step, axis=1).max()) * scale / 2 + 4 * key[1]
+        first, second = (v.ravel() for v in _anchor_positions(base, ring, pad))
+        points = moved.carrier(first, second)
+        cache[key] = points, moved.columns(first, second, points)
+    return cache[key]
+
+
+def _anchor_conflicts(
+    base: WorldBackbone,
+    address: CellAddress,
+    starts: NDArray,
+    ends: NDArray,
+    wet_m: float,
+    floor_m: float,
+) -> NDArray:
+    """Which segments would wet the clearance around an overview sample centre.
+
+    Segments are carrier metres on flat worlds and great-circle arcs between unit vectors on
+    spheres. Water reaches wet_m carrier metres or floor_m real metres from a segment, whichever
+    is more, and the saved clearance is real metres beyond that; a real metre is as many carrier
+    metres as the displacement stretches it towards the anchor.
+    """
+    if _anchors_too_dense(base):  # also keeps the candidate anchors of a cell few
+        return np.ones(len(starts), dtype=bool)
+    world = base.world
+    clearance = base.settings.to_dict()["anchor_clearance_m"]
+    reach = max(wet_m, floor_m * _REACH_STRETCH) + clearance * _REACH_STRETCH
+    anchors, columns = _anchors_around(base, address, reach)
+    scale = world.radius_m if world.geometry == "sphere" else 1.0
+    near = np.zeros(len(starts), dtype=bool)
+    for number, (a, b) in enumerate(zip(starts, ends, strict=True)):
+        points = anchors
+        if world.boundary == "wrap_x":
+            a, b = a.copy(), b.copy()
+            b[0] += world.width_m * np.rint((a[0] - b[0]) / world.width_m)
+            shift = np.rint((anchors[:, 0] - (a[0] + b[0]) / 2) / world.width_m)
+            points = anchors - shift[:, None] * (world.width_m, 0.0)
+        step = b - a
+        length = float(step @ step)
+        t = np.clip((points - a) @ step / length, 0, 1) if length else np.zeros(len(points))
+        foot = a + t[:, None] * step
+        if world.geometry == "sphere":
+            foot /= np.linalg.norm(foot, axis=1)[:, None]
+        away = points - foot
+        distance = np.linalg.norm(away, axis=1)
+        close = np.flatnonzero(distance * scale <= reach)
+        if not close.size:
+            continue
+        direction = away[close] / np.maximum(distance[close], 1e-300)[:, None]
+        stretch = along(columns[close], direction)
+        wet = np.maximum(wet_m, floor_m * stretch)
+        near[number] = np.any(distance[close] * scale <= wet + clearance * stretch + 1e-9)
     return near
 
 
-def _ports_clear(base: WorldBackbone, ports: list, clearance: float) -> bool:
+def _near_anchors(
+    base: WorldBackbone, address: CellAddress, starts: list, ends: list, width_m: float
+) -> NDArray:
+    """_anchor_conflicts for port positions of a channel width_m wide inside the cell."""
+    size = 3 if base.world.geometry == "sphere" else 2
+    a = np.asarray(starts, dtype=float)[:, :size]
+    b = np.asarray(ends, dtype=float)[:, :size]
+    # A line without width is a lake shore, which has no minimum width either.
+    return _anchor_conflicts(base, address, a, b, width_m / 2, MIN_HALF_M if width_m else 0.0)
+
+
+def _ports_clear(base: WorldBackbone, address: CellAddress, ports: list, width_m: float) -> bool:
     points = [p.position for p in ports]
-    return not _near_anchors(base, points, points[1:] + points[-1:], clearance).any()
+    return not _near_anchors(base, address, points, points[1:] + points[-1:], width_m).any()
 
 
-def _surrounds_anchor(base: WorldBackbone, face: str, vertices: tuple) -> bool:
-    """Whether a lake facet, a rectangle in its face coordinates, holds any overview centre."""
-    rows, columns = overview_shape(base.world)
-    if base.world.geometry == "flat":
-        return all(
-            math.ceil(vertices[0][axis] / size * count - 0.5)
-            <= math.floor(vertices[2][axis] / size * count - 0.5)
-            for axis, size, count in (
-                (0, base.world.width_m, columns),
-                (1, base.world.height_m, rows),
-            )
-        )
-    normal, right, down = map(np.asarray, FACES[face])
-    corners = np.asarray(vertices)
-    local = np.stack((corners @ right, corners @ down), axis=1) / (corners @ normal)[:, None]
-    low, high = local.min(axis=0), local.max(axis=0)
-    centre = corners.sum(axis=0)
-    centre /= np.linalg.norm(centre)
-    # Only lattice rows and columns inside the facet's bounding cap, nearest rows first.
-    cap = float(np.arccos(np.clip(corners @ centre, -1, 1)).max())
-    latitude, longitude = math.asin(float(centre[2])), math.atan2(centre[1], centre[0])
-    middle = (math.pi / 2 - latitude) / math.pi * rows - 0.5
-    reach = cap / math.pi * rows
-    first, last = max(0, math.ceil(middle - reach)), min(rows - 1, math.floor(middle + reach))
-    for row in sorted(range(first, last + 1), key=lambda r: (abs(r - middle), r)):
-        lat = math.pi / 2 - (row + 0.5) * math.pi / rows
-        scale = math.cos(lat) * math.cos(latitude)
-        cosine = -1.0
-        if scale > 1e-12:
-            cosine = (math.cos(cap) - math.sin(lat) * math.sin(latitude)) / scale
-        if cosine > 1:
-            continue
-        span = math.acos(max(cosine, -1.0)) / (2 * math.pi) * columns
-        column = (longitude + math.pi) / (2 * math.pi) * columns - 0.5
-        lon = (np.arange(math.ceil(column - span), math.floor(column + span) + 1) + 0.5) * (
-            2 * math.pi / columns
-        ) - math.pi
-        points = np.stack(
-            (
-                math.cos(lat) * np.cos(lon),
-                math.cos(lat) * np.sin(lon),
-                np.full(lon.shape, math.sin(lat)),
-            ),
-            axis=1,
-        )
-        facing = points @ normal
-        offsets = np.stack((points @ right, points @ down), axis=1)
-        inside = (offsets >= low * facing[:, None]) & (offsets <= high * facing[:, None])
-        if np.any((facing > 0) & inside.all(axis=1)):
-            return True
-    return False
-
-
-def _lake_clear_of_anchors(base: WorldBackbone, face: str, shapes: tuple) -> bool:
-    """A new lake, interior included, stays out of every anchor's closed clearance disk."""
-    clearance = base.settings.to_dict()["anchor_clearance_m"]
-    return all(
-        not _near_anchors(
-            base, shape.vertices, shape.vertices[1:] + shape.vertices[:1], clearance
-        ).any()
-        and not _surrounds_anchor(base, face, shape.vertices)
-        for shape in shapes
-    )
+def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, shapes: tuple) -> bool:
+    """A new lake, interior included, stays clear of every anchor."""
+    if _anchors_too_dense(base):
+        return False
+    anchors, _ = _anchors_around(base, address, _REACH_STRETCH)
+    for shape in shapes:
+        vertices = list(shape.vertices)
+        if _near_anchors(base, address, vertices, vertices[1:] + vertices[:1], 0.0).any():
+            return False
+        corners = np.asarray(vertices, dtype=float)[:, : anchors.shape[1]]
+        following = np.roll(corners, -1, axis=0)
+        points = anchors
+        if base.world.geometry == "sphere":
+            normals = np.cross(corners, following)
+            inside = points @ normals.T
+            facing = points @ corners.sum(axis=0) > 0
+        else:
+            if base.world.boundary == "wrap_x":
+                width = base.world.width_m
+                shift = np.rint((points[:, 0] - corners[0, 0]) / width)
+                points = points - shift[:, None] * (width, 0.0)
+            edge = following - corners
+            offset = points[:, None, :] - corners[None, :, :]
+            inside = edge[:, 0] * offset[..., 1] - edge[:, 1] * offset[..., 0]
+            facing = True
+        if np.any(facing & (np.all(inside >= 0, axis=1) | np.all(inside <= 0, axis=1))):
+            return False
+    return True
 
 
 def _detour(
-    base: WorldBackbone, address: CellAddress, start: FlowPort, end: FlowPort, clearance: float
+    base: WorldBackbone, address: CellAddress, start: FlowPort, end: FlowPort, width_m: float
 ) -> list[FlowPort] | None:
     """Turns of the shortest clear orthogonal path across one child, on a quarter-span grid.
 
@@ -764,7 +850,7 @@ def _detour(
     ys = sorted({0.25, 0.5, 0.75, ay, by})
     source, goal = (xs.index(ax), ys.index(ay)), (xs.index(bx), ys.index(by))
     # Every port is transport the path must reach: skip the search when either end is blocked.
-    if not (_ports_clear(base, [start], clearance) and _ports_clear(base, [end], clearance)):
+    if not all(_ports_clear(base, address, [port], width_m) for port in (start, end)):
         return None
     ports = {
         (i, j): flow_port(base, address, x, y, 0.0, 0.0)
@@ -780,9 +866,10 @@ def _detour(
     ]
     near = _near_anchors(
         base,
+        address,
         [ports[a].position for a, _ in edges],
         [ports[b].position for _, b in edges],
-        clearance,
+        width_m,
     )
     links = {}
     for (a, b), blocked in zip(edges, near, strict=True):
@@ -830,10 +917,9 @@ def _route_channel(
     parent = patch.parent
     area = float(patch.accumulation_m2[source])
     width = min(base.settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
-    clearance = width / 2 + base.settings.to_dict()["anchor_clearance_m"]
 
     def finished(feature: RefinedFeature, path: list) -> RefinedFeature | None:
-        if not _ports_clear(base, path, clearance):
+        if not _ports_clear(base, parent.address, path, width):
             if detour:
                 return None
             return _route_channel(
@@ -879,8 +965,8 @@ def _route_channel(
         if ports[-1].port_id != exit_port.port_id:
             ports.append(exit_port)
             levels.append(min(levels[-1], exit_port.surface_m))
-        if detour and not _ports_clear(base, ports[entry:], clearance):
-            turns = _detour(base, patch.children[i].address, ports[entry], exit_port, clearance)
+        if detour and not _ports_clear(base, parent.address, ports[entry:], width):
+            turns = _detour(base, patch.children[i].address, ports[entry], exit_port, width)
             if turns is not None:
                 held = levels[entry]
                 ports[entry + 1 :] = [*turns, exit_port]
@@ -990,21 +1076,57 @@ def _route_channel(
 
 
 def _polygon_area(base: WorldBackbone, vertices: tuple) -> float:
-    a, b, c, d = map(np.asarray, vertices)
+    a, *others = map(np.asarray, vertices)
     total = 0.0
-    for p, q, r in ((a, b, c), (a, c, d)):
+    for q, r in zip(others[:-1], others[1:], strict=True):
         if base.world.geometry == "sphere":
             total += (
                 2
                 * math.atan2(
-                    abs(float(np.dot(p, np.cross(q, r)))),
-                    1 + float(np.dot(p, q) + np.dot(q, r) + np.dot(r, p)),
+                    abs(float(np.dot(a, np.cross(q, r)))),
+                    1 + float(np.dot(a, q) + np.dot(q, r) + np.dot(r, a)),
                 )
                 * base.world.radius_m**2
             )
         else:
-            total += abs(float(np.cross(q - p, r - p)[2])) / 2
+            total += abs(float(np.cross(q - a, r - a)[2])) / 2
     return total
+
+
+_LAKE_ROUNDING = 0.35  # radius of an outer lake corner in child spans; side midpoints stay
+_ARC = tuple((math.cos(math.pi / 8 * k), math.sin(math.pi / 8 * k)) for k in range(5))
+
+
+def _lake_outline(members: set, j: int, bank: float) -> list[tuple[float, float]]:
+    """Convex outline of child j's part of a lake, in child spans, clockwise from the top left.
+
+    Sides towards other members reach the child boundary, the others keep a dry bank. An outer
+    corner is round; where two arms of the lake meet around a dry child, the inner corner is
+    cut, so no step is left in the shore.
+    """
+    x, y = j % 4, j // 4
+
+    def member(dx: int, dy: int) -> bool:
+        return 0 <= x + dx < 4 and 0 <= y + dy < 4 and j + dx + 4 * dy in members
+
+    result = []
+    # Corner by corner: its direction and whether the outline arrives along the vertical side.
+    for dx, dy, vertical in ((-1, -1, True), (1, -1, False), (1, 1, True), (-1, 1, False)):
+        across, down = member(dx, 0), member(0, dy)
+        u = (0.0 if across else bank) if dx < 0 else (1.0 if across else 1 - bank)
+        v = (0.0 if down else bank) if dy < 0 else (1.0 if down else 1 - bank)
+        if not across and not down:
+            r = _LAKE_ROUNDING
+            # A quarter circle from the arriving side to the leaving one.
+            for cosine, sine in _ARC:
+                first, second = (cosine, sine) if vertical else (sine, cosine)
+                result.append((u - dx * r * (1 - first), v - dy * r * (1 - second)))
+        elif across and down and not member(dx, dy):
+            corner = [(u, v - dy * bank), (u - dx * bank, v)]
+            result.extend(corner if vertical else corner[::-1])
+        else:
+            result.append((u, v))
+    return result
 
 
 def _new_lake_geometry(
@@ -1018,14 +1140,9 @@ def _new_lake_geometry(
     shore = None
     for j in group:
         address = patch.children[j].address
-        x, y = j % 4, j // 4
-        left = 0.0 if x > 0 and j - 1 in members else bank
-        right = 1.0 if x < 3 and j + 1 in members else 1 - bank
-        top = 0.0 if y > 0 and j - 4 in members else bank
-        bottom = 1.0 if y < 3 and j + 4 in members else 1 - bank
         vertices = tuple(
             flow_port(base, address, u, v, 0.0, 0.0).position
-            for u, v in ((left, top), (right, top), (right, bottom), (left, bottom))
+            for u, v in _lake_outline(members, j, bank)
         )
         area += _polygon_area(base, vertices)
         shapes.append(
@@ -1034,6 +1151,11 @@ def _new_lake_geometry(
             )
         )
         if j == source:
+            x, y = j % 4, j // 4
+            left = 0.0 if x > 0 and j - 1 in members else bank
+            right = 1.0 if x < 3 and j + 1 in members else 1 - bank
+            top = 0.0 if y > 0 and j - 4 in members else bank
+            bottom = 1.0 if y < 3 and j + 4 in members else 1 - bank
             u, v = _native(base, address, patch.children[j].outlet)
             x0, y0, x1, y1 = address.bounds
             u, v = (u - x0) / (x1 - x0), (v - y0) / (y1 - y0)
@@ -1081,7 +1203,7 @@ def _local_features(base: WorldBackbone, patch: "RefinementPatch") -> tuple[tupl
             lake_shapes, area, shore = _new_lake_geometry(base, patch, group, identity)
             if area < base.settings.min_lake_area_m2:
                 continue
-            if not _lake_clear_of_anchors(base, parent.address.face, lake_shapes):
+            if not _lake_clear_of_anchors(base, parent.address, lake_shapes):
                 continue
             connection = _route_channel(
                 base,

@@ -115,8 +115,9 @@ triangles of each quad. Integer cube keys make shared edge/corner ownership exac
 cells route to one deterministic spill before recomputing ranks and accumulation.
 
 Shoreline geometry uses a separate fixed eight-triangle fan per cell: centre, shared edge
-midpoints and corners. Edge heights average the adjacent centre samples; corner heights take
-the maximum incident sample, preventing diagonal low cells from connecting across a dry cell.
+midpoints and corners. Edge and corner heights average the adjacent centre samples, so a shore
+crosses the grid at a slant. A corner whose low cells meet only diagonally takes the maximum,
+preventing them from connecting across a dry cell.
 This supplies a continuous piecewise-linear coarse shoreline while the parent routing domains
 remain quadrilateral. Future refinements consume the prescribed shared ports and frozen geometry.
 The internal definition round-trips independently; saved schema 3 and enabled-world persistence
@@ -185,8 +186,9 @@ New curves explicitly preserve all crossed transport-point datums. Low inlet pat
 an exact shared outlet corner instead of a higher edge midpoint. Candidate carriers undergo a
 bounded, terrain-free feasibility check of the sixteen child routing graphs and are excluded
 if they block an existing lower inlet. Query order never participates in those choices.
-New basin polygons reserve 1/16 child-span banks on their outer boundary, keeping their surface
-away from unrelated transport ports; lake thresholds use the inset polygon's physical area.
+New basin outlines reserve 1/16 child-span banks on their outer boundary, keeping their surface
+away from unrelated transport ports, and round their outer corners; lake thresholds use the final
+outline's physical area.
 Explicit shore-to-receiver spill descriptors remain present below the river display threshold.
 The query accepts at most 64 windows and streams intersecting canonical patches depth first,
 with no persistent fine cache. A fixed 128 m context crosses wrapped and cube-face boundaries.
@@ -236,8 +238,8 @@ positions; final regional anchor restoration uses the conditioned reference valu
 protected reference value from raw coarse geography plus backbone-only
 conditioning, independent of requested refinement depth. Finer-only conditioning tapers to zero
 at these known world-lattice positions. When a fine feature is first constructed, treat anchor
-clearance circles as routing obstacles: a new river centreline stays at least half its physical
-width plus 1 m from an anchor; the entire new lake wet footprint, including its interior,
+clearance circles as routing obstacles: the water of a new river (half its physical width, or
+0.75 m if that is more) stays at least 1 m from an anchor; the entire new lake wet footprint, including its interior,
 excludes the closed 1 m neighbourhood of every protected anchor. Inherited
 backbone wet geometry is exempt because it already defines the reference value. Use the saved
 overview lattice, not whichever image has been generated. Route tributaries around obstacles
@@ -254,16 +256,46 @@ Keep preview.png in regional output terrain-derived; the overview water overlay 
 #### Natural shapes
 
 Backbone and child cells give rectangular lakes, right-angle rivers and jagged coasts. Routing,
-flux and identities stay on that grid. Only the position at which water geometry is evaluated is
-displaced: a coordinate-keyed noise displacement, applied octave by octave, with amplitude a small
-fraction of each octave's wavelength so that every step is invertible and connections survive.
-River bends use a smooth curve through the routing nodes. Fine lake outlines lose their square
-corners before displacement. Region and overview evaluate the same function, so they still agree at
-every overview sample. World edges map to themselves.
+flux, identities and saved geometry stay on that grid, the carrier. A real position is mapped onto
+the carrier before anything is evaluated there: coordinate-keyed noise displacements from the
+`world.water.displacement` stream, applied octave by octave with amplitude a small fraction of each
+octave's wavelength (at most of half the width on a wrapped world, whose noise lattice holds at least
+two periods) so that every step is invertible, then a smooth deformation of each backbone
+cell where the river turns, which makes the right angle a slant. Both steps are homeomorphisms, so
+connections survive, and neighbouring tiles evaluate the same function.
 
-Physical width and bank distances are measured before displacement and vary locally with it; this
-is recorded in metadata. JSON geometry is the displaced geometry, densified within the existing
-vertex budget. Query context must cover the displaced positions of every requested pixel.
+The whole enabled world is displaced, relief included, not only the water: displacements as large
+as a backbone cell would otherwise push seas onto hills and leave ground below the datum dry.
+World edges map onto themselves. The wrap join, cube seams and poles stay continuous. Query context
+covers the carrier positions of the requested pixels, and region and overview agree at every
+overview anchor.
+
+Physical width and bank distances are measured on the carrier and vary locally with the
+displacement; this is recorded in metadata. A river is wet within 0.75 m of its course in the
+world, whatever its width: 0.75 m exceeds half a pixel diagonal, so every course wets an
+8-connected line on the one-metre raster.
+
+Anchors are fixed world positions and finer water is routed on the carrier. The anchors that can
+matter to a cell are carried forward, and the 1 m clearance is multiplied by the stretch of the
+displacement towards each one, to first order. Where overview samples are 3.5 m or less apart there
+is no room for finer water between them and none is added, which also bounds the anchors per cell.
+
+Sea, backbone lake and terminal shores are cut at corner heights averaged over the incident cells,
+except that a corner whose low cells meet only diagonally takes the maximum, so water never crosses
+a dry cell. A fine lake is the union of one convex outline per child: rounded outer corners, a cut
+inner corner around a dry child.
+
+The overview `water.json` holds displaced geometry. The convex facets of a feature are dissolved
+into outline rings (even-odd), and rings and river lines are subdivided until they are within a
+quarter of an overview pixel of their true course; the tolerance is recorded in the file. The
+facets alone would exceed the vertex budget once densified on an Earth-sized world. The format is
+`major-water-overview-v2`.
+
+Two other cures for straight courses were rejected. A finer backbone at 128 cells per axis took 2.5
+times as long for the 4000 km overview (5.8 s against 2.3 s) with a `water.json` 4 times as large,
+and the Earth sphere exceeded the ocean vertex budget. Diagonal (8-way) routing would need corner
+ports shared by four cells and a rule against crossing diagonals in the refinement, so the 4-way
+backbone stays; parallel rivers one cell apart on even slopes remain a known limit.
 
 ### 6. Export interfaces and products
 

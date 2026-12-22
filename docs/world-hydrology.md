@@ -5,7 +5,7 @@ and regional terrain are conditioned to it. The overview can optionally show maj
 have no water layer yet. Worlds without hydrology keep their terrain bytes, and standalone water
 is unchanged.
 
-The next slices give water natural outlines and then add detailed regional water. See the
+Water has [natural shapes](#natural-shapes). The next slice adds detailed regional water. See the
 [tracked tasks](../openspec/changes/globally-consistent-water/tasks.md).
 
 ## Coarse relief
@@ -60,14 +60,30 @@ those two steps leaves a directory that `coverage.json` does not list; delete it
 
 `water.json` is compact canonical JSON in world coordinates (metres, or longitude/latitude degrees):
 feature IDs, kinds, upstream and downstream IDs, lake outlet IDs, sea and lake polygons, river lines
-with node surface elevations, physical width and estimated drainage area. A reference to a filtered
-feature is listed under `omitted_upstream_ids`, `omitted_downstream_ids` or `omitted_outlet_id`.
-Filtered water is counted in `omitted_by_presentation`; it remains part of the model.
+with a surface elevation at every line point, physical width and estimated drainage area. A
+reference to a filtered feature is listed under `omitted_upstream_ids`, `omitted_downstream_ids` or
+`omitted_outlet_id`. Filtered water is counted in `omitted_by_presentation`; it remains part of the
+model.
 
-Known limits, measured with default settings and seeds 42, 7, 1 and 2:
+The geometry is the displaced geometry of [Natural shapes](#natural-shapes), so it lies where the
+regional rasters put the water. A sea or lake is a list of outline rings read with the even-odd
+rule: a ring inside another one bounds a hole. Lines and rings are densified until they are within
+`geometry_tolerance_m` (a quarter of an overview pixel, about 10 km on an Earth-sized world and
+8 m on a 16 km one) of the water they outline. On a wrapped world x is continuous along a ring or
+line and can leave the world; reduce it modulo the width. An export whose geometry would exceed
+1,048,576 vertices fails. The format name is `major-water-overview-v2`.
 
-- River courses run straight along the backbone grid, and fine lakes are rectangles. Natural
-  outlines are a later slice.
+Known limits. The numbers were measured with default settings and seeds 42, 7, 1 and 2:
+
+- Rivers still follow the four-way backbone underneath. The displacement bends them, but long
+  reaches keep the direction of their grid row or column, and even slopes carry pairs of parallel
+  rivers one cell apart with short, stubby tributaries. Changing that needs different drainage
+  routing, not different outlines. Seen at 1 m, a course also has ruled stretches and some sharp
+  corners where the displacement does not soften a turn.
+- At high latitudes of an Earth-sized equirectangular overview, river courses look zigzagged and
+  stretched east to west: the projection widens them.
+- Lake shores come from the coarse cells, so large lakes are smooth blobs without small bays or
+  islands. Widths and bank spans are measured before displacement and vary with it.
 - A depression too shallow to be a lake is cut through, not crossed on its fill: river surfaces
   follow the ground downstream, except from a lake to the sill that holds it. At backbone cell
   centres the cut is shallower than the lake depth, unless the depression is smaller than the
@@ -81,8 +97,8 @@ Known limits, measured with default settings and seeds 42, 7, 1 and 2:
   the windows around the worst backbone points the step reaches 10.2 m.
 - Small islands and peninsulas carry only a few short river systems (4–10 on a 16 or 256 km
   island).
-- For seeds 42 and 7 the Earth-sized `water.json` is 14 to 17 MB (107,000 to 139,000 polygons)
-  and the 4,000 km flat examples 1 to 2 MB.
+- For seeds 42 and 7 the Earth-sized `water.json` is 2 to 3 MB and the 4,000 km flat examples
+  under 1 MB.
 
 ## Definition and publication boundary
 
@@ -122,9 +138,9 @@ conserved up to floating-point roundoff. Their interpretation as fine-terrain ca
 approximate. Across wrapped edges, geometric triangles retain local unwrapped coordinates.
 
 Shoreline geometry is separate: each quad has eight conforming triangles joining its centre,
-edge midpoints and corners. Shared edge heights average the adjacent source-cell elevations;
-corner heights take their maximum. This conservative corner rule prevents diagonal low cells
-from inventing an ocean connection across an intervening dry cell. It is a recorded coarse
+edge midpoints and corners. Sea and lake shores are cut from them. Shared edge and corner heights average the adjacent source-cell
+elevations, except that a corner whose low cells meet only diagonally takes the maximum. That
+prevents diagonal low cells from inventing an ocean connection across an intervening dry cell. It is a recorded coarse
 interpolation convention, not a promise to recover fine coastlines. Shared points are owned once
 across face seams, and poles are covered by the same geometry.
 
@@ -205,9 +221,9 @@ candidates are excluded deterministically.
 New tributaries use the same physical-area thresholds and width rule as the backbone. New
 lakes belong to a common canonical parent, share one surface and retain a physical spill path,
 even when its river symbol is below threshold. Coarse lakes gain explicit outlet descriptors
-without changing their original records. New lake polygons reserve a dry bank of 1/16 of a
-child span along their outer boundary, avoiding unrelated transport ports; their thresholds
-use the actual polygon area. They exclude inherited water footprints and channel widths.
+without changing their original records. New lake outlines reserve a dry bank of 1/16 of a
+child span along their outer boundary, avoiding unrelated transport ports, and round their outer
+corners with a radius of 0.35 child spans; their thresholds use the area of that final outline. They exclude inherited water footprints and channel widths.
 The same feature ID, complete geometry and profile are returned across crops and query order.
 Features below the saved finest scale remain unresolved; this is procedural drainage, not an
 exact solution of the eventual metre-resolution heightmap.
@@ -217,17 +233,37 @@ The internal query takes face-grid windows in coarse-cell units. It expands them
 faces. It returns complete ancestor-owned features touching the canonical working patches;
 regional raster clipping is pending a later slice.
 
+## Natural shapes
+
+Routing, identities and saved geometry stay on the backbone and child grids, called the carrier
+below. A position in the world is mapped onto the carrier before anything is evaluated there:
+noise displacements keyed by the coordinate, then a deformation of each backbone cell where a river
+turns, which makes the right angle a slant. Both steps are reversible and never fold, so
+connections survive, and every export evaluates the same function. The whole enabled world is
+displaced, relief included. World edges map onto themselves; the wrap join, cube seams and poles
+stay continuous.
+
+Sea and lake shores cross grid cells at a slant, from corner heights averaged over the cells.
+A new fine lake has rounded corners and, where it turns around a dry cell, a cut inner corner.
+
+A river is wet within 0.75 m of its course in the world, however narrow it is and however the
+displacement squeezes it, so it stays one connected line of pixels on the 1 m raster.
+
 ## Overview anchors
 
 Every overview pixel centre is an anchor: its height is fixed by the coarse geography and backbone
 water only, so a region and the overview agree there whichever is exported first. The lattice comes
 from the saved `overview_resolution`, not from exported images.
 
-Finer water therefore keeps clear of anchors. The centreline of a new river stays at least half its
-width plus 1 m away, and a new lake contains no anchor and none within 1 m of its shore. A
+Finer water therefore keeps clear of anchors: the water of a new river (half its width, or 0.75 m
+if that is more) stays 1 m away, and a new lake contains no anchor and none within 1 m of its
+shore. Anchors are world positions, so the distances are measured in the world. A
 conflicting river is retried once on a bounded detour inside its child cells, then omitted; a
 conflicting lake is omitted. The outcome belongs to the model and never depends on the request.
 Backbone water is exempt because it defines the anchor heights.
+
+Where overview pixels are 3.5 m or less apart (worlds up to about 1.8 km at the default resolution)
+there is no room between the anchors, and no finer water is added at all.
 
 This costs detail in small worlds with a dense overview: at 16 km and the default resolution of 512,
 anchors are about 31 m apart, so no new lake of the minimum 4,096 m² fits. Lower
