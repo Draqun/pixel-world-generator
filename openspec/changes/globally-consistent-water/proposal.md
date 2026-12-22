@@ -21,7 +21,10 @@ major waterways and more detailed local water, all describing the same persisten
 - **BREAKING, opt-in model:** hydrology-enabled worlds use a new definition/schema and generator
   version. Existing projects are not silently upgraded or given water over incompatible terrain;
   unsupported recorded versions fail before writes. Legacy standalone water remains unchanged.
-- Deliver five implementation slices, with reference maps and continuity/resource checks before
+- Give hydrology-enabled worlds richer coarse relief, several oceans, converging large rivers and
+  naturally shaped shorelines, because the first reference maps showed parallel rivers, lakes
+  covering half a planet and rectangular water bodies.
+- Deliver seven implementation slices, with reference maps and continuity/resource checks before
   downstream biome work. No implementation is part of this proposal.
 
 ## Capabilities

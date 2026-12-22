@@ -30,6 +30,45 @@ because of their elevation. Export edges SHALL NOT be treated as ocean seeds or 
 - **WHEN** a spherical world has no below-datum ocean component
 - **THEN** the ocean mask is empty and drainage terminates in identified inland terminal basins
 
+### Requirement: Worlds without edges can have several oceans
+On wrapped and spherical worlds every below-datum component covering at least a recorded share of
+the world surface SHALL be sea. When no component qualifies, the largest one SHALL be sea. On
+bounded worlds sea SHALL reach a real world edge.
+
+#### Scenario: Several oceans
+- **WHEN** a spherical world has two separate below-datum components above the recorded share and a
+  smaller enclosed one
+- **THEN** both large components are sea with distinct identities
+- **AND** the small basin is drained or holds an inland lake
+
+### Requirement: Relief supports converging drainage
+Hydrology-enabled worlds SHALL use a coarse relief with variation at backbone scale, generated from
+an independent named stream and keyed by world coordinates. Large rivers SHALL follow that relief.
+Worlds without hydrology and standalone maps SHALL keep their terrain bytes.
+
+#### Scenario: Large river network
+- **WHEN** an Earth-sized or continental world is created with hydrology
+- **THEN** tributaries converge into shared main rivers instead of running in parallel to the coast
+- **AND** the raw relief lies close to the river beds along their courses
+
+#### Scenario: Hydrology disabled
+- **WHEN** the same seed and geography are used without hydrology
+- **THEN** terrain is byte-identical to the terrain generated before this requirement existed
+
+### Requirement: Water has natural outlines
+Shorelines and river courses SHALL NOT expose the axis-aligned generation grid as rectangular lakes
+or right-angle river bends. The outlines SHALL be a deterministic function of world position,
+independent of request bounds and order, and SHALL preserve connections, feature identities, one
+level surface per lake and agreement between overview and region samples.
+
+#### Scenario: Adjacent regional exports
+- **WHEN** a curved river or shoreline crosses the border between two regional exports
+- **THEN** both exports agree on it at every shared or adjacent sample
+
+#### Scenario: Lake with an outlet river
+- **WHEN** a lake drains into a visible river
+- **THEN** the river starts at the lake shore without a dry gap
+
 ### Requirement: Coarse and fine water share feature identity
 Detailed water SHALL retain inherited major river paths, connections, lake surfaces and stable
 feature identities. Refinement SHALL add smaller tributaries and water bodies without moving
