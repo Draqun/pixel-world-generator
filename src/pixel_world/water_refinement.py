@@ -137,7 +137,7 @@ def _box_segment(a: tuple, b: tuple, bounds: tuple = (0.0, 0.0, 1.0, 1.0)) -> bo
 def _intersects(base: WorldBackbone, address: CellAddress, feature: WaterFeature) -> bool:
     points = _feature_native(base, address, feature)
     span = 1 / 4**address.level
-    radius = feature.width_m / 2 if feature.kind == "river" else 0.0
+    radius = feature.width_m / 2  # zero for features that have no channel
     if base.world.geometry == "sphere":
         dx = dy = (
             radius * 3 * math.sqrt(3) * base.mesh.layout.columns / (2 * base.world.radius_m * span)
@@ -146,9 +146,10 @@ def _intersects(base: WorldBackbone, address: CellAddress, feature: WaterFeature
         dx = radius * base.mesh.layout.columns / (base.world.width_m * span)
         dy = radius * base.mesh.layout.rows / (base.world.height_m * span)
     bounds = (-dx, -dy, 1 + dx, 1 + dy)
-    return bool(points) and (
-        any(bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3] for x, y in points)
-        or any(_box_segment(a, b, bounds) for a, b in zip(points[:-1], points[1:], strict=True))
+    return any(
+        bounds[0] <= p[0] <= bounds[2] and bounds[1] <= p[1] <= bounds[3] for p in points if p
+    ) or any(
+        a and b and _box_segment(a, b, bounds) for a, b in zip(points[:-1], points[1:], strict=True)
     )
 
 
@@ -266,6 +267,11 @@ def _segment_interval(a: tuple, b: tuple, bounds: tuple = (0.0, 0.0, 1.0, 1.0)) 
 
 
 def _feature_native(base: WorldBackbone, address: CellAddress, feature: WaterFeature) -> tuple:
+    """Feature nodes in parent-cell units; None for a node behind a cube face's plane.
+
+    A segment of a backbone river spans at most half a coarse cell (under 25 degrees), so one
+    ending behind the plane cannot reach the face and callers skip it.
+    """
     points = []
     for node in feature.nodes:
         if node.startswith("port:"):
@@ -283,6 +289,11 @@ def _feature_native(base: WorldBackbone, address: CellAddress, feature: WaterFea
             identity = flow_port(base, cell, 0.5, 0.5, 0.0, 0.0).port_id
         else:
             return _project(base, address, feature.geometry)
+        if base.world.geometry == "sphere":
+            normal = FACES[address.face][0]
+            if sum(a * int(b) for a, b in zip(normal, identity.split(":")[1:], strict=True)) <= 0:
+                points.append(None)
+                continue
         u, v = _native(base, address, FlowPort(identity, (0.0, 0.0, 0.0), 0.0, 0.0))
         x0, y0, x1, y1 = address.bounds
         points.append(((u - x0) / (x1 - x0), (v - y0) / (y1 - y0)))
@@ -317,10 +328,19 @@ def _surface_profile(
     return min(planes)[2] if planes else None
 
 
+def _snap(value: float) -> float:
+    """Put a coordinate that roundoff moved off a child boundary back onto it.
+
+    A port there must lie inside both children and keep the identity other cells give it.
+    """
+    nearest = round(value * 4) / 4
+    return nearest if abs(value - nearest) < 2.5e-9 else value
+
+
 def _forced_routes(
     base: WorldBackbone, parent: "CellState", root: int
-) -> tuple[dict, dict, dict, dict]:
-    targets, ports, caps, edges = {}, {}, {}, {}
+) -> tuple[dict, dict, dict, dict, dict]:
+    targets, ports, caps, edges, lows = {}, {}, {}, {}, {}
     for feature in parent.inherited:
         if feature.kind not in ("river", "world-outlet"):
             continue
@@ -335,6 +355,8 @@ def _forced_routes(
             if root_hit is not None:
                 break
             root_hit = None
+            if a is None or b is None:
+                continue
             clipped = _segment_interval(a, b)
             if clipped is None or clipped[1] - clipped[0] < 1e-12:
                 continue
@@ -376,7 +398,8 @@ def _forced_routes(
                 )
                 actual = _surface_profile(base, parent.address, uv, parent.footprints)
                 level = level if actual is None else actual
-                caps[owner] = min(caps.get(owner, math.inf), level)
+                if level < caps.get(owner, math.inf):
+                    caps[owner], lows[owner] = level, tuple(map(_snap, uv))
             for i in range(16):
                 for j in _neighbours(i):
                     if i >= j:
@@ -407,16 +430,14 @@ def _forced_routes(
             previous = None
             for t, is_vertex in samples:
                 point = tuple(a[d] + t * (b[d] - a[d]) for d in range(2))
-                point = tuple(
-                    round(v * 4) / 4 if abs(v * 4 - round(v * 4)) < 1e-8 else v for v in point
-                )
+                point = tuple(map(_snap, point))
                 owner = min(3, max(0, math.floor(4 * point[1]))) * 4 + min(
                     3, max(0, math.floor(4 * point[0]))
                 )
                 if previous is not None and previous[0] != owner:
                     old, old_t = previous
                     boundary = t if is_vertex else old_t
-                    uv = tuple(a[d] + boundary * (b[d] - a[d]) for d in range(2))
+                    uv = tuple(_snap(a[d] + boundary * (b[d] - a[d])) for d in range(2))
                     surface = feature.surface_m[k] + boundary * (
                         feature.surface_m[k + 1] - feature.surface_m[k]
                     )
@@ -429,7 +450,15 @@ def _forced_routes(
                         actual = _surface_profile(base, parent.address, uv, parent.footprints)
                         ports[old] = (uv, float(surface if actual is None else actual))
                 previous = (owner, t)
-    return targets, ports, caps, edges
+    return targets, ports, caps, edges, lows
+
+
+def _on_shared_edge(uv: tuple, i: int, j: int) -> bool:
+    """Whether a parent-local point lies on the edge between two neighbouring children."""
+    return all(
+        max(a, b) / 4 - 1e-12 <= value <= (min(a, b) + 1) / 4 + 1e-12
+        for value, a, b in ((uv[0], i % 4, j % 4), (uv[1], i // 4, j // 4))
+    )
 
 
 def _complete_inlets(
@@ -442,60 +471,63 @@ def _complete_inlets(
     root_level: float,
     edges: dict,
     outlet_uv: tuple,
+    lows: dict,
 ) -> None:
     """Connect low prescribed inlets without crossing a higher immutable carrier."""
-    terminal_edges = {
-        i
-        for i in _neighbours(root)
-        if max(i % 4, root % 4) / 4 - 1e-12
-        <= outlet_uv[0]
-        <= (min(i % 4, root % 4) + 1) / 4 + 1e-12
-        and max(i // 4, root // 4) / 4 - 1e-12
-        <= outlet_uv[1]
-        <= (min(i // 4, root // 4) + 1) / 4 + 1e-12
-    }
+    terminal_edges = {i for i in _neighbours(root) if _on_shared_edge(outlet_uv, i, root)}
     for limit, source in sorted((value, i) for i, value in caps.items()):
         if limit + 1e-9 < root_level:
             raise ValueError("inherited inlet lies below the prescribed outlet")
-        queue = [(0.0, 0, int(priorities[source]), source)]
-        costs = {source: 0.0}
-        previous = {}
-        while queue:
-            cost, hops, _, i = heapq.heappop(queue)
-            if cost != costs[i]:
-                continue
-            if i == root:
+        # A carrier can end on a child corner below every midpoint datum around it (two rivers
+        # meeting a lake); only when nothing else connects, leave through that very point.
+        for low_exit in (False, True):
+            queue = [(0.0, 0, int(priorities[source]), source)]
+            costs = {source: 0.0}
+            previous = {}
+            while queue:
+                cost, hops, _, i = heapq.heappop(queue)
+                if cost != costs[i]:
+                    continue
+                if i == root:
+                    break
+                if i in locked and locked[i][1] > limit + 1e-9:
+                    continue
+                adjacent = (forced[i],) if i in forced else _neighbours(i)
+                for j in adjacent:
+                    boundary = locked[i][1] if i in locked else edges.get((i, j), -math.inf)
+                    if (
+                        boundary > limit + 1e-9
+                        and not (j == root and i in terminal_edges and i not in locked)
+                        and not (
+                            low_exit
+                            and i == source
+                            and i not in locked
+                            and i in lows
+                            and _on_shared_edge(lows[i], i, j)
+                        )
+                    ):
+                        continue
+                    if j in locked and locked[j][1] > limit + 1e-9:
+                        continue
+                    candidate = cost + 1 + max(0.0, float(raw[j]) - limit)
+                    if candidate < costs.get(j, math.inf):
+                        costs[j] = candidate
+                        previous[j] = i
+                        heapq.heappush(queue, (candidate, hops + 1, int(priorities[j]), j))
+            if root == source or root in previous:
                 break
-            if i in locked and locked[i][1] > limit + 1e-9:
-                continue
-            adjacent = (forced[i],) if i in forced else _neighbours(i)
-            for j in adjacent:
-                boundary = locked[i][1] if i in locked else edges.get((i, j), -math.inf)
-                if boundary > limit + 1e-9 and not (
-                    j == root and i in terminal_edges and i not in locked
-                ):
-                    continue
-                if j in locked and locked[j][1] > limit + 1e-9:
-                    continue
-                candidate = cost + 1 + max(0.0, float(raw[j]) - limit)
-                if candidate < costs.get(j, math.inf):
-                    costs[j] = candidate
-                    previous[j] = i
-                    heapq.heappush(queue, (candidate, hops + 1, int(priorities[j]), j))
-        if root != source and root not in previous:
+        else:
             raise ValueError("inherited inlet cannot reach its prescribed outlet")
         path = [root]
         while path[-1] != source:
             path.append(previous[path[-1]])
         path.reverse()
         for i, j in zip(path[:-1], path[1:], strict=True):
-            if (
-                j == root
-                and i in terminal_edges
-                and i not in locked
-                and edges.get((i, j), -math.inf) > limit + 1e-9
-            ):
-                locked[i] = (outlet_uv, root_level)
+            if i not in locked and edges.get((i, j), -math.inf) > limit + 1e-9:
+                if j == root and i in terminal_edges:
+                    locked[i] = (outlet_uv, root_level)
+                elif low_exit and i == source:
+                    locked[i] = (lows[i], limit)
             forced.setdefault(i, j)
             caps[i] = min(caps.get(i, math.inf), limit)
         caps[root] = min(caps.get(root, math.inf), limit)
@@ -596,7 +628,8 @@ def _channel_preserves_inlets(
             footprints=tuple(p for p in shapes if _footprint_intersects(base, child.address, p)),
         )
         try:
-            _routing_constraints(base, context, np.zeros(16))
+            # A new channel is never accepted on the strength of the recovery: omit it instead.
+            _routing_constraints(base, context, np.zeros(16), recover=False)
         except ValueError:
             return False
     return True
@@ -884,7 +917,7 @@ def _route_channel(
         hits = []
         for target, path in profiles:
             for k, (c, d) in enumerate(zip(path[:-1], path[1:], strict=True)):
-                hit = _intersection(a, b, c, d)
+                hit = c and d and _intersection(a, b, c, d)
                 if hit is not None:
                     t, u = hit
                     level = target.surface_m[k] + u * (
@@ -899,9 +932,9 @@ def _route_channel(
         if not hits:
             continue
         t, identity, level, target, k, u = min(hits, key=lambda h: (h[0], h[1]))
-        if target is not None and target.kind == "river" and area > target.area_m2 * (1 + 1e-12):
+        if target is not None and target.width_m > 0 and area > target.area_m2 * (1 + 1e-12):
             return None
-        endpoint = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+        endpoint = (_snap(a[0] + t * (b[0] - a[0])), _snap(a[1] + t * (b[1] - a[1])))
         end = flow_port(base, parent.address, endpoint[0], endpoint[1], level, area)
         owner = _owner(base, parent, end)
         # A physical contact must not introduce a lower sink than the prescribed transport.
@@ -1465,12 +1498,15 @@ def _validate_parent(base: WorldBackbone, parent: CellState) -> None:
     finite(parent.surface_m, "parent surface")
 
 
-def _routing_constraints(base: WorldBackbone, parent: CellState, raw: NDArray) -> tuple:
+def _routing_constraints(
+    base: WorldBackbone, parent: CellState, raw: NDArray, *, recover: bool = True
+) -> tuple:
+    """Fixed child transitions; recover lets immutable carriers drain through a junction point."""
     root = _owner(base, parent, parent.outlet)
     priorities = step_rng(
         base.world.seed, "world.water.refinement:" + parent.address.key
     ).permutation(16)
-    forced, locked, caps, edges = _forced_routes(base, parent, root)
+    forced, locked, caps, edges, lows = _forced_routes(base, parent, root)
     for port in parent.incoming:
         i = _owner(base, parent, port)
         caps[i] = min(caps.get(i, math.inf), port.surface_m)
@@ -1478,9 +1514,9 @@ def _routing_constraints(base: WorldBackbone, parent: CellState, raw: NDArray) -
     u, v = _native(base, parent.address, parent.outlet)
     x0, y0, x1, y1 = parent.address.bounds
     outlet_uv = ((u - x0) / (x1 - x0), (v - y0) / (y1 - y0))
-    _complete_inlets(
-        forced, locked, caps, raw, root, priorities, parent.outlet.surface_m, edges, outlet_uv
-    )
+    outlet = parent.outlet.surface_m
+    lows = lows if recover else {}
+    _complete_inlets(forced, locked, caps, raw, root, priorities, outlet, edges, outlet_uv, lows)
     return root, priorities, forced, locked, caps, edges
 
 

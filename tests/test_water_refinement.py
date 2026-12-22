@@ -897,3 +897,138 @@ def test_backbone_geometry_ignores_the_overview_lattice(geometry):
         ]
 
     assert inherited(1) == inherited(16) == inherited(512)
+
+
+def refine_chain(base, cell):
+    """Refine from the root down to and including one canonical cell."""
+    _, level, x, y = cell.split(":")
+    level, x, y = int(level), int(x), int(y)
+    scale = 4**level
+    parent = next(
+        p for p in fine.root_cells(base) if (p.address.x, p.address.y) == (x // scale, y // scale)
+    )
+    for step in range(1, level + 1):
+        scale = 4 ** (level - step)
+        parent = next(
+            c
+            for c in fine.refine_cell(base, parent).children
+            if (c.address.x, c.address.y) == (x // scale, y // scale)
+        )
+    return parent, fine.refine_cell(base, parent)
+
+
+@pytest.mark.parametrize(
+    "seed,boundary,resolution,cell",
+    [
+        (5, "bounded", 1, "flat:2:17:42"),
+        (3, "wrap_x", 1, "flat:2:9:38"),
+        (3, "wrap_x", 27, "flat:2:9:38"),
+    ],
+)
+def test_port_moved_off_a_child_boundary_by_roundoff_stays_on_it(seed, boundary, resolution, cell):
+    definition = replace(world(boundary=boundary, overview_resolution=resolution), seed=seed)
+    base = backbone(definition, min_river_area_m2=1)
+    parent, patch = refine_chain(base, cell)
+    assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
+    x0, y0, x1, y1 = parent.address.bounds
+    for i, child in enumerate(patch.children):
+        if patch.targets[i] < 0:
+            continue
+        neighbour = patch.children[patch.targets[i]]
+        assert child.outlet in neighbour.incoming
+        for side in (child, neighbour):
+            u, v = fine._native(base, side.address, child.outlet)
+            a, b, c, d = side.address.bounds
+            assert a <= u <= c and b <= v <= d
+
+
+@pytest.mark.parametrize(
+    "seed,resolution,address",
+    [
+        (11, 8, ("+x", 0, 1, 0)),
+        (15, 16, ("+x", 0, 1, 1)),
+        (18, 8, ("+x", 0, 0, 1)),
+        (22, 16, ("+x", 0, 0, 1)),
+        (25, 8, ("+y", 0, 0, 0)),
+    ],
+)
+def test_backbone_river_reaching_behind_a_cube_face_is_refined(seed, resolution, address):
+    definition = replace(world("sphere", overview_resolution=resolution), seed=seed)
+    base = water.generate_backbone(
+        definition,
+        water.HydrologyDefinition(
+            model="hierarchical-v1", backbone_resolution=2, min_river_area_m2=1000
+        ),
+    )
+    parent = next(p for p in fine.root_cells(base) if p.address == fine.CellAddress(*address))
+    patch = fine.refine_cell(base, parent)
+    assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
+    x0, y0, _, _ = parent.address.bounds
+    hidden = 0
+    for feature in parent.inherited:
+        if feature.kind != "river":
+            continue
+        points = fine._feature_native(base, parent.address, feature)
+        assert len(points) == len(feature.nodes)
+        hidden += points.count(None)
+        for a, b in zip(points[:-1], points[1:], strict=True):
+            # Skipping a segment is exact only if it cannot reach this face at all.
+            if (a is None) != (b is None):
+                u, v = a or b
+                assert not (0 <= u + x0 <= 2 and 0 <= v + y0 <= 2)
+    assert hidden
+
+
+def test_carriers_meeting_below_every_surrounding_datum_drain_through_their_junction():
+    base = backbone()
+    parent = fine.root_cells(base)[5]
+    address = parent.address
+    east = fine.flow_port(base, address, 1.0, 0.5, 119.0, 3e6)
+    south = fine.flow_port(base, address, 0.5, 1.0, 118.0, 5e6)
+    centre = fine.flow_port(base, address, 0.5, 0.5, 117.0, 0.0)
+    outlet = fine.flow_port(base, address, 0.5, 0.0, 117.0, parent.local_area_m2 + 8e6)
+
+    def carrier(name, start):
+        return water.WaterFeature(
+            name,
+            "river",
+            ("port:" + start.port_id, "port:" + centre.port_id),
+            (start.position[:2], centre.position[:2]),
+            ("lake",),
+            (start.surface_m, centre.surface_m),
+            start.area_m2,
+            2.0,
+        )
+
+    parent = replace(
+        parent,
+        incoming=(east, south),
+        outlet=outlet,
+        surface_m=117.0,
+        inherited=(carrier("east", east), carrier("south", south)),
+        footprints=(),
+        anchor=None,
+    )
+    patch = fine.refine_patch(base, parent, np.full(16, 130.0))
+    # Child 10 owns the junction; both midpoints it could leave by carry a higher carrier datum.
+    junction = patch.children[10].outlet
+    assert junction.port_id == centre.port_id and junction.surface_m == 117.0
+    assert junction in patch.children[patch.targets[10]].incoming
+    assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
+    for i, j in enumerate(patch.targets):
+        if j >= 0:
+            assert patch.surfaces_m[j] <= patch.surfaces_m[i] + 1e-9
+            assert patch.children[i].outlet in patch.children[j].incoming
+
+
+def test_recovery_through_a_junction_never_admits_a_new_channel():
+    # Accepting a carrier because the recovery could route around it broke a level deeper.
+    definition = replace(world(overview_resolution=27, width_m=64000, height_m=64000), seed=8)
+    base = water.generate_backbone(
+        definition,
+        water.HydrologyDefinition(
+            model="hierarchical-v1", backbone_resolution=8, min_river_area_m2=100
+        ),
+    )
+    parent, patch = refine_chain(base, "flat:3:95:505")
+    assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
