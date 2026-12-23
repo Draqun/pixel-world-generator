@@ -98,12 +98,14 @@ def _mesh_point(
     rows, cols = layout.rows, layout.columns
     if world.geometry == "sphere":
         normal, right, down = FACES[face]
-        key = tuple(
-            normal[i] * (2 * cols) + right[i] * (2 * u2 - 2 * cols) + down[i] * (2 * v2 - 2 * rows)
-            for i in range(3)
+        n, a, b = 2 * cols, 2 * u2 - 2 * cols, 2 * v2 - 2 * rows
+        x, y, z = key = (
+            normal[0] * n + right[0] * a + down[0] * b,
+            normal[1] * n + right[1] * a + down[1] * b,
+            normal[2] * n + right[2] * a + down[2] * b,
         )
-        length = math.hypot(*key)
-        return key, tuple(value / length for value in key)
+        length = math.hypot(x, y, z)
+        return key, (x / length, y / length, z / length)
     key = (u2 % (2 * cols) if world.boundary == "wrap_x" else u2, v2)
     return key, (u2 * world.width_m / (2 * cols), v2 * world.height_m / (2 * rows), 0.0)
 
@@ -398,12 +400,11 @@ def ocean_polygons(
     for group in drainage.ocean_groups:
         for i in group:
             cell_owners[i] = "sea:" + mesh.cell_ids[group[0]]
-    ground = np.asarray(
-        [
-            shore_height(mesh, drainage.ground_m, sea_level_m, vertex)
-            for vertex in range(len(mesh.vertex_sources))
-        ]
-    )
+    # A centre or edge midpoint has one or two cells: their mean needs no loop.
+    low, high = np.asarray([(cells[0], cells[-1]) for cells in mesh.vertex_sources]).T
+    ground = (drainage.ground_m[low] + drainage.ground_m[high]) / 2
+    for vertex in np.flatnonzero(mesh.vertex_is_corner).tolist():
+        ground[vertex] = shore_height(mesh, drainage.ground_m, sea_level_m, vertex)
     owners = [
         next((cell_owners[i] for i in cells if cell_owners[i] is not None), None)
         if ground[j] < sea_level_m
@@ -411,28 +412,28 @@ def ocean_polygons(
         for j, cells in enumerate(mesh.vertex_sources)
     ]
     polygons, count = [], 0
-    for triangle_id, (triangle, points) in enumerate(
-        zip(mesh.triangles, mesh.triangle_points, strict=True)
-    ):
-        wet = [int(i) for i in triangle if owners[i] is not None]
-        if not wet:
-            continue
+    watered = np.asarray([owner is not None for owner in owners])[mesh.triangles].any(axis=1)
+    level = ground.tolist()  # Python floats: much faster one at a time, the same arithmetic
+    for triangle_id in np.flatnonzero(watered).tolist():
+        triangle = mesh.triangles[triangle_id].tolist()
+        points = mesh.triangle_points[triangle_id].tolist()
+        wet = [i for i in triangle if owners[i] is not None]
         vertices = []
         for edge in range(3):
-            i, j = int(triangle[edge - 1]), int(triangle[edge])
+            i, j = triangle[edge - 1], triangle[edge]
             a, b = points[edge - 1], points[edge]
-            a_wet, b_wet = ground[i] < sea_level_m, ground[j] < sea_level_m
+            a_wet, b_wet = level[i] < sea_level_m, level[j] < sea_level_m
             if a_wet != b_wet:
                 # One arithmetic direction per shared edge avoids orientation-dependent roundoff.
                 if i > j:
                     i, j, a, b = j, i, b, a
-                fraction = (sea_level_m - ground[i]) / (ground[j] - ground[i])
-                point = a + fraction * (b - a)
+                fraction = (sea_level_m - level[i]) / (level[j] - level[i])
+                point = [p + fraction * (q - p) for p, q in zip(a, b, strict=True)]
                 if mesh.geometry == "sphere":
-                    point = point / np.linalg.norm(point)
-                vertices.append(tuple(float(v) for v in point))
+                    point = (np.asarray(point) / np.linalg.norm(point)).tolist()
+                vertices.append(tuple(point))
             if b_wet:
-                vertices.append(tuple(float(v) for v in points[edge]))
+                vertices.append(tuple(points[edge]))
         count += len(vertices)
         if count > LIMITS["geometry_vertices"]:
             raise ValueError("ocean geometry exceeds vertex budget; lower backbone_resolution")
@@ -552,8 +553,9 @@ class WorldBackbone:
     oceans: tuple[OceanPolygon, ...]
     features: tuple[WaterFeature, ...]
 
-    @property
+    @cached_property
     def model_id(self) -> str:
+        """Hashed once: every refined patch checks it."""
         return self.settings.model_id(self.world)
 
     @cached_property
