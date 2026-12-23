@@ -44,7 +44,9 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | Change | Status | Next action |
 | --- | --- | --- |
 | [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 25/25 listed tasks; one refinement being prototyped, tasks still needed | Natural small lakes, then owner acceptance of the maps, spec sync and archive |
-| biome-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await the global water contract; reconcile the single-map proposal before world-linked implementation |
+| biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
+| climate-bands | 📝 0/4 tasks; 2 slices remaining | Deliver tundra, the first slice |
+| globe-preview | 📝 0/3 tasks; 2 slices remaining | Deliver the globe picture, the first slice |
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
 | border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
@@ -69,8 +71,9 @@ remains the legacy command default for compatibility, not the mandatory shape of
 Each numbered tasks section remains one implementation PR. Do not start the next section before
 its PR is open. This planning revision does not mark any implementation task complete.
 
-Next accept, synchronize and archive globally-consistent-water, then reconcile biomes,
-settlements, roads/bridges and borders in the binding stage order. Existing downstream plans remain useful for the single-map pipeline; they
+Next deliver biome-generation slice by slice, and accept, synchronize and archive
+globally-consistent-water. Then reconcile settlements, roads/bridges and borders in the binding
+stage order. Existing downstream plans remain useful for the single-map pipeline; they
 are not contracts for cross-region continuity and need reconciliation before world-linked use.
 Do not run edge-seeded local water on arbitrary exported regions as if their edges were oceans.
 
