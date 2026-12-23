@@ -28,6 +28,7 @@ from pixel_world.biomes import (
     slope_degrees,
     snow_at,
     water_proximity,
+    wetland_shore,
 )
 from pixel_world.cli import main
 from pixel_world.conditioning import _closest, _directions, water_model
@@ -205,7 +206,7 @@ def moisture(world, region):
 WET = {
     "flat": (make("flat", seed=7), Region(2656, 1424, 96, 80)),
     "wrap": (make("wrap", seed=4), Region(2720, 2848, 96, 80)),
-    "sphere": (make("sphere", seed=4), Region(30, -110, 96, 80, -30.6, 34.8)),
+    "sphere": (make("sphere", seed=4), Region(-48, -40, 96, 80, 66.4, -21.8)),
     "wrap join": (make("wrap", seed=7), Region(4004 - 48, 1680, 96, 80)),
     "cube edge": (make("sphere", seed=4), Region(-48, -40, 96, 80, 45.0, 10.5708)),
 }
@@ -471,21 +472,22 @@ def test_climate_has_its_own_stream(tmp_path, monkeypatch):
     second = export(tmp_path / "second", world, region, biomes=True)
     changed = {name for name, value in hashes(first).items() if hashes(second)[name] != value}
     assert "moisture.png" in changed
-    assert changed <= {"moisture.png", "metadata.json", "README.md"}
+    climate_fed = {"moisture.png", "biome.png", "biome-preview.png"}
+    assert changed <= climate_fed | {"metadata.json", "README.md"}
 
 
 def test_every_sample_has_one_biome_in_the_recorded_order():
-    def one(water=0, natural=0.0, snow=False, proximity=0.0, moisture=0.0):
-        values = (np.array([v]) for v in (water, natural, snow, proximity, moisture))
+    def one(water=0, natural=0.0, snow=False, shore=False, moisture=0.0):
+        values = (np.array([v]) for v in (water, natural, snow, shore, moisture))
         return int(classify(*values)[0])
 
-    everything = {"natural": 40.0, "snow": True, "proximity": 1.0, "moisture": 1.0}
+    everything = {"natural": 40.0, "snow": True, "shore": True, "moisture": 1.0}
     assert [one(water=code, **everything) for code in (1, 2, 3)] == [WATER] * 3
     assert one(**everything) == ROCK
     assert one(**everything | {"natural": 0.0}) == SNOW
-    wet = {"proximity": 0.5625, "moisture": 0.6, "natural": 10.0}
+    wet = {"shore": True, "moisture": 0.6, "natural": 10.0}
     assert one(**wet) == WETLAND
-    assert one(**wet | {"proximity": 0.5624}) == FOREST
+    assert one(**wet | {"shore": False}) == FOREST
     assert one(**wet | {"natural": 10.01}) == FOREST
     assert one(**wet | {"moisture": 0.5999}) == GRASSLAND
     assert one(natural=15.0) == ROCK
@@ -502,9 +504,36 @@ def test_preview_shades_land_alike_in_every_row_batch():
     assert (image == image[:1]).all() and (image[0, 1] != biomes.COLOURS[GRASSLAND]).any()
 
 
-def test_wetland_reaches_32_metres_from_fresh_water():
-    proximity = water_proximity(np.array([31.999, 32.0, 32.001]))
-    assert (proximity >= biomes.WETLAND_PROXIMITY).tolist() == [True, True, False]
+def test_wetland_widens_with_the_climate_within_the_water_reach(monkeypatch):
+    base, _ = water_model(make("flat", seed=7))
+    monkeypatch.setattr(biomes, "WETLAND_OCTAVES", ((96.0, 0.0),))  # no noise
+    near = water_proximity(np.array([31.9, 32.1, 71.9, 72.1, 0.0, 127.9, 128.0]))
+    dampness = np.array([0.6, 0.6, 0.8, 0.8, 0.4, 2.0, 2.0])
+    found = wetland_shore(base, np.zeros((7, 2)), near, dampness)
+    assert found.tolist() == [True, False, True, False, False, True, False]
+
+
+def test_the_ground_widens_and_breaks_the_wetland_strip():
+    base, _ = water_model(make("flat", seed=7))
+    x = np.arange(0.0, 4000.0, 4.0)
+    points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
+    damp = np.full(x.size, 0.6)
+
+    def wet_at(distance_m):
+        near = water_proximity(np.full(x.size, distance_m))
+        return wetland_shore(base, points, near, damp)
+
+    assert 0 < wet_at(1.0).mean() < 1  # breaks off
+    assert wet_at(48.0).any()  # and passes its width without noise
+
+
+def test_wetland_has_its_own_stream(monkeypatch):
+    world, region = WET["flat"]
+    first = layers(world, region)
+    monkeypatch.setattr(biomes, "WETLAND_STREAM", "world.biomes.other")
+    second = layers(world, region)
+    assert not np.array_equal(first["biome.png"], second["biome.png"])
+    assert np.array_equal(first["moisture.png"], second["moisture.png"])
 
 
 @pytest.mark.parametrize("name", WET)

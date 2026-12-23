@@ -44,7 +44,14 @@ COLOURS = (  # of biome-preview.png, by ID
     (242, 245, 248),
 )
 ROCK_SLOPE_DEG = 15.0
-WETLAND_PROXIMITY = 0.5625  # within 32 m of fresh water
+# Wetland reaches this far from fresh water where the climate is as moist as WET_MOISTURE, and
+# further or less far by WETLAND_GAIN_M per unit of climate. Noise of the octaves (lattice spacing
+# in metres, weight) then widens the strip and breaks it off; it never passes WATER_REACH_M.
+WETLAND_WIDTH_M = 32.0
+WETLAND_GAIN_M = 200.0
+# one or two octaves leave the edge of the strip straight for tens of metres
+WETLAND_OCTAVES = ((96.0, 0.9), (40.0, 0.6), (16.0, 0.4), (6.0, 0.2))
+WETLAND_STREAM = "world.biomes.wetland"
 WETLAND_SLOPE_DEG = 10.0  # the 1 m detail alone tilts many shores past 5, which left speckle
 WET_MOISTURE = 0.6  # wetland and forest
 _SHADE_EXAGGERATION = 1.5  # of the preview's hillshade; the same for every region
@@ -134,38 +141,53 @@ def region_slope(
     return encode_slope(slope_degrees(_within_world(world, region, height)))
 
 
-def climate(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Climate moisture in [0, 1] at carrier points (N x 2 metres, or N x 3 unit directions).
+def _noise(
+    world: WorldDefinition,
+    points: NDArray[np.float64],
+    octaves: tuple,
+    stream: str,
+    start: float = 0.0,
+) -> NDArray[np.float64]:
+    """`start` plus weighted value noise of `octaves` (spacing in metres, weight) at carrier points.
 
-    3D value noise: on the sphere's surface, on a cylinder as long around as a wrapped world, or
-    on a plane, each octave turned out of the map's axes.
+    3D noise: on the sphere's surface, on a cylinder as long around as a wrapped world, or on a
+    plane, each octave turned out of the map's axes.
     """
-    world = base.world
     if len(points) > _NOISE_BATCH:  # same values, but the corner arrays stay in the cache
-        starts = range(0, len(points), _NOISE_BATCH)
-        return np.concatenate([climate(base, points[i : i + _NOISE_BATCH]) for i in starts])
+        parts = range(0, len(points), _NOISE_BATCH)
+        return np.concatenate(
+            [_noise(world, points[i : i + _NOISE_BATCH], octaves, stream, start) for i in parts]
+        )
     if world.geometry == "sphere":
         where = points.T * world.radius_m
-        long_m = world.radius_m * math.pi / 2  # a cube-face edge
     else:
         x, y = points[:, 0], points[:, 1]
-        long_m = max(world.width_m, world.height_m)
         if world.boundary == "wrap_x":
             around = world.width_m / (2 * math.pi)
             where = np.stack((around * np.cos(x / around), around * np.sin(x / around), y))
         else:
             where = np.stack((x, y, np.zeros_like(x)))
-    octaves = [(long_m / cells, weight) for cells, weight in CLIMATE_CELLS]
-    octaves += CLIMATE_LENGTHS_M
-    salts = step_rng(world.seed, CLIMATE_STREAM).integers(0, 2**64, len(octaves), np.uint64)
-    total = np.full(len(points), 0.5)
+    salts = step_rng(world.seed, stream).integers(0, 2**64, len(octaves), np.uint64)
+    total = np.full(len(points), start)
     turn = np.eye(3)
     for (spacing, weight), salt in zip(octaves, salts, strict=True):
         turn = _TURN @ turn
         at = tuple((row[0] * where[0] + row[1] * where[1] + row[2] * where[2]) for row in turn)
         noise = value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
         total += weight * noise
-    return np.clip(total, 0, 1)
+    return total
+
+
+def climate(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Climate moisture in [0, 1] at carrier points (N x 2 metres, or N x 3 unit directions)."""
+    world = base.world
+    if world.geometry == "sphere":
+        long_m = world.radius_m * math.pi / 2  # a cube-face edge
+    else:
+        long_m = max(world.width_m, world.height_m)
+    octaves = [(long_m / cells, weight) for cells, weight in CLIMATE_CELLS]
+    octaves += CLIMATE_LENGTHS_M
+    return np.clip(_noise(world, points, octaves, CLIMATE_STREAM, 0.5), 0, 1)
 
 
 class _Areas:
@@ -389,11 +411,29 @@ def moisture_at(
 ) -> NDArray[np.float64]:
     """Moisture in [0, 1] at N positions, see `proximity_at`."""
     near = proximity_at(base, sources, first, second, points)
-    return _moisture(base, points, near)
+    return _moisture(climate(base, points), near)
 
 
-def _moisture(base: WorldBackbone, points: NDArray, near: NDArray) -> NDArray[np.float64]:
-    return np.clip(climate(base, points) + WATER_WEIGHT * near, 0, 1)
+def _moisture(dampness: NDArray, near: NDArray) -> NDArray[np.float64]:
+    return np.clip(dampness + WATER_WEIGHT * near, 0, 1)
+
+
+def wetland_shore(
+    base: WorldBackbone,
+    points: NDArray[np.float64],
+    near: NDArray[np.float64],
+    dampness: NDArray[np.float64],
+) -> NDArray[np.bool_]:
+    """Which positions lie within the wetland width of fresh water, see WETLAND_WIDTH_M.
+
+    `near` and `dampness` are their nearness to water and their climate.
+    """
+    shore = near > 0
+    at = np.flatnonzero(shore)
+    width = np.maximum(WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness[at] - WET_MOISTURE), 0)
+    width *= 1 + _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
+    shore[at] = near[at] > water_proximity(np.clip(width, 0, WATER_REACH_M))
+    return shore
 
 
 def snow_at(
@@ -439,12 +479,12 @@ def classify(
     water: NDArray[np.uint8],
     natural_deg: NDArray[np.float64],
     snow: NDArray[np.bool_],
-    proximity: NDArray[np.float64],
+    shore: NDArray[np.bool_],
     moisture: NDArray[np.float64],
 ) -> NDArray[np.uint8]:
-    """Biome IDs from the water category, natural slope, snow, nearness to water and moisture."""
+    """Biome IDs from the water category, natural slope, snow, `wetland_shore` and moisture."""
     wet = moisture >= WET_MOISTURE
-    wetland = wet & (proximity >= WETLAND_PROXIMITY) & (natural_deg <= WETLAND_SLOPE_DEG)
+    wetland = wet & shore & (natural_deg <= WETLAND_SLOPE_DEG)
     return np.select(
         (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, wet),
         (WATER, ROCK, SNOW, WETLAND, FOREST),
@@ -497,9 +537,11 @@ def region_layers(
         rows = slice(start, start + len(y))
         points = kept["carrier"][rows].reshape(-1, kept["carrier"].shape[-1])
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
-        value = _moisture(base, points, near)
+        dampness = climate(base, points)
+        value = _moisture(dampness, near)
         snow = snow_at(base, second.ravel(), points)
-        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, near, value)
+        shore = wetland_shore(base, points, near, dampness)
+        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
     return {
@@ -526,9 +568,18 @@ def region_biome_metadata(metadata: dict) -> dict:
             ),
             "thresholds": {
                 "rock_slope_degrees": ROCK_SLOPE_DEG,
-                "wetland_min_proximity": WETLAND_PROXIMITY,
                 "wetland_max_slope_degrees": WETLAND_SLOPE_DEG,
                 "wetland_and_forest_min_moisture": WET_MOISTURE,
+            },
+            "wetland_width": {
+                "rule": (
+                    "distance to fresh water below max(0, width_m + gain_m * (climate - "
+                    "wetland_and_forest_min_moisture)) * (1 + noise), at most water_reach_m"
+                ),
+                "width_m": WETLAND_WIDTH_M,
+                "gain_m": WETLAND_GAIN_M,
+                "stream": WETLAND_STREAM,
+                "octaves_metres_and_weight": [list(o) for o in WETLAND_OCTAVES],
             },
             "snow": {
                 "geometry": "spherical worlds only",

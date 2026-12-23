@@ -485,9 +485,10 @@ The sea adds nothing.
 It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
 land before water carving is 15 degrees or steeper; snow, on spheres only, poleward of an irregular
-line near 66.5 degrees; wetland where it is wet, within 32 m of lake or river water and at most
-10 degrees steep; forest where moisture is 0.6 or more; grassland otherwise. There is no season
-switch yet.
+line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
+damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; forest
+where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is rare.
+There is no season switch yet.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
