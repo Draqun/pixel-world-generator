@@ -23,31 +23,31 @@ Owner sees: `moisture.png` with climate patches and wet bands along lakes and ri
 
 Owner sees: `biome-preview.png` of a lake shore, a river valley and hills.
 
-- [ ] 3.1 Add natural slope and classification with recorded precedence; verify threshold equality, water precedence and no rock on carved banks.
-- [ ] 3.2 Add polar snow with its irregular edge from `world.biomes.snow` (spheres only); verify both caps, a varying edge latitude, none on flat worlds, seam continuity and stream isolation.
-- [ ] 3.3 Export `biome.png` and `biome-preview.png` with legend and guide text; verify alignment with `water.png`, the same bytes with `--water none`, and order, reopen and partition hashes.
+- [x] 3.1 Add natural slope and classification with recorded precedence; verify threshold equality, water precedence and no rock on carved banks.
+- [x] 3.2 Add polar snow with its irregular edge from `world.biomes.snow` (spheres only); verify both caps, a varying edge latitude, none on flat worlds, seam continuity and stream isolation.
+- [x] 3.3 Export `biome.png` and `biome-preview.png` with legend and guide text; verify alignment with `water.png`, the same bytes with `--water none`, and order, reopen and partition hashes.
 
 ## 4. Whole-world biome overview
 
 Owner sees: a biome map of the whole world next to region crops of the same places.
 
-- [ ] 4.1 Add `world-overview --biomes` publishing `overview-biomes-spring/` with major-water symbols on the preview only; verify anchor agreement with regions on flat, wrapped and spherical worlds, both export orders and untouched existing files.
-- [ ] 4.2 Extend `make water-world-reference` with biome overviews and crops; report the biome shares, tune thresholds only with the owner and document the limits.
+- [x] 4.1 Add `world-overview --biomes` publishing `overview-biomes-spring/` with major-water symbols on the preview only; verify anchor agreement with regions on flat, wrapped and spherical worlds, both export orders and untouched existing files.
+- [x] 4.2 Extend `make water-world-reference` with biome overviews and crops; report the biome shares, tune thresholds only with the owner and document the limits.
 
 ## 5. Drier land behind mountains
 
 Owner sees: the world moisture and biome maps before and after, for an Earth-sized and a 4000 km
 world.
 
-- [ ] 5.1 Add the backbone dryness field with its interpolation; verify a ridge between sea and lowland, growing with distance, no sea, the small-world factor, wrap and cube-seam continuity and repeat hashes.
-- [ ] 5.2 Subtract it from moisture in regions and the overview; verify anchor agreement, unchanged terrain and water, and report biome shares, time and memory for seeds 42 and 7.
+- [x] 5.1 Add the backbone dryness field with its interpolation; verify a ridge between sea and lowland, growing with distance, no sea, the small-world factor, wrap and cube-seam continuity and repeat hashes.
+- [x] 5.2 Subtract it from moisture in regions and the overview; verify anchor agreement, unchanged terrain and water, and report biome shares, time and memory for seeds 42 and 7.
 
 ## 6. Seasons
 
 Owner sees: the four season world maps side by side.
 
-- [ ] 6.1 Add `--season` to `region-export` and `world-overview` with `--biomes`, recorded in metadata, with `overview-biomes-<season>/`; verify summer and winter shifts, identical spring and autumn rasters, rejection on flat worlds and without `--biomes`, coexistence and unchanged other files.
-- [ ] 6.2 Extend the reference target with the season maps and document the limits.
+- [x] 6.1 Add `--season` to `region-export` and `world-overview` with `--biomes`, recorded in metadata, with `overview-biomes-<season>/`; verify summer and winter shifts, identical spring and autumn rasters, rejection on flat worlds and without `--biomes`, coexistence and unchanged other files.
+- [x] 6.2 Extend the reference target with the season maps and document the limits.
 
 ## Workflow follow-up
 

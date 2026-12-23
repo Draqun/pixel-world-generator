@@ -67,8 +67,9 @@ DISPLACEMENT = {
     "flat_fine_fraction": 0.12,
     "sphere_fine_fraction": 0.08,
     "edge_fade_amplitudes": 16,
-    # Share of the way a river bend's cell centre moves towards the middle of its two ports.
-    "bend_cut": 0.8,
+    # Share of the way a river bend's cell centre moves towards the middle of its two ports. Where
+    # a larger side river joins a straight reach it moves as far, but downstream.
+    "bend_cut": 0.75,
     # Smoothing of river courses over several cells, on the half-cell lattice. Channels draining
     # at least min_cells mean cells move towards the mean of their two path neighbours in each
     # pass, then by a random bend; reach and jitter count lattice steps. A slope is the largest

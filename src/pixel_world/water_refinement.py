@@ -3,7 +3,6 @@
 import heapq
 import math
 from dataclasses import asdict, dataclass, replace
-from fractions import Fraction
 
 import numpy as np
 from numpy.typing import NDArray
@@ -73,6 +72,13 @@ class WaterFootprint:
     parent_id: str
 
 
+# Index and sign of the one nonzero axis of every face's normal, right and down.
+_FACE_AXES = {
+    face: tuple((i, vector[i]) for vector in vectors for i in range(3) if vector[i])
+    for face, vectors in FACES.items()
+}
+
+
 def _world_position(base: WorldBackbone, point: tuple) -> tuple[float, float]:
     a, b, c = point
     if base.world.geometry == "sphere":
@@ -99,20 +105,12 @@ def _project(
                     math.cos(lat) * math.sin(lon),
                     math.sin(lat),
                 )
-            normal, right, down = FACES[address.face]
-            denominator = sum(a * b for a, b in zip(direction, normal, strict=True))
+            (n, ns), (r, rs), (d, ds) = _FACE_AXES[address.face]
+            denominator = direction[n] * ns
             if denominator <= 0:
                 return ()
-            u = (
-                base.mesh.layout.columns
-                * (1 + sum(a * b for a, b in zip(direction, right, strict=True)) / denominator)
-                / 2
-            )
-            v = (
-                base.mesh.layout.rows
-                * (1 + sum(a * b for a, b in zip(direction, down, strict=True)) / denominator)
-                / 2
-            )
+            u = base.mesh.layout.columns * (1 + direction[r] * rs / denominator) / 2
+            v = base.mesh.layout.rows * (1 + direction[d] * ds / denominator) / 2
         else:
             u, v = (
                 point[0] / base.world.width_m * base.mesh.layout.columns,
@@ -221,9 +219,10 @@ def _root_footprints(base: WorldBackbone) -> tuple[tuple[WaterFootprint, ...], .
                 heights[vertex, level] = shore_height(mesh, d.ground_m, level, vertex)
             return heights[vertex, level]
 
-        for k, (triangle, points) in enumerate(
-            zip(mesh.triangles, mesh.triangle_points, strict=True)
-        ):
+        # Most triangles touch no lake; find the others without a loop over all of them.
+        lakeside = np.asarray([any(i in labels for i in row) for row in mesh.vertex_sources])
+        for k in np.flatnonzero(lakeside[mesh.triangles].any(axis=1)).tolist():
+            triangle, points = mesh.triangles[k], mesh.triangle_points[k]
             groups = {
                 labels[i] for vertex in triangle for i in mesh.vertex_sources[vertex] if i in labels
             }
@@ -297,8 +296,8 @@ def _feature_native(base: WorldBackbone, address: CellAddress, feature: WaterFea
         else:
             return _project(base, address, feature.geometry)
         if base.world.geometry == "sphere":
-            normal = FACES[address.face][0]
-            if sum(a * int(b) for a, b in zip(normal, identity.split(":")[1:], strict=True)) <= 0:
+            axis, sign = _FACE_AXES[address.face][0]
+            if sign * int(identity.split(":")[1 + axis]) <= 0:
                 points.append(None)
                 continue
         u, v = _native(base, address, FlowPort(identity, (0.0, 0.0, 0.0), 0.0, 0.0))
@@ -565,10 +564,9 @@ def _lake_groups(
     raw: NDArray,
     surfaces: NDArray,
     imported: NDArray,
+    wet: NDArray,
 ) -> tuple:
-    candidates = ~_wet_mask(base, parent, addresses) & (
-        surfaces - raw >= base.settings.min_lake_depth_m
-    )
+    candidates = ~wet & (surfaces - raw >= base.settings.min_lake_depth_m)
     groups, seen = [], set()
     for i in range(16):
         if not candidates[i] or i in seen:
@@ -1198,10 +1196,11 @@ def _new_lake_geometry(
     return tuple(shapes), area, shore
 
 
-def _local_features(base: WorldBackbone, patch: "RefinementPatch") -> tuple[tuple, tuple]:
+def _local_features(
+    base: WorldBackbone, patch: "RefinementPatch", wet: NDArray
+) -> tuple[tuple, tuple]:
     parent, children = patch.parent, patch.children
     addresses = tuple(c.address for c in children)
-    wet = _wet_mask(base, parent, addresses)
     groups = _lake_groups(
         base,
         parent,
@@ -1210,6 +1209,7 @@ def _local_features(base: WorldBackbone, patch: "RefinementPatch") -> tuple[tupl
         patch.ground_m,
         patch.surfaces_m,
         patch.imported_accumulation_m2,
+        wet,
     )
     features, footprints = [], []
     lake_at = {i: group for group in groups for i in group}
@@ -1316,18 +1316,16 @@ def _point(base: WorldBackbone, face: str, u: float, v: float) -> tuple[str, tup
     un, vn = un * (denominator // ud), vn * (denominator // vd)
     cols, rows = base.mesh.layout.columns, base.mesh.layout.rows
     if base.world.geometry == "sphere":
-        normal, right, down = FACES[face]
-        key = tuple(
-            normal[i] * cols * denominator
-            + right[i] * (2 * un - cols * denominator)
-            + down[i] * (2 * vn - rows * denominator)
-            for i in range(3)
-        )
-        divisor = math.gcd(*key)
-        key = tuple(value // divisor for value in key)
-        length = math.hypot(*key)
-        point = tuple(value / length for value in key)
-        return "sphere:" + ":".join(map(str, key)), point
+        (n, ns), (r, rs), (d, ds) = _FACE_AXES[face]
+        key = [0, 0, 0]
+        key[n] = ns * cols * denominator
+        key[r] = rs * (2 * un - cols * denominator)
+        key[d] = ds * (2 * vn - rows * denominator)
+        x, y, z = key
+        divisor = math.gcd(x, y, z)
+        x, y, z = x // divisor, y // divisor, z // divisor
+        length = math.hypot(x, y, z)
+        return f"sphere:{x}:{y}:{z}", (x / length, y / length, z / length)
     if base.world.boundary == "wrap_x":
         un %= cols * denominator
     divisor = math.gcd(un, vn, denominator)
@@ -1341,19 +1339,16 @@ def _point(base: WorldBackbone, face: str, u: float, v: float) -> tuple[str, tup
 
 
 def _native(base: WorldBackbone, address: CellAddress, port: FlowPort) -> tuple[float, float]:
-    values = tuple(int(value) for value in port.port_id.split(":")[1:])
+    values = tuple(map(int, port.port_id.split(":")[1:]))  # parsed millions of times
     if base.world.geometry == "sphere":
-        normal, right, down = FACES[address.face]
-        denominator = sum(a * b for a, b in zip(values, normal, strict=True))
+        (n, ns), (r, rs), (d, ds) = _FACE_AXES[address.face]
+        denominator = values[n] * ns
         if denominator <= 0:
             raise ValueError("port does not lie on this cell face")
-        u = base.mesh.layout.columns * Fraction(
-            denominator + sum(a * b for a, b in zip(values, right, strict=True)), 2 * denominator
-        )
-        v = base.mesh.layout.rows * Fraction(
-            denominator + sum(a * b for a, b in zip(values, down, strict=True)), 2 * denominator
-        )
-        return float(u), float(v)
+        # int / int rounds the exact quotient once, as float(Fraction) does, only much faster.
+        u = base.mesh.layout.columns * (denominator + values[r] * rs) / (2 * denominator)
+        v = base.mesh.layout.rows * (denominator + values[d] * ds) / (2 * denominator)
+        return u, v
     u, v = values[0] / values[2], values[1] / values[2]
     if base.world.boundary == "wrap_x" and u < address.bounds[0]:
         u += base.mesh.layout.columns
@@ -1568,7 +1563,7 @@ def _children_geometry(
         for y in range(4)
         for x in range(4)
     )
-    areas = []
+    areas, corners = [], {}  # neighbouring children share corners
     for address in addresses:
         x0, y0, x1, y1 = address.bounds
         if base.world.geometry == "flat":
@@ -1581,24 +1576,26 @@ def _children_geometry(
                 / base.mesh.layout.rows
             )
             continue
-        a, b, c, d = [
-            np.asarray(_point(base, p.face, float(x), float(y))[1])
-            for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
-        ]
-        area = 0.0
-        triangle_points = ((a, b, c), (a, c, d))
-        for a, b, c in triangle_points:
-            if base.world.geometry == "sphere":
-                area += (
-                    2
-                    * math.atan2(
-                        abs(float(np.dot(a, np.cross(b, c)))),
-                        1 + float(np.dot(a, b) + np.dot(b, c) + np.dot(c, a)),
-                    )
-                    * base.world.radius_m**2
+        ring = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        for x, y in ring:
+            if (x, y) not in corners:
+                point = _point(base, p.face, float(x), float(y))[1]
+                corners[x, y] = point, np.asarray(point)
+        a, b, c, d = [corners[at] for at in ring]
+        area = 0.0  # flat cells are done above
+        for one, two, three in ((a, b, c), (a, c, d)):
+            (bx, by, bz), (cx, cy, cz) = two[0], three[0]
+            # np.cross spelled out: the same operations, without its per-call overhead.
+            normal = np.array((by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx))
+            a_, b_, c_ = one[1], two[1], three[1]
+            area += (
+                2
+                * math.atan2(
+                    abs(float(np.dot(a_, normal))),
+                    1 + float(np.dot(a_, b_) + np.dot(b_, c_) + np.dot(c_, a_)),
                 )
-            else:
-                area += abs(float(np.cross(b - a, c - a)[2])) / 2
+                * base.world.radius_m**2
+            )
         areas.append(area)
     areas = np.asarray(areas)
     if not np.isfinite(areas).all() or (areas <= 0).any():
@@ -1780,7 +1777,8 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
         if j >= 0:
             accumulation[j] += accumulation[i]
             imported[j] += imported[i]
-    groups = _lake_groups(base, parent, addresses, areas, raw, surfaces, imported)
+    wet = _wet_mask(base, parent, addresses)
+    groups = _lake_groups(base, parent, addresses, areas, raw, surfaces, imported, wet)
     lake_at = {i: group for group in groups for i in group}
     for group in groups:
         first = min(group, key=lambda i: rank[i])
@@ -1852,7 +1850,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
         raw.astype(float, copy=True),
     )
 
-    features, footprints = _local_features(base, patch)
+    features, footprints = _local_features(base, patch, wet)
     all_features = {f.feature_id: f for f in (*parent.inherited, *features)}
     children = []
     for child in patch.children:
@@ -1891,7 +1889,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
 
 def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
     """Sample coordinate-keyed terrain for one canonical patch; no neighbouring fine work."""
-    from pixel_world.regional import terrain_samples
+    from pixel_world.regional import anchor_span_m, terrain_samples
 
     _validate_parent(base, parent)
     addresses, _ = _children_geometry(base, parent)
@@ -1903,10 +1901,14 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
     else:
         first, second = points[:, 0], points[:, 1]
     moved = base.displacement
-    detail_at = moved.positions(moved.detail(moved.points(first, second)))
-    ground = base.world.height_min_m + terrain_samples(base.world, first, second, detail_at) * (
-        base.world.height_range_m / 65535
+    detail = moved.detail(moved.points(first, second))
+    # Detail is fixed at the overview anchors, so route on the ground where regions show it. A
+    # closer inverse costs time and changes that ground by centimetres.
+    shown = moved.real_of_detail(detail, anchor_span_m(base.world) / 4)
+    ground = terrain_samples(
+        base.world, *moved.positions(shown), (first, second), moved.positions(detail)
     )
+    ground = base.world.height_min_m + ground * (base.world.height_range_m / 65535)
     return refine_patch(base, parent, ground)
 
 
