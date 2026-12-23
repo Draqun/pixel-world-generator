@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Globe</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: rgb(__BACKGROUND__); }
+body { color: #ddd; font: 16px sans-serif; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas:focus-visible { outline: 2px solid #888; outline-offset: -2px; }
+p { margin: 0; padding: 1em; }
+</style>
+</head>
+<body>
+<canvas id="globe" tabindex="0" autofocus role="application"
+  aria-label="Globe of a generated world. Drag or press the arrow keys to turn it. Use the mouse wheel, plus or minus to zoom."></canvas>
+<p id="message" role="alert" hidden>This globe needs a browser with WebGL 2.</p>
+<noscript><p>This globe needs JavaScript.</p></noscript>
+<script>
+"use strict";
+let lon = __LON__, lat = __LAT__, zoom = 1; // degrees at the centre of the view
+const canvas = document.getElementById("globe");
+const gl = canvas.getContext("webgl2");
+
+const vertexShader = `#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`;
+
+// The sphere, rim and pole formulas are those of globe.png.
+const fragmentShader = `#version 300 es
+precision highp float;
+uniform sampler2D map; // equirectangular, 90 N and 180 W top left
+uniform vec2 centre;   // lon, lat in radians
+uniform vec3 disc;     // middle of the canvas and radius of the globe, in pixels
+out vec4 result;
+const float PI = 3.14159265358979;
+void main() {
+  vec2 p = (gl_FragCoord.xy - disc.xy) / disc.z;
+  float r = length(p);
+  float z = sqrt(max(1.0 - r * r, 0.0));
+  float c = cos(centre.y), s = sin(centre.y);
+  float u = (centre.x + atan(p.x, z * c - p.y * s)) / (2.0 * PI) + 0.5;
+  float v = 0.5 - asin(clamp(p.y * c + z * s, -1.0, 1.0)) / PI;
+  vec3 colour = texture(map, vec2(u, v)).rgb;
+  // past a pole the picture continues half a turn away
+  float beyond = 0.5 - min(v, 1.0 - v) * float(textureSize(map, 0).y);
+  if (beyond > 0.0) colour = mix(colour, texture(map, vec2(u + 0.5, v)).rgb, beyond);
+  colour *= 1.0 - __RIM__ * (1.0 - z);
+  float inside = clamp((1.0 - r) * disc.z + 0.5, 0.0, 1.0);
+  result = vec4(mix(vec3(__BACKGROUND__) / 255.0, colour, inside), 1.0);
+}`;
+
+function unsupported() {
+  canvas.remove();
+  document.getElementById("message").hidden = false;
+}
+
+function radius() { // in CSS pixels
+  return 0.48 * Math.min(canvas.clientWidth, canvas.clientHeight) * zoom;
+}
+
+function start(image) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertexShader], [gl.FRAGMENT_SHADER, fragmentShader]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return unsupported();
+  gl.useProgram(program);
+
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+
+  const centre = gl.getUniformLocation(program, "centre");
+  const disc = gl.getUniformLocation(program, "disc");
+
+  function draw() {
+    const width = Math.round(canvas.clientWidth * devicePixelRatio);
+    const height = Math.round(canvas.clientHeight * devicePixelRatio);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    gl.viewport(0, 0, width, height);
+    gl.uniform2f(centre, lon * Math.PI / 180, lat * Math.PI / 180);
+    gl.uniform3f(disc, width / 2, height / 2, radius() * devicePixelRatio);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function turn(east, north) {
+    lon = (lon + east) % 360;
+    lat = Math.max(-90, Math.min(90, lat + north));
+    requestAnimationFrame(draw);
+  }
+
+  function magnify(factor) {
+    zoom = Math.max(0.5, Math.min(8, zoom * factor));
+    requestAnimationFrame(draw);
+  }
+
+  let from = null; // last pointer position of a drag
+  canvas.addEventListener("pointerdown", (event) => {
+    canvas.setPointerCapture(event.pointerId);
+    from = [event.clientX, event.clientY];
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (!from) return;
+    const degrees = 180 / Math.PI / radius();
+    turn((from[0] - event.clientX) * degrees, (event.clientY - from[1]) * degrees);
+    from = [event.clientX, event.clientY];
+  });
+  canvas.addEventListener("lostpointercapture", () => { from = null; });
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    magnify(Math.exp(-event.deltaY * 0.0015));
+  }, { passive: false });
+  canvas.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return; // browser shortcuts
+    const step = 10 / zoom;
+    const action = {
+      ArrowLeft: () => turn(-step, 0),
+      ArrowRight: () => turn(step, 0),
+      ArrowUp: () => turn(0, step),
+      ArrowDown: () => turn(0, -step),
+      "+": () => magnify(1.25),
+      "=": () => magnify(1.25),
+      "-": () => magnify(0.8),
+    }[event.key];
+    if (!action) return;
+    event.preventDefault();
+    action();
+  });
+  addEventListener("resize", () => requestAnimationFrame(draw));
+  draw();
+}
+
+if (gl) {
+  const image = new Image();
+  image.onload = () => start(image);
+  image.src = "__IMAGE__";
+} else {
+  unsupported();
+}
+</script>
+</body>
+</html>

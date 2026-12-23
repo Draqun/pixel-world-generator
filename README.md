@@ -583,6 +583,7 @@ a source file that no longer matches its hash in `coverage.json`.
 make world-overview PROJECT=out/water-sphere ARGS="--biomes"
 make world-globe PROJECT=out/water-sphere ARGS="--biomes"
 make world-globe PROJECT=out/water-sphere ARGS="--biomes --lon 100 --lat 30"
+make world-globe PROJECT=out/water-sphere ARGS="--biomes --html"
 ```
 
 The export is `globes/globe-<hash>/` with `globe.png`, `metadata.json` and `README.md`; the hash is
@@ -591,6 +592,12 @@ four orthographic views: centred on `--lon` and `--lat` (0 and 0 by default), on
 on the north pole and on the south pole. Each view is `2 * columns / pi` pixels across, 652 for the
 default 1024 columns, so the picture is 1304 by 1304. The rim is darkened and there is no sun. In
 Python, `write_globe(out, definition, biomes=True)`.
+
+`--html` adds `globe.html`, a viewer in one file: open it in a browser with WebGL 2, then drag or
+press the arrow keys to turn the globe, and use the mouse wheel, plus or minus to zoom. It holds its
+picture and code, loads nothing from a server or another file, and starts on `--lon` and `--lat`. It
+shows the same source pixels, so zooming adds no detail. It is presentation only: the generator never
+reads it back.
 
 ### World commands and location selection
 
