@@ -19,7 +19,7 @@ from pixel_world.world_water import LIMITS, WaterFeature, WorldBackbone
 
 LEGEND = {"0": "dry", "1": "sea", "2": "lake", "3": "river"}
 _SEA, _LAKE, _RIVER = 1, 2, 3
-_COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
+COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
 _CHANNELS = ("river", "world-outlet")  # a wide outlet is the last reach of its river
 _SUBSTEPS = 4  # line samples per overview pixel
 _PIECES = 8  # parts of a carrier segment placed one by one, so a displaced course stays curved
@@ -340,7 +340,7 @@ def overview_water_preview(
     """RGB overlay: grayscale terrain height with blue water."""
     shade = ((pixels.astype(np.uint32) + 128) // 257).astype(np.uint8)
     image = np.repeat(shade[..., None], 3, axis=2)
-    for code, colour in _COLOURS.items():
+    for code, colour in COLOURS.items():
         image[water == code] = colour
     return image
 
@@ -418,14 +418,19 @@ def geometry_tolerance_m(world: WorldDefinition) -> float:
     return 4 * _tolerance_m(world)
 
 
-def _follow(world: WorldDefinition, moved: Displacement, start: NDArray, end: NDArray) -> tuple:
+def _follow(
+    world: WorldDefinition,
+    moved: Displacement,
+    start: NDArray,
+    end: NDArray,
+    tolerance: float,
+) -> tuple:
     """World positions along carrier segments (n, 2 or 3), close enough to their true courses.
 
     Returns the segment of every point, its fraction of the segment and its carrier-to-world
     image, ordered along the segments. A piece is halved until the image of its middle is within
     half the tolerance of its chord and it is shorter than half of every wavelength that matters.
     """
-    tolerance = geometry_tolerance_m(world)
     sphere = world.geometry == "sphere"
     wraps = not sphere and world.boundary == "wrap_x"
     scale = world.radius_m if sphere else 1.0
@@ -476,13 +481,20 @@ def _follow(world: WorldDefinition, moved: Displacement, start: NDArray, end: ND
     return segment, t, images
 
 
-def _exported(world: WorldDefinition, moved: Displacement, paths: list) -> list[tuple]:
-    """Each carrier path (k, 2 or 3) as its output positions and their place along its segments."""
+def _exported(
+    world: WorldDefinition, moved: Displacement, paths: list, tolerance: float | None = None
+) -> list[tuple]:
+    """Each carrier path (k, 2 or 3) as its output positions and their place along its segments.
+
+    `tolerance` is metres in the world; by default that of the major-water overview.
+    """
     if not paths:
         return []
     start = np.concatenate([path[:-1] for path in paths])
     end = np.concatenate([path[1:] for path in paths])
-    segment, t, images = _follow(world, moved, start, end)
+    if tolerance is None:
+        tolerance = geometry_tolerance_m(world)
+    segment, t, images = _follow(world, moved, start, end, tolerance)
     first = np.concatenate(([0], np.cumsum([len(path) - 1 for path in paths])))
     edges = np.searchsorted(segment, first)
     result = []

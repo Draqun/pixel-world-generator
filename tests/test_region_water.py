@@ -1,0 +1,474 @@
+"""Regional water.png and water.json: terrain-aligned, canonical and transactionally published."""
+
+import json
+import math
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pixel_world import writer
+from pixel_world.cli import main
+from pixel_world.conditioning import water_model
+from pixel_world.displacement import Displacement
+from pixel_world.png import read_png
+from pixel_world.region_water import _locate
+from pixel_world.regional import Region
+from pixel_world.world import HydrologyDefinition
+from pixel_world.writer import create_project, load_project, write_region
+from test_output_readmes import assert_file_table
+from test_regional import hashes
+from test_world_terrain_water import all_water, disabled, make, positions
+
+WATER_FILES = ["water.png", "water.json", "water-preview.png"]
+NAMES = ["README.md", "heightmap.png", "heightmap.r16", "metadata.json", *WATER_FILES]
+
+DRY = (500, 500)  # a window of the flat world below without any water
+# Each holds dry land, sea, lake and river pixels.
+MIXED = {
+    "flat": (make("flat", seed=7), Region(2656, 1424, 200, 200)),
+    "wrap": (make("wrap", seed=4), Region(2720, 2848, 200, 200)),
+    "sphere": (make("sphere", seed=4), Region(-100, -100, 200, 200, -30.6, 34.8)),
+}
+# What one feature says the same way in every region that lists it.
+CANONICAL = (
+    "id",
+    "kind",
+    "parent_id",
+    "downstream_ids",
+    "surface_m",
+    "area_m2",
+    "line",
+    "node_surface_m",
+    "width_m",
+    "drainage_area_m2",
+    "outlet_id",
+    "dry_connection",
+)
+
+
+def export(path, world, region, **kwargs):
+    if not path.exists():
+        create_project(path, world)
+    return write_region(path, world, region, **kwargs)
+
+
+def layers(directory):
+    category = read_png(directory / "water.png")[0]
+    document = json.loads((directory / "water.json").read_bytes())
+    return category, {feature["id"]: feature for feature in document["features"]}
+
+
+def canonical(feature):
+    return {key: feature[key] for key in CANONICAL if key in feature}
+
+
+def rings(features):
+    return {
+        (key, name, json.dumps(ring))
+        for key, f in features.items()
+        for name in ("polygons", "banks")
+        for ring in f.get(name, [])
+    }
+
+
+def grid(world, region, listed):
+    """Listed positions as columns and rows of the region, computed apart from the exporter."""
+    points = np.array(listed, dtype=float)
+    if world.geometry == "sphere":  # azimuthal equidistant about the region's anchor, y south
+        lon, lat = np.deg2rad(points).T
+        away, parallel = lon - math.radians(region.anchor_lon), math.radians(region.anchor_lat)
+        east = np.cos(lat) * np.sin(away)
+        north = math.cos(parallel) * np.sin(lat) - math.sin(parallel) * np.cos(lat) * np.cos(away)
+        cosine = math.sin(parallel) * np.sin(lat) + math.cos(parallel) * np.cos(lat) * np.cos(away)
+        flat = np.hypot(east, north)
+        scale = world.radius_m * np.arctan2(flat, cosine) / np.maximum(flat, 1e-300)
+        points = np.stack((east * scale, -north * scale), axis=1)
+    elif world.boundary == "wrap_x":  # any whole turn of a shape is the same shape
+        middle = region.x_m + region.width / 2
+        points[:, 0] -= np.rint((points[:, 0].mean() - middle) / world.width_m) * world.width_m
+    return points - (region.x_m, region.y_m)
+
+
+def within(shape, lines, reach):
+    """Pixels whose centre is within reach of any segment of the lines."""
+    mask = np.zeros(shape, dtype=bool)
+    limit = np.array(shape[::-1]) - 1
+    for line in lines:
+        for a, b in zip(line[:-1], line[1:], strict=True):
+            low = np.maximum(np.floor(np.minimum(a, b) - reach - 1), 0).astype(int)
+            high = np.minimum(np.ceil(np.maximum(a, b) + reach + 1), limit).astype(int)
+            if (low > high).any():
+                continue
+            x, y = np.meshgrid(np.arange(low[0], high[0] + 1), np.arange(low[1], high[1] + 1))
+            step = b - a
+            px, py = x + 0.5 - a[0], y + 0.5 - a[1]
+            u = np.clip((px * step[0] + py * step[1]) / max(float(step @ step), 1e-12), 0, 1)
+            mask[y, x] |= np.hypot(px - u * step[0], py - u * step[1]) <= reach
+    return mask
+
+
+def filled(shape, ring):
+    """Pixels whose centre is inside the closed ring."""
+    a, b = ring, np.roll(ring, -1, axis=0)
+    mask = np.zeros(shape, dtype=bool)
+    x = np.arange(shape[1]) + 0.5
+    for row in range(shape[0]):
+        y = row + 0.5
+        crosses = (a[:, 1] > y) != (b[:, 1] > y)
+        p, q = a[crosses], b[crosses]
+        at = np.sort(p[:, 0] + (y - p[:, 1]) / (q[:, 1] - p[:, 1]) * (q[:, 0] - p[:, 0]))
+        mask[row] = (len(at) - np.searchsorted(at, x)) % 2
+    return mask
+
+
+def assert_json_matches_png(world, region, directory):
+    """Both ways, to the tolerance water.json states."""
+    category = read_png(directory / "water.png")[0]
+    document = json.loads((directory / "water.json").read_bytes())
+    tolerance = document["geometry_tolerance_m"]
+    assert tolerance == 1.0
+    narrow = document["min_river_half_width_m"]
+    shape = category.shape
+    listed, deep = {}, {}  # per category: pixels near or inside its geometry; surely inside it
+    for code in (1, 2, 3):
+        listed[code], deep[code] = np.zeros(shape, dtype=bool), np.zeros(shape, dtype=bool)
+    for feature in document["features"]:
+        code = {"sea": 1, "lake": 2}.get(feature["kind"], 3)
+        for name in ("polygons", "banks"):
+            for points in feature.get(name, []):
+                ring = grid(world, region, points)
+                inside = filled(shape, ring)
+                edge = within(shape, [np.vstack((ring, ring[:1]))], tolerance)
+                listed[code] |= inside | edge
+                deep[code] |= inside & ~edge
+        if code == 3 and feature["width_m"] > 0:
+            line = grid(world, region, feature["line"])
+            listed[3] |= within(shape, [line], narrow + tolerance)
+            course = within(shape, [line], 0.25)
+            assert category[course].all(), feature["id"]
+    for code in (1, 2, 3):
+        stray = (category == code) & ~listed[code]
+        assert not stray.any(), (code, np.argwhere(stray)[:5].tolist(), int(stray.sum()))
+        allowed = (category > 0) & (category <= code)  # sea over lake over river
+        missing = deep[code] & ~allowed
+        assert not missing.any(), (code, np.argwhere(missing)[:5].tolist(), int(missing.sum()))
+
+
+@pytest.mark.parametrize("topology", MIXED)
+def test_layers_align_with_conditioned_terrain_and_list_their_features(tmp_path, topology):
+    world, region = MIXED[topology]
+    directory = export(tmp_path / "world", world, region)
+    assert sorted(p.name for p in directory.iterdir()) == sorted(NAMES)
+    category, features = layers(directory)
+    height = read_png(directory / "heightmap.png")[0]
+    assert category.shape == height.shape and category.dtype == np.uint8
+    assert set(np.unique(category)) == {0, 1, 2, 3}
+    preview = read_png(directory / "water-preview.png")[0]
+    assert preview.shape == (*height.shape, 3)
+    assert (preview[category > 0, 2] > preview[category > 0, 0]).all()
+
+    # The whole-world reference knows nothing about this export's query windows.
+    expected, surface = all_water(world).sample(*positions(world, region))
+    assert np.array_equal(category, expected)
+    step = world.height_range_m / 65535
+    wet = category > 0
+    assert np.all(world.height_min_m + height[wet] * step <= surface[wet] - step + 1e-9)
+
+    kinds = {feature["kind"] for feature in features.values()}
+    assert {"sea", "lake", "river"} <= kinds
+    for key, feature in features.items():
+        assert feature["id"] == key and isinstance(feature["clipped"], bool)
+        referenced = {*feature["upstream_ids"], *feature["downstream_ids"]}
+        referenced |= {feature.get("outlet_id")} - {None}
+        assert set(feature["outside_region_ids"]) == referenced - set(features)
+        for other in set(feature["downstream_ids"]) & set(features):
+            # A sea keeps every listed inflow, so links read the same from both ends.
+            assert key in features[other]["upstream_ids"]
+        if feature["kind"] in ("river", "world-outlet"):
+            assert len(feature["line"]) == len(feature["node_surface_m"])
+            assert (np.diff(feature["node_surface_m"]) <= 1e-9).all()
+            assert feature["drainage_area_m2"] > 0
+        if feature["kind"] in ("sea", "lake"):
+            assert feature["polygons"] or "dry_connection" in feature
+    assert_json_matches_png(world, region, directory)
+
+    meta = json.loads((directory / "metadata.json").read_bytes())
+    document = json.loads((directory / "water.json").read_bytes())
+    assert meta["water"]["legend"] == {"0": "dry", "1": "sea", "2": "lake", "3": "river"}
+    assert meta["water"]["layers"] == WATER_FILES
+    assert meta["water"]["exact_global_drainage"] is False
+    assert meta["water"]["model_id"] == document["model_id"] == world.hydrology.model_id(world)
+    assert meta["water"]["resolution_m"] == document["resolution_m"]
+    assert document["resolution_m"] <= world.hydrology.finest_cell_span_m
+    assert meta["water"]["backbone_cell_span_m"] > meta["water"]["resolution_m"]
+    assert "water" not in meta["omitted_layers"]
+    guide = assert_file_table(directory)
+    for text in ("0 = dry, 1 = sea, 2 = lake, 3 = river", "Detailed water of this region"):
+        assert text in guide
+    assert "Water layers are omitted" not in guide
+
+
+@pytest.mark.parametrize("topology", MIXED)
+def test_terrain_is_identical_with_and_without_water(tmp_path, topology):
+    world, region = MIXED[topology]
+    path = tmp_path / "world"
+    plain = export(path, world, region, water="none")
+    before = hashes(plain)
+    detailed = export(path, world, region)
+    assert detailed != plain and hashes(plain) == before
+    for name in ("heightmap.png", "heightmap.r16"):
+        assert (plain / name).read_bytes() == (detailed / name).read_bytes()
+    assert sorted(p.name for p in plain.iterdir()) == sorted(set(NAMES) - set(WATER_FILES))
+    meta = json.loads((plain / "metadata.json").read_bytes())
+    assert meta["water"]["status"] == "omitted from this export"
+    assert "water" in meta["omitted_layers"]
+    assert len(load_project(path).coverage) == 2
+
+
+# The second one crosses the wrapped join.
+@pytest.mark.parametrize(
+    "topology,region",
+    [(name, region) for name, (_, region) in MIXED.items()]
+    + [("wrap", Region(-100, 3300, 200, 200))],
+)
+def test_tiles_and_overlaps_agree_with_the_whole_region(tmp_path, topology, region):
+    world = MIXED[topology][0]
+    path = tmp_path / "world"
+    half = region.width // 2
+    whole = layers(export(path, world, region))
+    requests = [
+        replace(region, x_m=region.x_m + dx, y_m=region.y_m + dy, width=half, height=half)
+        for dy in (0, half)
+        for dx in (0, half)
+    ]
+    tiles = [layers(export(path, world, tile)) for tile in requests]
+    assert np.array_equal(
+        whole[0], np.block([[tiles[0][0], tiles[1][0]], [tiles[2][0], tiles[3][0]]])
+    )
+    inner = replace(region, x_m=region.x_m + 50, y_m=region.y_m + 30, width=100, height=90)
+    overlap = layers(export(path, world, inner))
+    assert np.array_equal(overlap[0], whole[0][30:120, 50:150])
+
+    assert set(whole[1]) == set().union(*(features for _, features in tiles))
+    assert rings(whole[1]) == set().union(*(rings(features) for _, features in tiles))
+    for _, features in [*tiles, overlap]:
+        assert set(features) <= set(whole[1])
+        for key, feature in features.items():
+            assert canonical(feature) == canonical(whole[1][key])
+
+
+@pytest.mark.parametrize("topology", MIXED)
+def test_order_reopening_and_cache_removal_reproduce_every_file_and_record(tmp_path, topology):
+    world, region = MIXED[topology]
+    # Overlapping, so the neighbour also stays inside the small sphere's projection limit.
+    requests = [region, replace(region, x_m=region.x_m + region.width // 4)]
+    for name, order in (("first", requests), ("second", requests[::-1])):
+        path = tmp_path / name
+        create_project(path, world)
+        for request in order:
+            water_model.cache_clear()
+            before = hashes(path / "regions") if (path / "regions").exists() else {}
+            write_region(path, load_project(path).definition, request)
+            after = hashes(path / "regions")
+            assert all(after[key] == value for key, value in before.items())
+    assert hashes(tmp_path / "first") == hashes(tmp_path / "second")
+    records = load_project(tmp_path / "first").coverage
+    assert len(records) == 2
+    for record in records:
+        assert sorted(Path(name).name for name, _ in record.artifacts) == sorted(NAMES)
+        assert dict(record.artifacts).items() <= hashes(tmp_path / "first").items()
+    with pytest.raises(FileExistsError):
+        write_region(tmp_path / "first", world, region)
+
+
+def test_spherical_projections_share_canonical_features(tmp_path):
+    world, region = MIXED["sphere"]
+    # Two metres of latitude on this sphere: another anchor over the same ground.
+    other = replace(region, anchor_lat=region.anchor_lat + 0.12)
+    path = tmp_path / "world"
+    one, two = (layers(export(path, world, r))[1] for r in (region, other))
+    shared = set(one) & set(two)
+    assert {one[key]["kind"] for key in shared} == {"sea", "lake", "river"}
+    for key in shared:
+        assert canonical(one[key]) == canonical(two[key])
+    assert rings(one) & rings(two)
+    for features in (one, two):
+        for feature in features.values():
+            outlines = feature.get("polygons", []) + feature.get("banks", [])
+            points = feature.get("line", []) + [p for ring in outlines for p in ring]
+            assert all(-180 <= lon < 180 and -90 <= lat <= 90 for lon, lat in points)
+
+
+def test_channel_edge_alone_lists_its_river(tmp_path):
+    world, region = MIXED["flat"]
+    path = tmp_path / "world"
+    category, features = layers(export(path, world, region))
+    lines = [grid(world, region, f["line"]) for f in features.values() if "line" in f]
+    # River pixels that no centreline enters: only the channel reaches into them.
+    rows, columns = np.nonzero((category == 3) & ~within(category.shape, lines, 0.75))
+    assert len(rows)
+    beside = Region(region.x_m + int(columns[0]), region.y_m + int(rows[0]), 1, 1)
+    pixel, listed = layers(export(path, world, beside))
+    assert pixel.item() == 3
+    assert any(f["kind"] == "river" and (f["banks"] or f["line"]) for f in listed.values())
+
+
+def test_wide_rivers_are_outlined_by_their_banks(tmp_path):
+    world = replace(
+        make("flat", seed=42),
+        width_m=4_000_000.0,
+        height_m=4_000_000.0,
+        hydrology=HydrologyDefinition(model="hierarchical-v1"),
+    )
+    base, cells = water_model(world)
+    rivers = [f for cell in cells for f in cell.inherited if f.kind == "river"]
+    river = max(rivers, key=lambda f: (f.width_m, f.area_m2, f.feature_id))
+    assert river.width_m > 50
+    moved = Displacement(base)
+    nodes = moved.points(*np.array(river.geometry[:2]).T)
+    x, y = moved.real(nodes.mean(axis=0)[None])[0]
+    region = Region(int(x) - 128, int(y) - 128, 256, 256)
+    directory = export(tmp_path / "world", world, region)
+    category, features = layers(directory)
+    assert (category == 3).sum() > 1000 and features[river.feature_id]["banks"]
+    assert_json_matches_png(world, region, directory)
+
+
+def test_backbone_tributaries_are_named_beyond_the_region(tmp_path):
+    world = MIXED["wrap"][0]
+    base, cells = water_model(world)
+    rivers = {f.feature_id: f for cell in cells for f in cell.inherited if f.kind == "river"}
+    joined = sorted({d for f in rivers.values() for d in f.downstream_ids if d in rivers})
+    # A small window on a river's lower reach: whatever flows into it joins far upstream.
+    moved = Displacement(base)
+    nodes = moved.points(*np.array(rivers[joined[0]].geometry[-2:]).T)
+    x, y = moved.real(nodes.mean(axis=0)[None])[0]
+    region = Region(int(x) - 8, int(y) - 8, 16, 16)
+    features = layers(export(tmp_path / "world", world, region))[1]
+    assert any(set(f["upstream_ids"]) & set(f["outside_region_ids"]) for f in features.values())
+
+
+def test_dry_lake_connection_is_recorded_but_not_drawn(tmp_path):
+    world, region = MIXED["wrap"][0], Region(1248, 64, 200, 200)
+    category, features = layers(export(tmp_path / "world", world, region))
+    lakes = [f for f in features.values() if "dry_connection" in f]
+    assert lakes and all(f["kind"] == "lake" and f["outlet_id"] is None for f in lakes)
+    outlines, lines, connections = [], [], []
+    for feature in features.values():
+        for points in (*feature.get("polygons", []), *feature.get("banks", [])):
+            outlines.append(grid(world, region, points))
+        if "line" in feature:
+            lines.append(grid(world, region, feature["line"]))
+        if "dry_connection" in feature:
+            connections.append(grid(world, region, feature["dry_connection"]["line"]))
+    shape = category.shape
+    wet = within(shape, [np.vstack((ring, ring[:1])) for ring in outlines], 1.0)
+    for ring in outlines:
+        wet |= filled(shape, ring)
+    wet |= within(shape, lines, 1.75)
+    dry = within(shape, connections, 0.5) & ~wet
+    assert dry.any() and not category[dry].any()
+
+
+def test_dry_region_is_a_complete_result(tmp_path):
+    world = MIXED["flat"][0]
+    directory = export(tmp_path / "world", world, Region(*DRY, 64, 64))
+    category, features = layers(directory)
+    assert category.shape == (64, 64) and not category.any() and not features
+    meta = json.loads((directory / "metadata.json").read_bytes())
+    assert meta["water"]["status"] == "included: detailed water"
+    assert meta["water"]["coverage"] and meta["water"]["omitted_by_presentation"] == {}
+
+
+def test_auto_means_none_without_hydrology(tmp_path):
+    world = disabled(MIXED["flat"][0])
+    path = tmp_path / "world"
+    directory = export(path, world, Region(0, 0, 16, 16))
+    assert not (directory / "water.png").exists()
+    with pytest.raises(FileExistsError):  # resolved before hashing: the same request
+        write_region(path, world, Region(0, 0, 16, 16), water="none")
+
+
+@pytest.mark.parametrize(
+    "enabled,water",
+    [(False, "detailed"), (True, "exact"), (True, "major"), (True, "coarse"), (False, "x")],
+)
+def test_unsupported_water_fails_before_generation_or_writes(
+    tmp_path, monkeypatch, capsys, enabled, water
+):
+    world = MIXED["flat"][0] if enabled else disabled(MIXED["flat"][0])
+    path = tmp_path / "world"
+    create_project(path, world)
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    for name in ("generate_region", "generate_region_water"):
+        monkeypatch.setattr(writer, name, lambda *args: pytest.fail("generated"))
+    with pytest.raises(ValueError, match="unavailable.*(none|hierarchical)"):
+        write_region(path, world, Region(0, 0, 16, 16), water=water)
+    args = ["region-export", "--project", str(path), "--x", "0", "--y", "0", "--water", water]
+    with pytest.raises(SystemExit):
+        main(args)
+    assert "unavailable" in capsys.readouterr().err
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_interrupted_file_write_keeps_earlier_exports(tmp_path, monkeypatch, name, error):
+    world, region = MIXED["wrap"]
+    path = tmp_path / "world"
+    export(path, world, replace(region, width=16, height=16))
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    original = Path.open
+
+    def fail(self, mode="r", *args, **kwargs):
+        if self.name == name and "w" in mode:
+            with original(self, "wb") as stream:
+                stream.write(b"partial")
+            raise error("write failed")
+        return original(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail)
+    with pytest.raises(error):
+        write_region(path, world, replace(region, width=16, height=24))
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+@pytest.mark.parametrize("target", ["replace", "write_coverage"])
+def test_failed_rename_or_index_commit_keeps_earlier_exports(tmp_path, monkeypatch, target):
+    world, region = MIXED["wrap"]
+    path = tmp_path / "world"
+    export(path, world, replace(region, width=16, height=16))
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+
+    def fail(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(writer.os if target == "replace" else writer, target, fail)
+    with pytest.raises(KeyboardInterrupt):
+        write_region(path, world, replace(region, width=16, height=24))
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+def test_shapes_are_located_by_area_not_by_their_vertices():
+    world = MIXED["flat"][0]
+    region = Region(100, 100, 50, 50)
+
+    def meets(points, buffer=0.0, closed=False):
+        return _locate(world, region, np.asarray(points, float), buffer, closed=closed)
+
+    assert meets([(0, 125), (500, 125)]) == (True, True)  # crosses with both ends outside
+    assert meets([(110, 110), (140, 140)]) == (True, False)
+    assert meets([(0, 90), (500, 90)], 9.0)[0] is False
+    assert meets([(0, 90), (500, 90)], 10.0)[0] is True  # the channel edge reaches in
+    assert meets([(0, 180), (180, 0)])[0] is False  # its box overlaps, the line misses
+    around = [(0, 0), (900, 0), (900, 900), (0, 900)]
+    assert meets(around, closed=True) == (True, True)
+    assert meets([(160, 100), (900, 100), (900, 900)], closed=True)[0] is False
+    assert meets([(125, 125)])[0] is True
+    wrapped = MIXED["wrap"][0]
+    across = np.array(((3990.0, 10.0), (14.0, 10.0)))
+    assert _locate(wrapped, Region(0, 0, 8, 20), across)[0] is True
+    assert _locate(wrapped, Region(2000, 0, 8, 20), across)[0] is False  # not the long way
+    assert _locate(wrapped, Region(4004, 0, 8, 20), across)[0] is True  # a whole turn on

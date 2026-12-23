@@ -1,12 +1,10 @@
 # World hydrology implementation status
 
 Worlds created with `--hydrology hierarchical` have a persistent water network, and their overview
-and regional terrain are conditioned to it. The overview can optionally show major water; regions
-have no water layer yet. Worlds without hydrology keep their terrain bytes, and standalone water
-is unchanged.
-
-Water has [natural shapes](#natural-shapes). The next slice adds detailed regional water. See the
-[tracked tasks](../openspec/changes/globally-consistent-water/tasks.md).
+and regional terrain are conditioned to it. The overview can optionally show major water and
+regions export detailed water. Water has [natural shapes](#natural-shapes). Worlds without
+hydrology keep their terrain bytes, and standalone water is unchanged. See the
+[tracked tasks](../openspec/changes/globally-consistent-water/tasks.md) for open work.
 
 ## Coarse relief
 
@@ -105,6 +103,53 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   island).
 - For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
+
+## Regional water
+
+`region-export --water auto|none|detailed`, or `write_region(..., water=...)`; `auto` is the
+default and resolves to `detailed` for enabled worlds before the request is hashed into the area
+ID. A `none` and a `detailed` export of one rectangle are therefore separate areas. `detailed`
+publishes `water.png`, `water.json` and `water-preview.png` with the terrain, staged and
+indexed like every export.
+
+`water.png` holds the categories of the conditioner that lowered the same export's terrain,
+sampled at pixel centres: physical footprints with no display symbols. A river is wet at least
+0.75 m either side of its course, as in the [natural shapes](#natural-shapes).
+
+`water-preview.png` is presentation only: blue water over a north-west hillshade and a height ramp,
+both stretched to the region, because a few hundred metres hold little of the world's height range.
+Its greys do not compare between regions.
+
+`water.json` (`regional-water-v1`) is compact canonical JSON. Positions are displaced world
+positions, within `geometry_tolerance_m` (1 m) of the water in `water.png`: saved carrier geometry
+is subdivided and displaced back with the same densifier as the
+[major-water overview](#major-water-overview). As there, `x` is continuous along a ring or line, so
+it may leave the world at a wrap join. To rebuild the water of a region:
+
+- a sea or lake is the inside of any of its `polygons`;
+- a river is the inside of any of its `banks` rings (each the displaced outline of one saved reach),
+  or within `min_river_half_width_m` of its `line`;
+- sea takes precedence over lake, lake over river.
+
+It lists the features whose footprint, channel or dry connection meets the region:
+
+- `id`, `kind` (`sea`, `lake`, `river`, `world-outlet`, `terminal-basin`) and `parent_id` (the
+  canonical cell that owns refined water, else null);
+- rivers: the whole `line` with `node_surface_m` interpolated along it, the `banks` that meet the
+  region, `width_m` (the modelled width, before displacement) and `drainage_area_m2`;
+- seas and lakes: the `polygons` that meet the region, `surface_m` and `area_m2` (water surface).
+  Lakes add `outlet_id` and `drainage_area_m2`, which is null for a fine lake whose outlet is
+  below the river threshold;
+- `dry_connection`: a lake outlet below `min_river_area_m2`. It is not water;
+- `clipped`: the line or a listed ring leaves the region, or some of its polygons lie outside;
+- `upstream_ids`, `downstream_ids` and `outside_region_ids`, the referenced IDs not listed here.
+  Backbone tributaries are always named. Finer ones are named where they are listed, because
+  naming all of them would mean refining the whole catchment. A sea names listed inflows only.
+
+A feature has the same ID, line, width, surfaces and area in every region that lists it, and each
+ring is the same wherever it appears. Which polygons, banks, upstream IDs and outside IDs appear
+depends on the rectangle. Lines are whole, so a 62 km reach of a large world adds a few hundred
+kilobytes to a small region's file.
 
 ## Definition and publication boundary
 
@@ -237,7 +282,7 @@ exact solution of the eventual metre-resolution heightmap.
 The internal query takes face-grid windows in coarse-cell units. It expands them by a fixed
 128 m context, splits wrapped windows and maps spherical edge/corner context onto adjacent
 faces. It returns complete ancestor-owned features touching the canonical working patches;
-regional raster clipping is pending a later slice.
+regional export keeps those that intersect the rectangle.
 
 ## Natural shapes
 

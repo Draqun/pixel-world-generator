@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 export OPENSPEC_TELEMETRY := 0
 
-.PHONY: help setup generate interactive test lint fmt openspec status check changelog-check changelog-draft changelog-build release-check build water-benchmark overview-reference regional-reference world-create world-info world-overview world-select region-export
+.PHONY: help setup generate interactive test lint fmt openspec status check changelog-check changelog-draft changelog-build release-check build water-benchmark overview-reference regional-reference water-world-reference world-create world-info world-overview world-select region-export
 
 SIZE ?= 1024
 OUT ?= out
@@ -64,6 +64,9 @@ overview-reference: ## Generate new seed-42 overview reference projects (choose 
 
 regional-reference: ## Export six regional fixtures, check seams and measure resources (fresh OUT)
 	uv run python scripts/regional_reference.py $(OUT)/regional-reference
+
+water-world-reference: ## Export world-water overviews and crops, check and measure (fresh OUT)
+	uv run python scripts/water_world_reference.py $(OUT)/water-world-reference
 
 world-create: ## Create a project (PROJECT=path ARGS="--seed 42 --geometry flat ...")
 	$(if $(PROJECT),,$(error PROJECT is required))

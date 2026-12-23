@@ -127,7 +127,7 @@ def test_enabled_world_guides_state_conditioning_and_omitted_water(tmp_path, geo
     path = tmp_path / "world"
     create_project(path, world)
     anchor = {"anchor_lon": 0, "anchor_lat": 0} if geometry == "sphere" else {}
-    region = write_region(path, world, Region(0, 0, 8, 8, **anchor))
+    region = write_region(path, world, Region(0, 0, 8, 8, **anchor), water="none")
     write_overview(path, world, generate_overview(world))
     for area in (path, path / "overview", region):
         guide = assert_file_table(area)

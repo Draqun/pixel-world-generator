@@ -324,8 +324,8 @@ def test_readme_hydrology_examples_run(tmp_path, args):
         "drainage_area": "model-estimated",
         "exact_global_drainage": False,
         "water_layers": (
-            "major overview water available (world-overview --water major); "
-            "regional water.png not exported yet"
+            "major overview water (world-overview --water major); "
+            "detailed regional water (region-export, default --water auto)"
         ),
     }
 

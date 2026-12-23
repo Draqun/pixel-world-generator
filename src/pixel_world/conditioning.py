@@ -533,10 +533,12 @@ class WaterConditioner:
         second: NDArray,
         height: NDArray,
         carrier: NDArray | None = None,
+        category: NDArray[np.uint8] | None = None,
     ) -> NDArray[np.float64]:
         """Lower encoded height fractions at metres (flat) or lon/lat degrees (sphere).
 
         `carrier` reuses `displacement.carrier(first, second)` of the same flattened positions.
+        `category`, of the same shape, receives what sample would answer, from this evaluation.
         """
         first, second, height = np.broadcast_arrays(
             np.asarray(first, dtype=float),
@@ -545,6 +547,8 @@ class WaterConditioner:
         )
         x, y, ground = first.ravel(), second.ravel(), height.ravel()
         coarse, finer = ground.copy(), ground.copy()
+        dry = np.iinfo(np.uint8).max
+        code_at = None if category is None else np.full(ground.size, dry, np.uint8)
         for start in range(0, ground.size, _BATCH):
             if carrier is None:
                 points = self.displacement.carrier(
@@ -553,8 +557,11 @@ class WaterConditioner:
             else:
                 points = carrier[start : start + _BATCH]
             at = x[start : start + _BATCH], y[start : start + _BATCH]
-            for sample, distance, wet, limit, surface, _, fine in self._hits(points, *at):
+            for sample, distance, wet, limit, surface, code, fine in self._hits(points, *at):
                 sample = sample + start
+                if code_at is not None:  # the lowest code wins: sea, lake, river; banks are 0
+                    used = (code > 0) & (distance <= wet + _TOLERANCE_M)
+                    np.minimum.at(code_at, sample[used], code[used])
                 raw = ground[sample]
                 bed = self._bed(surface) / 65535
                 t = np.clip((distance - wet) / (limit - wet), 0, 1)
@@ -569,6 +576,8 @@ class WaterConditioner:
             raw, lowered = ground[touched], finer[touched]
             tapered = np.where(taper >= 1, lowered, raw - (raw - lowered) * taper)
             coarse[touched] = np.minimum(coarse[touched], tapered)
+        if code_at is not None:
+            category[...] = np.where(code_at == dry, 0, code_at).reshape(category.shape)
         return coarse.reshape(height.shape)
 
     def sample(self, first: NDArray, second: NDArray) -> tuple[NDArray[np.uint8], NDArray]:

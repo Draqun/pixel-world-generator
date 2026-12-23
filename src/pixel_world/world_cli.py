@@ -99,8 +99,8 @@ def world_info(project: Path = PROJECT_OPTION) -> None:
                     "drainage_area": "model-estimated" if enabled else None,
                     "exact_global_drainage": False,
                     "water_layers": (
-                        "major overview water available (world-overview --water major); "
-                        "regional water.png not exported yet"
+                        "major overview water (world-overview --water major); "
+                        "detailed regional water (region-export, default --water auto)"
                         if enabled
                         else "none; this world was created without hydrology"
                     ),
@@ -194,10 +194,10 @@ def region_export(
     anchor_lon: float | None = None,
     anchor_lat: float | None = None,
     water: str = typer.Option(
-        "none", help="Only none is available; regional water is not exported yet"
+        "auto", help="auto (detailed for hydrology worlds, none otherwise), none or detailed"
     ),
 ) -> None:
-    """Export terrain on a saved world's fixed grid, without generating regional water."""
+    """Export terrain and optional water on a saved world's fixed grid."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
