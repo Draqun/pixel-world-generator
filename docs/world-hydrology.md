@@ -2,8 +2,8 @@
 
 Worlds created with `--hydrology hierarchical` have a persistent water network, and their overview
 and regional terrain are conditioned to it. The overview can optionally show major water and
-regions export detailed water. Water has [natural shapes](#natural-shapes). Worlds without
-hydrology keep their terrain bytes, and standalone water is unchanged. See the
+regions export detailed water. Water has [natural shapes](#natural-shapes). None of this changes
+worlds without hydrology or standalone maps. See the
 [tracked tasks](../openspec/changes/globally-consistent-water/tasks.md) for open work.
 
 ## Coarse relief
@@ -22,7 +22,7 @@ The enabled peninsula also widens its landform, or it would be almost all sea. O
 `peninsula` the relief fades out where the landform signal is far below sea level (`sea_signal`),
 so it cannot carry land to an edge that the shape keeps as sea: every edge of a flat island, and
 every edge but the western one of a flat peninsula. A continent makes no such promise. The constants
-are part of the saved definition. Worlds without hydrology keep their field and terrain bytes.
+are part of the saved definition. Worlds without hydrology keep the six-wave field.
 
 ## Major-water overview
 
@@ -94,7 +94,7 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   72 such rivers lie more than 1 m below the river, at most 6.1 m.
 - Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
   anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
-  strength of 0.02, none shows.
+  strength of 0.02, none shows. The same holds for worlds without hydrology.
 - A 16 km world has little fine relief since the anchor pattern was removed, because most of it was
   that pattern: the detail has a standard deviation of 0.16 m (1.07 m before) and the median dry slope
   is 2.6 degrees (5.2 before).

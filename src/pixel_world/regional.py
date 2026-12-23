@@ -21,7 +21,7 @@ from pixel_world.world_water import WorldBackbone
 MAX_REGION_SAMPLES = 1_048_576
 MAX_COORDINATE_M = 2**50
 DETAIL_SPACING_M = (512, 128, 32, 8)
-# Of the detail amplitude, in worlds with hydrology: the mean of the gate of other flat worlds.
+# Of the detail amplitude: the mean on flat worlds of the gate that used to scale it.
 DETAIL_SHARE = 0.5
 _BANK_DETAIL_M = 32  # the longest octave that raised lake banks keep
 DEFAULT_CONTROLS = {
@@ -121,8 +121,6 @@ def anchor_span_m(world: WorldDefinition) -> float:
 
 def _detail_spacings(world: WorldDefinition, longest: float = math.inf) -> tuple[int, ...]:
     """The detail octaves a world has, up to a spacing of `longest`, coarsest first."""
-    if world.hydrology.model == "none":
-        return DETAIL_SPACING_M
     # Anchors this close fix a longer octave everywhere, so nothing would be left of it.
     span = anchor_span_m(world)
     return tuple(s for s in DETAIL_SPACING_M if s < 2 * span and s <= longest)
@@ -221,8 +219,10 @@ def _free_detail(
         x, y = -180 + 360 * x, 90 - 180 * y
     else:
         x, y = x * world.width_m, y * world.height_m
-    moved = water_model(world)[0].displacement
-    octaves = _detail(world, *moved.positions(moved.carrier_and_detail(x, y)[1]), longest)
+    if world.hydrology.model != "none":
+        moved = water_model(world)[0].displacement
+        x, y = moved.positions(moved.carrier_and_detail(x, y)[1])
+    octaves = _detail(world, x, y, longest)
     for octave, (across, down), at in zip(octaves, factors, held, strict=True):
         values = np.zeros(inside.shape)
         values[inside] = octave[index]
@@ -263,9 +263,6 @@ def _terrain_field(
     if detail_at is not None:
         relief_at = tuple(np.asarray(value).reshape(first.shape) for value in detail_at)
     scale = controls["detail_amplitude_m"] / world.height_range_m / 1.875
-    if world.hydrology.model == "none":
-        detail = sum(_detail(world, *relief_at), np.zeros_like(coarse)) * scale
-        return np.clip(coarse + _anchor_gate(world, first, second) * detail, 0, 1)
     detail = _free_detail(world, first, second, relief_at) * (DETAIL_SHARE * scale)
     return np.clip(coarse + detail, 0, 1)
 
@@ -593,11 +590,7 @@ def region_metadata(world: WorldDefinition, region: Region) -> dict:
             "unresolved_detail": "overview coastlines between anchors are unresolved",
         },
         "terrain": {
-            "field": (
-                "anchored-hierarchical-value-noise-v1"
-                if world.hydrology.model == "none"
-                else "anchor-interpolated-hierarchical-value-noise-v1"
-            ),
+            "field": "anchor-interpolated-hierarchical-value-noise-v1",
             "spacing_m": _detail_spacings(world),
             "step": "world.detail",
         },

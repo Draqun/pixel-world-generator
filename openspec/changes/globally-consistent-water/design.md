@@ -132,9 +132,10 @@ are fixed fractions of the long flat axis or cube-face edge, so relief matches t
 world size. For the `world` and `region` geographies it replaces the six waves; for `island`,
 `continent` and `peninsula` it is added to the chosen shape. The peninsula shape is widened and gets
 weaker relief, because the old one left almost no land for rivers. Island and peninsula relief fades out far below sea
-level, so land never reaches a world edge that must be sea. Disabled worlds keep the old field and
-every byte. Adding relief to routing only was tested and rejected: rivers then cut 18 to 42 m deep
-into terrain that does not show a valley, and coastlines disagree with the ground.
+level, so land never reaches a world edge that must be sea. Disabled worlds keep the old
+coarse field, and so their overviews. Adding relief to routing only was tested and rejected: rivers
+then cut 18 to 42 m deep into terrain that does not show a valley, and coastlines disagree with the
+ground.
 
 Coarse depressions shallower than the recorded depth are not lakes; rivers cut through their sill
 instead of crossing on the fill, so backbone river surfaces follow the ground downstream. The sill
@@ -339,18 +340,23 @@ after them showed as streaks in close-ups.
 
 Terrain detail used to be multiplied by a gate that is zero at every overview anchor. Where the 512 m
 and 128 m octaves are far from zero, the gate itself became visible: a regular field of dots 31 m
-apart on a 16 km world. Enabled worlds now subtract, per octave, a Catmull-Rom interpolation of the
+apart on a 16 km world. All saved worlds now subtract, per octave, a Catmull-Rom interpolation of the
 octave's values at the anchors. An anchor acts about two octave lengths far, at most to the
 second anchor and never across a pole. Octaves of at least twice the anchor spacing are dropped,
 because anchors that close cancel them. The detail is scaled by 0.5, the mean of the old gate on flat
 worlds; on spheres that gate also faded towards the poles and its mean was 1/3. At full strength the
 ground beside rivers lay about twice as far below the water. Correcting all octaves together drew
-rings around the poles of small spheres. Worlds without hydrology keep the gate and their bytes.
-Erosion still uses the gate, which shows on small worlds from an erosion strength of about 0.1.
+rings around the poles of small spheres. Erosion still uses the gate, which shows on small worlds
+from an erosion strength of about 0.1.
 
 A 16 km world loses most of its detail height this way (standard deviation 1.07 m before, 0.16 m now;
 median dry slope 5.2 before, 2.6 degrees now), because most of it was the pattern. Larger worlds keep
 more: their anchors are further apart than the octaves are long.
+
+Worlds without hydrology got the same correction one generator later, so their regions changed once
+while their overviews did not. They use the same half weight: on worlds of 256 km and more it gives a
+median detail slope of 1.9 degrees (1.7 with the gate) and a 95th percentile of 4.2 (5.4 with the
+gate). Full weight would double both.
 
 Refinement routes water at carrier positions, so it reads the detail at the real position where a
 region shows that ground. Correcting at the carrier position instead left the routed ground 1.0 m

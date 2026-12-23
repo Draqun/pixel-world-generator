@@ -1,4 +1,4 @@
-"""Detail of hydrology-enabled worlds: exact at every overview anchor, no trace of the lattice."""
+"""Regional detail: exact at every overview anchor, no trace of the lattice."""
 
 from dataclasses import replace
 
@@ -38,11 +38,22 @@ def ball(radius_m, resolution=512):
     )
 
 
+def dry(world):
+    return replace(world, hydrology=HydrologyDefinition(model="none"))
+
+
+def read_at(world, first, second):
+    """Where the coarse relief and the detail of these positions are read."""
+    if world.hydrology.model == "none":
+        return (first, second), (first, second)
+    moved = water_model(world)[0].displacement
+    return tuple(map(moved.positions, moved.carrier_and_detail(first, second)))
+
+
 def ground(world, first, second):
     """Raw exported ground and its coarse part, in metres."""
     first, second = np.broadcast_arrays(first, second)
-    moved = water_model(world)[0].displacement
-    carrier, detail = map(moved.positions, moved.carrier_and_detail(first, second))
+    carrier, detail = read_at(world, first, second)
     coarse = geography_field(world, *carrier, step_rng(world.seed, "world.geography"))
     field = regional._terrain_field(world, first, second, carrier, detail)
     return field * world.height_range_m, coarse.reshape(field.shape) * world.height_range_m
@@ -80,8 +91,19 @@ def test_dense_anchors_of_a_whole_world_match_its_overview(boundary, erosion):
         ball(10_000, resolution=64),
         ball(6_371_000, resolution=64),
         ball(1000, resolution=2),
+        dry(make(16_000, boundary="wrap_x")),
+        dry(ball(10_000, resolution=64)),
     ],
-    ids=["small-wrap", "large", "metre-anchors", "small-sphere", "earth", "two-rows"],
+    ids=[
+        "small-wrap",
+        "large",
+        "metre-anchors",
+        "small-sphere",
+        "earth",
+        "two-rows",
+        "dry-wrap",
+        "dry-sphere",
+    ],
 )
 def test_detail_is_exactly_zero_at_every_anchor(world):
     first, second = anchors(world)
@@ -94,8 +116,15 @@ def test_detail_is_exactly_zero_at_every_anchor(world):
 
 @pytest.mark.parametrize(
     "world",
-    [make(16_000, boundary="wrap_x"), make(256_000), ball(10_000, resolution=64), ball(6_371_000)],
-    ids=["small-wrap", "middle", "small-sphere", "earth"],
+    [
+        make(16_000, boundary="wrap_x"),
+        make(256_000),
+        ball(10_000, resolution=64),
+        ball(6_371_000),
+        dry(make(16_000, boundary="wrap_x")),
+        dry(ball(6_371_000)),
+    ],
+    ids=["small-wrap", "middle", "small-sphere", "earth", "dry-wrap", "dry-earth"],
 )
 def test_detail_fades_into_the_anchors_and_joins_round_the_world(world):
     first, second = np.broadcast_arrays(*anchors(world))
@@ -124,8 +153,10 @@ def test_detail_fades_into_the_anchors_and_joins_round_the_world(world):
         (make(2000, boundary="wrap_x", resolution=64, cells=4), (32, 8)),
         (ball(1000, resolution=64), (32, 8)),
         (ball(10_000, resolution=64), (512, 128, 32, 8)),
+        (dry(make(2000, boundary="wrap_x", resolution=64, cells=4)), (32, 8)),
+        (dry(ball(10_000, resolution=64)), (512, 128, 32, 8)),
     ],
-    ids=["wrap", "small-sphere", "sphere"],
+    ids=["wrap", "small-sphere", "sphere", "dry-wrap", "dry-sphere"],
 )
 def test_detail_matches_a_sum_over_all_anchors(world, spacings):
     rows, columns = overview_shape(world)
@@ -149,8 +180,7 @@ def test_detail_matches_a_sum_over_all_anchors(world, spacings):
         return np.where(t < 1, near, np.where(t < 2, far, 0))
 
     def octaves(first, second):
-        moved = water_model(world)[0].displacement
-        return regional._detail(world, *moved.positions(moved.carrier_and_detail(first, second)[1]))
+        return regional._detail(world, *read_at(world, first, second)[1])
 
     du = u[:, None, None] - column - 0.5
     du -= columns * np.rint(du / columns)
@@ -185,8 +215,9 @@ def test_water_is_routed_on_the_ground_that_regions_show(monkeypatch):
     assert np.sqrt(np.mean((seen - shown) ** 2)) < 0.2
 
 
-def test_small_worlds_show_no_anchor_lattice():
-    world, size = make(16_000), 512
+@pytest.mark.parametrize("world", [make(16_000), dry(make(16_000))], ids=["water", "dry"])
+def test_small_worlds_show_no_anchor_lattice(world):
+    size = 512
     field, _ = ground(world, *window(world, 6538, 14084, size))
     taper = np.hanning(size)
     power = sum(
@@ -197,11 +228,11 @@ def test_small_worlds_show_no_anchor_lattice():
     near = 1.6 / size * 31.25
     peak = np.minimum(np.hypot(abs(fx) - 1, fy), np.hypot(fx, abs(fy) - 1)) < near
     around = (abs(np.hypot(fx, fy) - 1) < 0.25) & ~peak
-    assert power[peak].mean() < 4 * power[around].mean()  # a gate at the anchors gives 77
+    assert power[peak].mean() < 4 * power[around].mean()  # a gate at the anchors gives 32 or more
 
 
-def test_large_worlds_keep_their_detail_at_anchors():
-    world = make(4_000_000)
+@pytest.mark.parametrize("world", [make(4_000_000), dry(make(4_000_000))], ids=["water", "dry"])
+def test_large_worlds_keep_their_detail_at_anchors(world):
     first, second = anchors(world)
 
     def roughness(shift):
@@ -216,9 +247,12 @@ def test_large_worlds_keep_their_detail_at_anchors():
     assert roughness(0) > 0.6 * roughness(world.width_m / 1024)
 
 
-@pytest.mark.parametrize("radius_m", [10_000, 100_000])
-def test_polar_detail_has_no_rings_and_does_not_fade(radius_m):
-    world = ball(radius_m)
+@pytest.mark.parametrize(
+    "world",
+    [ball(10_000), ball(100_000), dry(ball(10_000))],
+    ids=["small", "large", "dry"],
+)
+def test_polar_detail_has_no_rings_and_does_not_fade(world):
     field, coarse = ground(world, *window(world, -200, -200, 400, (30.0, 90.0)))
     detail = field - coarse
     assert max(abs(np.diff(detail, axis=axis)).max() for axis in (0, 1)) < 0.2
@@ -231,6 +265,7 @@ def test_detail_does_not_depend_on_the_batch():
         (make(16_000, boundary="wrap_x"), window(make(16_000, boundary="wrap_x"), -20, 8000, 40)),
         (ball(10_000), window(ball(10_000), -20, -20, 40, (0.0, 90.0))),
         (ball(10_000), window(ball(10_000), -20, -20, 40, (180.0, 75.0))),
+        (dry(ball(10_000)), window(ball(10_000), -20, -20, 40, (180.0, 75.0))),
     )
     for world, (first, second) in cases:
         whole, _ = ground(world, first, second)

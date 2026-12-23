@@ -301,8 +301,9 @@ water coverage and resolution. Generator 0.8.0 adds schema 3 with the saved hydr
 Generator 0.9.0 gives hydrology-enabled worlds their own [coarse relief](docs/world-hydrology.md#coarse-relief),
 several oceans and river selection relative to the world.
 Use a new project: saved 0.7.0 and older projects require their recorded generator and are not
-migrated. Terrain of worlds without hydrology and legacy standalone terrain/water pixel bytes remain
-unchanged; recorded versions, world identity and `world.json` change deliberately.
+migrated. Overview heights of worlds without hydrology and legacy standalone terrain/water pixel
+bytes remain unchanged; recorded versions, world identity and `world.json` change deliberately. Later
+generators changed the regional detail described below for every new world.
 
 ```python
 from pathlib import Path
@@ -365,12 +366,11 @@ Terrain adds four smooth, spatially hashed value-noise levels with nominal spaci
 512/128/32/8 metres and weights 1/0.5/0.25/0.125, using the independent `world.detail` stream.
 Flat x periods are integer world-lattice periods, so their exact spacing is `width_m/ceil(width_m/spacing)`.
 Spheres sample three-dimensional Cartesian lattices in metres. Every saved overview anchor keeps the
-overview's height, whether or not its image exists. In worlds without hydrology a smooth gate
-multiplies the detail and vanishes at every anchor and at the poles, which shows as a dot pattern
-where anchors are close, as on 16 km worlds. In worlds with hydrology a smooth interpolation of the
-detail at the anchors is subtracted instead, each level at half its weight, and levels of at least
-twice the anchor distance are left out, so no pattern shows. A 16 km world loses most of its detail
-height this way, because most of it was the pattern.
+overview's height, whether or not its image exists: a smooth interpolation of the detail at the
+anchors is subtracted from it. Each level has half its weight, and levels of at least twice the
+anchor distance are left out. Earlier generators multiplied the detail by a smooth gate that vanished
+at every anchor, which showed as a dot pattern on 16 km worlds. Such small worlds have little detail
+height now, because most of it was the pattern.
 The same coarse field and shared uint16 quantization preserve all reference values; the overview
 still does not resolve coastlines or terrain between anchors. Seed, coordinates and settings,
 rather than tile names or request order, determine the result.
