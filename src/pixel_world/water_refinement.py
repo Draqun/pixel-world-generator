@@ -575,6 +575,9 @@ def _lake_groups(
     imported: NDArray,
     wet: NDArray,
 ) -> tuple:
+    # What is left of a depression beside its lake gets no further lakes: they would be slivers.
+    if any(p.kind == "lake" for p in parent.footprints):
+        return ()
     candidates = ~wet & (surfaces - raw >= base.settings.min_lake_depth_m)
     groups, seen = [], set()
     for i in range(16):
@@ -836,37 +839,20 @@ def _ports_clear(base: WorldBackbone, address: CellAddress, ports: list, width_m
     return not _near_anchors(base, address, points, points[1:] + points[-1:], width_m).any()
 
 
-def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, shapes: tuple) -> bool:
+def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, rim: tuple) -> bool:
     """A new lake, interior included, stays clear of every anchor."""
-    if _anchors_too_dense(base):
+    if _anchors_too_dense(base) or _near_anchors(base, address, rim, rim[1:] + rim[:1], 0.0).any():
         return False
-    anchors, _ = _anchors_around(base, address, _REACH_STRETCH)
-    for shape in shapes:
-        vertices = list(shape.vertices)
-        if _near_anchors(base, address, vertices, vertices[1:] + vertices[:1], 0.0).any():
-            return False
-    if not len(anchors):
-        return True
-    for part in (part for shape in shapes for part in shape.convex):
-        corners = np.asarray(part, dtype=float)[:, : anchors.shape[1]]
-        following = np.roll(corners, -1, axis=0)
-        points = anchors
-        if base.world.geometry == "sphere":
-            normals = np.cross(corners, following)
-            inside = points @ normals.T
-            facing = points @ corners.sum(axis=0) > 0
-        else:
-            if base.world.boundary == "wrap_x":
-                width = base.world.width_m
-                shift = np.rint((points[:, 0] - corners[0, 0]) / width)
-                points = points - shift[:, None] * (width, 0.0)
-            edge = following - corners
-            offset = points[:, None, :] - corners[None, :, :]
-            inside = edge[:, 0] * offset[..., 1] - edge[:, 1] * offset[..., 0]
-            facing = True
-        if np.any(facing & (np.all(inside >= 0, axis=1) | np.all(inside <= 0, axis=1))):
-            return False
-    return True
+    anchors, _ = _anchors_around(base, address, 0.0)
+    corners = np.asarray(rim)[:, : anchors.shape[1]]
+    centre = corners.mean(axis=0)
+    away = anchors - centre
+    if base.world.boundary == "wrap_x":
+        away[:, 0] -= np.rint(away[:, 0] / base.world.width_m) * base.world.width_m
+    near = np.hypot.reduce(away, axis=1) <= np.hypot.reduce(corners - centre, axis=1).max()
+    points = _project(base, address, tuple(map(tuple, anchors[near])), directions=True)
+    ring = _project(base, address, rim, directions=True)
+    return not any(_contains(ring, point, convex=False) for point in points)
 
 
 def _detour(
@@ -1134,22 +1120,32 @@ def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
 
 def _new_lake_geometry(
     base: WorldBackbone, patch: "RefinementPatch", group: tuple, identity: str
-) -> tuple:
-    """Reserve dry banks around a new basin, keeping canonical interfaces outside its surface."""
+) -> tuple | None:
+    """Reserve dry banks around a new basin, keeping canonical interfaces outside its surface.
+
+    None if the lake would be too small, or cover an overview anchor.
+    """
     parent = patch.parent.address
     source = min(group, key=lambda j: patch.rank[j])
     rng = step_rng(base.world.seed, "world.water.basins:" + identity)
     bank = base.settings.to_dict()["lake_bank_fraction"]
-    least = 1.05 * base.settings.min_lake_area_m2 / math.fsum(patch.local_areas_m2[list(group)])
-    outline, parts = lake_shape(group, source, bank, least, rng)
+    outline, parts = lake_shape(group, source, bank, rng)
 
-    corners = {point for part in parts for point in part}
-    at = {(u, v): flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position for u, v in corners}
-    level = float(patch.surfaces_m[source])
-    rim = tuple(at[point] for point in outline)
-    parts = tuple(tuple(at[point] for point in part) for part in parts)
-    shape = WaterFootprint(identity, "lake", rim, level, parent.key, parts)
+    at = {}
+
+    def placed(points: list) -> tuple:
+        for u, v in points:
+            if (u, v) not in at:
+                at[u, v] = flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position
+        return tuple(at[point] for point in points)
+
+    rim = placed(outline)
     area = polygon_area(base, rim)
+    if area < base.settings.min_lake_area_m2 or not _lake_clear_of_anchors(base, parent, rim):
+        return None
+    level = float(patch.surfaces_m[source])
+    parts = tuple(placed(part) for part in parts)
+    shape = WaterFootprint(identity, "lake", rim, level, parent.key, parts)
     # The outlet leaves from the last shore on the way from the source's centre to its port's side.
     address = patch.children[source].address
     u, v = _native(base, address, patch.children[source].outlet)
@@ -1169,7 +1165,7 @@ def _new_lake_geometry(
     start = flow_port(
         base, parent, shore[0] / 4, shore[1] / 4, level, float(patch.accumulation_m2[source])
     )
-    return (shape,), area, start, tuple(outline)
+    return shape, area, start, tuple(outline)
 
 
 def _local_features(
@@ -1196,63 +1192,57 @@ def _local_features(
     for i in np.argsort(patch.rank):
         i = int(i)
         receivers = tuple(inherited[key] for key in sorted(inherited)) + tuple(features)
-        if i in lake_at:
+        if i in lake_at and lake_at[i] not in completed:
             group = lake_at[i]
-            if group in completed:
-                continue
             completed.add(group)
             source = min(group, key=lambda j: patch.rank[j])
             identity = "lake:" + min(children[j].address.key for j in group)
-            lake_shapes, area, shore, outline = _new_lake_geometry(base, patch, group, identity)
-            if area < base.settings.min_lake_area_m2:
-                continue
-            if not _lake_clear_of_anchors(base, parent.address, lake_shapes):
-                continue
-            connection = _route_channel(
-                base,
-                patch,
-                source,
-                "spill:" + identity,
-                receivers,
-                (*parent.footprints, *footprints),
-                spill=True,
-                spill_start=shore,
-            )
-            if connection is None:
-                continue
-            footprints.extend(lake_shapes)
-            positions = []
-            for j in group:
-                positions.append(
-                    _world_position(
-                        base, flow_port(base, children[j].address, 0.5, 0.5, 0.0, 0.0).position
+            lake = _new_lake_geometry(base, patch, group, identity)
+            connection = None
+            if lake is not None:
+                shape, area, shore, outline = lake
+                connection = _route_channel(
+                    base,
+                    patch,
+                    source,
+                    "spill:" + identity,
+                    receivers,
+                    (*parent.footprints, *footprints),
+                    spill=True,
+                    spill_start=shore,
+                )
+            if connection is not None:
+                footprints.append(shape)
+                positions = []
+                for j in group:
+                    positions.append(
+                        _world_position(
+                            base, flow_port(base, children[j].address, 0.5, 0.5, 0.0, 0.0).position
+                        )
+                    )
+                    # A river may start in a cell of the group that the lake leaves dry.
+                    wet[j] = _contains(outline, (j % 4 + 0.5, j // 4 + 0.5), convex=False)
+                visible = connection.area_m2 >= base.settings.min_river_area_m2
+                target = connection.feature_id if visible else connection.downstream_ids[0]
+                features.append(
+                    RefinedFeature(
+                        identity,
+                        "lake",
+                        tuple(children[j].address.key for j in group),
+                        tuple(positions),
+                        (target,),
+                        tuple(float(patch.surfaces_m[j]) for j in group),
+                        float(area),
+                        0.0,
+                        parent.address.key,
+                        connection.geometry,
+                        connection.surface_m,
+                        connection.feature_id if visible else None,
                     )
                 )
-                if _contains(outline, (j % 4 + 0.5, j // 4 + 0.5), convex=False):
-                    wet[j] = True
-                else:
-                    del lake_at[j]  # a dry corner of its cells: a river may start here
-            visible = connection.area_m2 >= base.settings.min_river_area_m2
-            target = connection.feature_id if visible else connection.downstream_ids[0]
-            features.append(
-                RefinedFeature(
-                    identity,
-                    "lake",
-                    tuple(children[j].address.key for j in group),
-                    tuple(positions),
-                    (target,),
-                    tuple(float(patch.surfaces_m[j]) for j in group),
-                    float(area),
-                    0.0,
-                    parent.address.key,
-                    connection.geometry,
-                    connection.surface_m,
-                    connection.feature_id if visible else None,
-                )
-            )
-            if visible:
-                features.append(connection)
-        elif (
+                if visible:
+                    features.append(connection)
+        if (
             not wet[i]
             and patch.imported_accumulation_m2[i] == 0
             and patch.accumulation_m2[i] >= base.settings.min_river_area_m2

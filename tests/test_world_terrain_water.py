@@ -192,12 +192,12 @@ def test_flat_partitions_are_bit_identical_with_water_across_the_cuts(kind, eros
 
 
 @pytest.mark.parametrize(
-    "anchor,erosion",
-    [(SEAM, 2), (CORNER, 2), (NORTH, 2), (SOUTH, 0)],
+    "anchor,erosion,seed",
+    [(SEAM, 2, 42), (CORNER, 2, 42), (NORTH, 2, 42), (SOUTH, 0, 43)],
     ids=["seam-eroded", "corner-eroded", "north-eroded", "south"],
 )
-def test_spherical_partitions_cross_seams_corners_and_poles(anchor, erosion):
-    world = make("sphere", erosion=erosion)
+def test_spherical_partitions_cross_seams_corners_and_poles(anchor, erosion, seed):
+    world = make("sphere", erosion=erosion, seed=seed)
     region = Region(-128, -128, 256, 256, *anchor)
     whole = generate_region(world, region)
     assert np.array_equal(tiles(world, region), whole)

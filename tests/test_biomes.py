@@ -234,11 +234,11 @@ def moisture(world, region):
 
 # Regions with lake and river water; the last two cross the wrap join and a cube edge.
 WET = {
-    "flat": (make("flat", seed=7), Region(2656, 1424, 96, 80)),
-    "eroded": (make("flat", seed=7, erosion=2), Region(2656, 1424, 96, 80)),
-    "wrap": (make("wrap", seed=4), Region(2720, 2848, 96, 80)),
-    "sphere": (make("sphere", seed=4), Region(-48, -40, 96, 80, 66.4, -21.8)),
-    "wrap join": (make("wrap", seed=7), Region(4004 - 48, 1680, 96, 80)),
+    "flat": (make("flat", seed=7), Region(3424, 528, 96, 80)),
+    "eroded": (make("flat", seed=7, erosion=2), Region(3424, 528, 96, 80)),
+    "wrap": (make("wrap", seed=4), Region(1808, 2384, 96, 80)),
+    "sphere": (make("sphere", seed=4), Region(-48, -40, 96, 80, 55.5, -15.1)),
+    "wrap join": (make("wrap", seed=5), Region(4004 - 48, 3744, 96, 80)),
     "cube edge": (make("sphere", seed=4), Region(-48, -40, 96, 80, 45.0, 10.5708)),
 }
 
@@ -320,7 +320,8 @@ def brute_distance(world, points, features, footprints):
                 ring = carried(shape.vertices, False)
                 for a, b in zip(ring, np.roll(ring, -1, axis=0), strict=True):
                     best = np.minimum(best, _closest(moved, a, b, radius)[0])
-                best[inside(moved, ring)] = 0
+                for part in shape.convex:
+                    best[inside(moved, carried(part, False))] = 0
     return best
 
 
@@ -360,6 +361,22 @@ def test_sea_and_dry_connections_are_not_fresh_water():
 
 def fresh(world, features=(), footprints=(), sea=()):
     return FreshWater(world, list(features), list(footprints), biomes._Areas(world, list(sea)))
+
+
+def test_a_lake_of_several_convex_parts_has_one_shore():
+    world = make("flat", seed=7)
+    # A U whose parts overlap a little, as those of new lakes do; the second turns the other way.
+    ring = ((0, 0), (90, 0), (90, 90), (60, 90), (60, 30), (30, 30), (30, 90), (0, 90))
+    parts = (
+        ((0, 0), (90, 0), (90, 31), (0, 31)),
+        ((0, 30), (0, 90), (30, 90), (30, 30)),
+        ((60, 30), (90, 30), (90, 90), (60, 90)),
+    )
+    ring, *parts = (tuple((100.0 + x, 100.0 + y, 0.0) for x, y in r) for r in (ring, *parts))
+    lake = WaterFootprint("lake", "lake", ring, 100.0, "a", tuple(parts))
+    points = 100.0 + np.array([(15, 30.5), (75, 30), (45, 10), (45, 80), (40, 50), (100, 60)])
+    found = fresh(world, footprints=[lake]).distance_m(points)
+    assert found == pytest.approx([0, 0, 0, 15, 10, 10])
 
 
 def test_a_course_ends_at_the_shore():

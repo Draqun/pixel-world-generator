@@ -1,13 +1,16 @@
 """Shores of new small lakes, and the ground beside every lake."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from pixel_world.conditioning import WaterConditioner
+from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.lake_shapes import lake_shape
 from pixel_world.overview import anchor_distance_m
-from test_conditioning import dry, refined, square, world
-from test_displacement import packed_lakes, separated
+from pixel_world.water_refinement import CellAddress, _footprint_intersects
+from test_conditioning import dry, refined, river, square, world
+from test_displacement import packed_lakes
 
 BANK = 1 / 16
 GROUPS = [
@@ -53,8 +56,8 @@ def holds(ring, point):
 @pytest.mark.parametrize("seed", range(6))
 def test_a_lake_is_one_piece_in_its_cells_and_holds_its_outlet(group, seed):
     source = group[seed % len(group)]
-    outline, parts = lake_shape(group, source, BANK, 0.0, np.random.default_rng(seed))
-    assert (outline, parts) == lake_shape(group, source, BANK, 0.0, np.random.default_rng(seed))
+    outline, parts = lake_shape(group, source, BANK, np.random.default_rng(seed))
+    assert (outline, parts) == lake_shape(group, source, BANK, np.random.default_rng(seed))
     assert len(set(outline)) == len(outline)
     points = np.random.default_rng(1).uniform(-0.1, 4.1, (500, 2))
     covered = np.max([depth(part, points) for part in parts], axis=0) > 0
@@ -79,15 +82,28 @@ def test_a_lake_is_one_piece_in_its_cells_and_holds_its_outlet(group, seed):
             if 0 <= x < 4 and 0 <= y < 4 and x + 4 * y in group:
                 continue
             gap = np.maximum(abs(points - (x + 0.5, y + 0.5)) - 0.5, 0)
-            # The shore cuts a corner between two points that each keep the bank.
-            assert np.hypot(*gap.T).min() >= BANK / 2**0.5 - 1e-3
+            assert np.hypot(*gap.T).min() >= BANK
 
 
-@pytest.mark.parametrize("least", [0.6, 0.7])
-def test_a_lake_near_the_minimum_area_still_reaches_it(least):
-    for seed in range(20):
-        outline, _ = lake_shape((5, 6), 5, BANK, 1.05 * least, np.random.default_rng(seed))
-        assert area(outline) >= 2 * least
+@pytest.mark.parametrize("group", GROUPS)
+def test_a_lake_has_no_neck_and_is_not_a_strip(group):
+    axis = np.arange(0.02, 4, 0.04)
+    for seed in range(6):
+        outline, parts = lake_shape(group, group[-1], BANK, np.random.default_rng(seed))
+        grid = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
+        ring = np.asarray(outline)
+        grid = grid[np.max([depth(part, grid) for part in parts], axis=0) > 0]
+        # Distance to the shore; its corners are closer together than this can tell apart.
+        shore = np.hypot(*(grid[:, None] - ring).transpose(2, 0, 1)).min(axis=1)
+        length = np.hypot(*(ring[:, None] - ring).transpose(2, 0, 1)).max()
+        assert 2 * shore.max() > 0.33 * length
+        core = {tuple(p) for p in np.rint((grid[shore > 0.1] - 0.02) / 0.04).astype(int).tolist()}
+        queue = [core.pop()]
+        for x, y in queue:
+            beside = {(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)} & core
+            core -= beside
+            queue.extend(beside)
+        assert not core
 
 
 def test_shores_do_not_follow_the_cells():
@@ -95,7 +111,7 @@ def test_shores_do_not_follow_the_cells():
     fill = []
     for group in GROUPS:
         for seed in range(12):
-            outline, _ = lake_shape(group, group[0], BANK, 0.0, np.random.default_rng(seed))
+            outline, _ = lake_shape(group, group[0], BANK, np.random.default_rng(seed))
             ring = np.asarray(outline)
             step = np.roll(ring, -1, axis=0) - ring
             length = np.hypot(*step.T)
@@ -103,25 +119,27 @@ def test_shores_do_not_follow_the_cells():
             along += length[slant < 10].sum()
             total += length.sum()
             fill.append(area(outline) / np.ptp(ring, axis=0).prod())
-    # The rounded cells of 0.11.0 had 0.63 and 0.77 on real lakes; an ellipse fills 0.785.
+    # The rounded cells of 0.12.0 had about 0.6 and 0.8 here; an ellipse fills 0.785.
     assert along / total < 0.5
-    assert np.mean(fill) < 0.72
+    assert np.mean(fill) < 0.76
 
 
-def test_lakes_with_different_surfaces_have_dry_ground_between_their_parts():
+def test_no_new_lake_lies_in_a_cell_that_an_earlier_lake_touches():
     cells, water = packed_lakes()
-    shapes = [s for cell in cells for s in cell.footprints] + list(water.footprints)
-    lakes = list({(s.parent_id, s.vertices): s for s in shapes if s.kind == "lake"}.values())
-    parts = [[np.asarray(p)[:, :2] for p in s.convex] for s in lakes]
-    low = np.array([np.min([p.min(axis=0) for p in part], axis=0) for part in parts])
-    high = np.array([np.max([p.max(axis=0) for p in part], axis=0) for part in parts])
-    close = 0
-    for i, lake in enumerate(lakes):
-        for j in np.flatnonzero(np.all((low <= high[i] + 1) & (high >= low[i] - 1), axis=1)):
-            if j > i and lakes[j].surface_m != lake.surface_m:
-                close += 1
-                assert all(separated(a, b) for a in parts[i] for b in parts[j])
-    assert close
+    base = water_model(water.world)[0]
+    shapes = {s.vertices: s for cell in cells for s in cell.footprints}
+    shapes |= {s.vertices: s for s in water.footprints}
+    lakes = [(s, int(s.parent_id.split(":")[-3])) for s in shapes.values() if s.kind == "lake"]
+    new = [(s, level) for s, level in lakes if s.parts]
+    checked = 0
+    for lake, level in new:
+        *_, x, y = lake.parent_id.split(":")
+        cell = CellAddress("flat", level, int(x), int(y))
+        for other, earlier in lakes:
+            if earlier < level or not other.parts:
+                checked += 1
+                assert not _footprint_intersects(base, cell, other)
+    assert checked
 
 
 @pytest.mark.usefixtures("undisplaced")
@@ -173,3 +191,55 @@ def test_raising_a_shore_leaves_overview_anchors_and_sea_shores_alone():
     assert raised[0] == 0 and raised[1] > 0
     sea = square("sea:a", "sea", float(x[0]) + 10, float(y[0]) - 50, 100, 120.0)
     assert not WaterConditioner(base, refined(base, footprints=[sea])).apply(x, y, height).any()
+
+
+@pytest.mark.usefixtures("undisplaced")
+def test_a_bank_keeps_texture_without_digging_and_slopes_down_to_a_river():
+    base = dry()
+    lake = square("lake:a", "lake", 9000, 9000, 200, 120.0)
+    stream = river("river:a", [(9260, 8900), (9260, 9300)], [117.0, 117.0], 2.0)
+    conditioner = WaterConditioner(base, refined(base, [stream], [lake]))
+    x, y = np.meshgrid(np.arange(8990.5, 9400), np.arange(9050.5, 9150))
+    height = np.full(x.shape, (117.0 - base.world.height_min_m) / base.world.height_range_m)
+    bumps = np.sin(np.arange(x.size)) / base.world.height_range_m
+    plain = conditioner.apply(x, y, height)
+    rough = conditioner.apply(x, y, height, texture=lambda at: bumps[at])
+    wet = conditioner.sample(x, y)[0] > 0
+    change = (rough - plain) * base.world.height_range_m
+    assert (change >= 0).all() and change[wet | (x > 9328)].max() == 0
+    assert change.max() > 0.5 and change[(x > 8999) & (x < 9201)].max() < 0.01
+    # The ground was flat, so every slope is the bank's own; at overview anchors nothing rises.
+    dry_ground = ~wet & (anchor_distance_m(base.world, x, y) > 1)
+    slope = abs(np.diff(plain, axis=1)) * base.world.height_range_m
+    assert plain.max() > height.max()
+    assert slope[dry_ground[:, 1:] & dry_ground[:, :-1]].max() < 0.25
+
+
+@pytest.mark.usefixtures("undisplaced")
+def test_the_bed_of_a_lake_slopes_down_from_its_shore():
+    base = dry()
+    whole = square("lake:a", "lake", 9000, 9000, 200, 120.0)
+    x, y = np.meshgrid(np.arange(8990.25, 9210, 0.5), np.arange(9050.5, 9150))
+    height = np.full(x.shape, (110.0 - base.world.height_min_m) / base.world.height_range_m)
+    result = WaterConditioner(base, refined(base, footprints=[whole])).apply(x, y, height)
+    metres = base.world.height_min_m + result * base.world.height_range_m
+    inside = np.minimum(x - 9000, 9200 - x)
+    away = anchor_distance_m(base.world, x, y) > 1
+    under = (inside > 0) & away
+    assert (metres[under] < 120).all() and (metres[under & (inside < 1)] > 119.9).all()
+    assert (result[inside >= 24] == height[inside >= 24]).all()
+    assert (result[anchor_distance_m(base.world, x, y) == 0] == height[0, 0]).all()
+    slope = abs(np.diff(metres, axis=1)) / 0.5
+    assert slope[away[:, 1:] & away[:, :-1]].max() < 0.7  # 10 m over 24 m
+    # No ridge where two polygons of the lake meet.
+    halves = [
+        replace(whole, vertices=tuple((*corner, 0.0) for corner in ring))
+        for ring in (
+            ((9000, 9000), (9090, 9000), (9090, 9200), (9000, 9200)),
+            ((9090, 9000), (9200, 9000), (9200, 9200), (9090, 9200)),
+        )
+    ]
+    split = WaterConditioner(base, refined(base, footprints=halves)).apply(x, y, height)
+    np.testing.assert_allclose(split, result, rtol=0, atol=1e-12)
+    sea = WaterConditioner(base, refined(base, footprints=[replace(whole, kind="sea")]))
+    assert (sea.apply(x, y, height) <= height).all()

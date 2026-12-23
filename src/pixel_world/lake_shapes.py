@@ -3,7 +3,6 @@
 Pure geometry in child-cell units of one 4 by 4 patch; no world positions and no I/O.
 """
 
-import heapq
 import math
 
 import numpy as np
@@ -11,91 +10,119 @@ from numpy.typing import NDArray
 
 from pixel_world.noise import value_noise
 
-_FINE = 8  # lattice squares across a child cell
-_ROUNDS = 128  # of relaxation; enough to round a shore over the whole patch
-_SHARE, _SHARE_SMALL = 0.34, 0.06  # covered of the cells: the first, plus the second for one cell
-_WAVE = 0.65  # longest noise wave in square roots of the lake's cell count
-_WIGGLE = 1.1  # logarithm of the strongest change the longest wave makes to the depth
-_LIFT = 1.4  # depth at the outlet cell's centre against the likely shore
-_LAP = 1 / 64  # lattice squares; far less than the 0.3 a shore keeps from a wet point
+_FILL = 0.69  # radius of a lake's discs, of their room; ripples and blending need the rest
+_RIPPLE = 0.3  # farthest a ripple moves the shore, in local radii
+_BLEND = 0.12  # how round the shore turns between two limbs, in local radii
+_DISCS = 7  # along a limb
+_LAP = 1 / 64  # lattice steps; less than the 0.05 a shore keeps from a wet point
 _GRID = 4096  # positions are fractions of a child over this, so they are exact on every level
 
 
-def _bowl(inside: NDArray[np.bool_]) -> NDArray[np.float64]:
-    """A smooth depth that is 0 outside the cells: level lines are rounder the higher they are."""
-    depth = np.zeros(inside.shape)
-    for _ in range(_ROUNDS):
-        around = depth[:-2, 1:-1] + depth[2:, 1:-1] + depth[1:-1, :-2] + depth[1:-1, 2:]
-        depth[1:-1, 1:-1] = (around / 4 + 1) * inside[1:-1, 1:-1]
-    return depth
+def _room(cells: NDArray[np.bool_], x: NDArray, y: NDArray, bank: float) -> NDArray[np.float64]:
+    """Distance from each point to the banks along the cells that are not the lake's."""
+    result = np.full(np.broadcast(x, y).shape, math.inf)
+    around = np.pad(cells, 1)
+    around = around[:-2] | around[1:-1] | around[2:]
+    around = around[:, :-2] | around[:, 1:-1] | around[:, 2:]
+    for i, k in np.argwhere(around & ~cells).tolist():
+        dx, dy = abs(x - k + 0.5) - 0.5, abs(y - i + 0.5) - 0.5  # row and column 0 are a rim
+        result = np.minimum(result, np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)))
+    return result - bank
 
 
-def _flood(value: NDArray, start: tuple[int, int], count: int) -> tuple[NDArray[np.bool_], float]:
-    """The highest level whose connected part around start has count points, and that part."""
-    wet = np.zeros(value.shape, dtype=bool)
-    seen = {start}
-    queue, level, found = [(-math.inf, start)], math.inf, 0
-    while queue and (found < count or -queue[0][0] >= level):
-        negative, (y, x) = heapq.heappop(queue)
-        wet[y, x] = True
-        found += 1
-        level = min(level, -negative, float(value[start]))
-        for point in ((y - 1, x), (y, x - 1), (y, x + 1), (y + 1, x)):
-            if point not in seen and value[point] > 0:
-                seen.add(point)
-                heapq.heappush(queue, (-float(value[point]), point))
-    # Fill islands: what the outside cannot reach, diagonal steps included.
-    outside = np.zeros(value.shape, dtype=bool)
-    outside[0] = True
+def _limb(start: NDArray, end: NDArray) -> NDArray[np.float64]:
+    """Discs (x, y, radius) at even steps from one disc to another, or to each of several."""
+    return start + np.linspace(0, 1, _DISCS)[:, None] * (end[..., None, :] - start)
+
+
+def _limbs(cells: NDArray[np.bool_], source: int, bank: float, rng: np.random.Generator) -> list:
+    """A limb from the outlet's cell to the widest part of the lake, and up to two bays there."""
+    y, x = np.mgrid[0.25:4:0.25, 0.25:4:0.25].reshape(2, -1)
+    room = _FILL * _room(cells, x, y, bank)
+    places = np.stack((x, y, room), axis=1)[room > 0]
+
+    def near(start: NDArray, ends: NDArray, far: float) -> NDArray[np.bool_]:
+        """The ends to which a limb has room all the way and is at most `far` radii long."""
+        discs = _limb(start, ends)
+        fits = discs[..., 2] <= _FILL * _room(cells, discs[..., 0], discs[..., 1], bank) + 1e-9
+        length = np.hypot(*(ends[:, :2] - start[:2]).T)
+        return fits.all(axis=1) & (length <= far * np.maximum(ends[:, 2], start[2]))
+
+    outlet = np.array((source % 4 + 0.5, source // 4 + 0.5, _FILL * (0.5 - bank)))
+    wide = places[:, 2] * rng.uniform(0.7, 1, len(places)) * near(outlet, places, 1.7)
+    middle = places[np.argmax(wide)].copy() if wide.any() else outlet.copy()
+    middle[2] = max(outlet[2], middle[2] * rng.uniform(0.55, 0.85))
+    limbs = [_limb(outlet, middle)]
+    for turn, width, far in zip(
+        rng.uniform(0, 2 * math.pi, 2),
+        middle[2] * rng.uniform(0.5, 0.9, 2),
+        rng.uniform(0.8, 1.8, 2),
+        strict=True,
+    ):
+        ends = places[places[:, 2] >= width] * (1, 1, 0) + (0, 0, width)
+        ahead = (ends[:, :2] - middle[:2]) @ (math.cos(turn), math.sin(turn))
+        ahead = ahead * near(middle, ends, far)
+        if ahead.max(initial=0) > 0:
+            limbs.append(_limb(middle, ends[np.argmax(ahead)]))
+    return limbs
+
+
+def _joined(points: NDArray[np.bool_], start: tuple[int, int]) -> NDArray[np.bool_]:
+    """The points connected to start by steps along the axes."""
+    found = np.zeros(points.shape, dtype=bool)
+    found[start] = True
     while True:
-        wide = np.pad(outside, 1)
-        wide = wide[:-2] | wide[1:-1] | wide[2:]
-        wide = (wide[:, :-2] | wide[:, 1:-1] | wide[:, 2:]) & ~wet
-        if np.array_equal(wide, outside):
-            return ~outside, level
-        outside = wide
+        wide = found.copy()
+        wide[1:] |= found[:-1]
+        wide[:-1] |= found[1:]
+        wide[:, 1:] |= found[:, :-1]
+        wide[:, :-1] |= found[:, 1:]
+        wide &= points
+        if np.array_equal(wide, found):
+            return found
+        found = wide
 
 
 def lake_shape(
-    group: tuple[int, ...], source: int, bank: float, least: float, rng: np.random.Generator
+    group: tuple[int, ...], source: int, bank: float, rng: np.random.Generator
 ) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]:
     """Outline of a lake in the cells `group` of a patch, and the convex parts it consists of.
 
-    The lake is connected, holds the centre of cell `source`, has no islands and stays `bank`
-    away from every cell outside the group. It covers about `least` of the cells' area or more.
+    The lake is connected, holds the centre of cell `source`, has no islands and no necks, and
+    stays `bank` away from every cell outside the group. It need not reach into every cell.
     """
     cells = np.zeros((6, 6), dtype=bool)  # with a dry rim
     for j in group:
         cells[j // 4 + 1, j % 4 + 1] = True
-    square = np.pad(np.kron(cells, np.ones((_FINE, _FINE), dtype=bool)), 1)
-    inside = square[:-1, :-1] & square[:-1, 1:] & square[1:, :-1] & square[1:, 1:]
-    y, x = np.indices(inside.shape) / _FINE - 1
-    noise = np.zeros(inside.shape)
-    wave = _WAVE * math.sqrt(len(group))
+    limbs = _limbs(cells, source, bank, rng)
+    radius = limbs[0][-1, 2]
+    fine = 2 ** max(3, math.ceil(math.log2(6 / radius)))  # lattice steps across a child cell
+    discs = np.concatenate(limbs)
+    reach = 1.5 * discs[:, 2:]  # a shore stays closer: see _FILL
+    x0, y0 = np.floor((discs[:, :2] - reach).min(axis=0) * fine).astype(int).tolist()
+    x1, y1 = np.ceil((discs[:, :2] + reach).max(axis=0) * fine).astype(int).tolist()
+    x, y = np.meshgrid(np.arange(x0, x1 + 1) / fine, np.arange(y0, y1 + 1) / fine)
+    # 1 at a disc's centre and 0 at its edge; the limbs add up so that the shore turns smoothly.
+    total = np.zeros(x.shape)
+    for discs in limbs:
+        away = np.hypot(x[..., None] - discs[:, 0], y[..., None] - discs[:, 1])
+        total += np.exp((1 - away / discs[:, 2]).max(axis=2) / _BLEND)
+    depth = _BLEND * np.log(total)
     for octave, salt in enumerate(rng.integers(0, 2**63, 3, dtype=np.uint64)):
-        scale = 2**octave
-        if wave / scale >= 0.4:
-            noise += value_noise((x * scale / wave, y * scale / wave), salt, None) / scale
-    value = _bowl(inside) * np.exp(_WIGGLE * noise)
-    share = max(_SHARE + _SHARE_SMALL / math.sqrt(len(group)), least)
-    count = min(math.ceil(share * len(group) * _FINE**2), int(inside.sum()))
-    middle = tuple(_FINE * (v + 1) + _FINE // 2 for v in divmod(source, 4))
-    # Deepen the outlet cell, or a lake with its outlet in a corner would fill every cell.
-    lift = _LIFT * float(np.sort(value[inside])[-count]) / value[middle]
-    if lift > 1:
-        away = np.hypot(y - y[middle], x - x[middle])
-        value *= lift ** np.exp(-(away**2))
-    wet, level = _flood(value, middle, count)
+        wave = 1.5 * radius / 2**octave
+        depth += _RIPPLE / 1.75 / 2**octave * value_noise((x / wave, y / wave), salt, None)
+    middle = source // 4 * fine + fine // 2 - y0, source % 4 * fine + fine // 2 - x0
+    wet = ~_joined(~_joined(depth > 0, middle), (0, 0))  # no islands
 
     def place(point: tuple[float, float]) -> tuple[float, float]:
-        return tuple(round((v / _FINE - 1) * _GRID) / _GRID for v in point[::-1])
+        y, x = point
+        return round((x + x0) / fine * _GRID) / _GRID, round((y + y0) / fine * _GRID) / _GRID
 
     def crossing(a: tuple[int, int], b: tuple[int, int]) -> tuple[float, float]:
         """Where the shore crosses a lattice edge; the same bytes from either side."""
         dry, lake = (b, a) if wet[a] else (a, b)
-        low = 0.05 if inside[dry] else bank * _FINE
-        t = (level - value[dry]) / max(value[lake] - value[dry], 1e-300)
-        t = min(max(t, low), 0.7)  # so that a strait keeps some width
+        t = -depth[dry] / max(depth[lake] - depth[dry], 1e-300)
+        t = min(max(t, 0.05), 0.95)
         return place(tuple(p + t * (q - p) for p, q in zip(dry, lake, strict=True)))
 
     parts, following = [], {}
@@ -120,7 +147,9 @@ def lake_shape(
                 part = []
     # Whole squares join into the largest aligned blocks: few parts, none of them long and thin.
     # A block laps over its neighbours, or rounding could open a slit at their corners along it.
-    size = 2 * _FINE
+    size = 8
+    rows, columns = full.shape
+    full = np.pad(full, ((0, -rows % size), (0, -columns % size)))
     while size:
         blocks = full.reshape(len(full) // size, size, -1, size).all(axis=(1, 3))
         for i, k in (np.argwhere(blocks) * size).tolist():

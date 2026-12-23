@@ -1,7 +1,7 @@
 """Pointwise terrain conditioning from canonical water geometry; no I/O, no random state."""
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 
 import numpy as np
@@ -14,6 +14,8 @@ from pixel_world.world_water import WorldBackbone, generate_backbone
 
 _SEA, _LAKE, _RIVER = 1, 2, 3
 _SHORE = 4  # marks a distance to a lake from outside it: dry ground
+_PLAIN_M = 24.0  # from a lake or a river over which a raised bank starts to be like other ground
+_SHELF_M = 24.0  # from its shore over which the bed of a lake slopes down to its depth
 _BATCH = 32_768
 _PAIRS = 1 << 18  # candidates expanded at once: bounds memory however dense the geometry is
 _TILES_M = (8.0, 16.0, 32.0)  # samples this close share one cull of the shorelines around them
@@ -155,9 +157,9 @@ def water_model(world: WorldDefinition) -> tuple[WorldBackbone, tuple[CellState,
 
 
 class WaterConditioner:
-    """Lower terrain to physical water and raise lake shores to it.
+    """Lower terrain to physical water; raise lake shores to it and lake beds near the shore.
 
-    Only finer geometry and raised shores are tapered at overview anchors.
+    Only finer geometry and what is raised are tapered at overview anchors.
 
     Water geometry is saved on the carrier; every position is displaced onto it before any
     distance is measured, so widths and banks are carrier metres. A river is nevertheless wet
@@ -258,7 +260,9 @@ class WaterConditioner:
         if (self._bed(values[:, :2]) < 0).any():
             raise ValueError("river surface is too low to encode a submerged bed")
         limit = np.minimum(2 * values[:, 2], self._bank_m)
-        reach = np.maximum(limit, _MIN_HALF_M * _MAX_STRETCH)  # where a sample can still be wet
+        # Where a sample can still be wet, or a raised lake bank slopes down to the river.
+        reach = np.maximum(limit, _MIN_HALF_M * _MAX_STRETCH)
+        reach = np.maximum(reach, values[:, 2] / 2 + _PLAIN_M)
         items, ends = self._copies(ends, reach)
         values, limit, reach = values[items], limit[items], reach[items]
         self._reach = reach
@@ -489,8 +493,10 @@ class WaterConditioner:
         that cannot be the nearest of its body for any of them."""
         if not len(self._shore):
             return
-        # A bank cannot dig below a bed already found at the same or a lower surface.
-        need = np.flatnonzero(covered[0] > self._group_level.min())
+        # A bank cannot dig below a bed already found at the same or a lower surface, but the bed
+        # of a lake slopes down from its own shore.
+        lakes = self._group_level[self._group_code == _SHORE].min(initial=np.inf)
+        need = np.flatnonzero((covered[0] > self._group_level.min()) | (covered[0] == lakes))
         if not need.size:
             return
         for width in self._tiles:  # any width gives the same result, only at a different cost
@@ -533,7 +539,8 @@ class WaterConditioner:
     def _banks(self, points: NDArray, covered: NDArray, sample: NDArray, edge: NDArray) -> tuple:
         group = self._shore_group[edge]
         level, fine = self._group_level[group], self._group_fine[group]
-        used = level < covered[fine.astype(np.intp), sample]
+        surface = covered[fine.astype(np.intp), sample]
+        used = (level < surface) | ((level == surface) & (self._group_code[group] == _SHORE))
         sample, edge = sample[used], edge[used]
         level, fine = level[used], fine[used]
         distance = self._shore_distance(points[sample], edge)
@@ -554,11 +561,14 @@ class WaterConditioner:
         height: NDArray,
         carrier: NDArray | None = None,
         category: NDArray[np.uint8] | None = None,
+        texture: Callable[[NDArray], NDArray] | None = None,
     ) -> NDArray[np.float64]:
         """Fit encoded height fractions at metres (flat) or lon/lat degrees (sphere) to the water.
 
         `carrier` reuses `displacement.carrier(first, second)` of the same flattened positions.
         `category`, of the same shape, receives what sample would answer, from this evaluation.
+        `texture` gives the finest detail in `height` at flat indices; lake banks add what of it
+        is positive, so that they are neither smooth nor below the lake.
         """
         first, second, height = np.broadcast_arrays(
             np.asarray(first, dtype=float),
@@ -572,40 +582,69 @@ class WaterConditioner:
             points = (
                 self.displacement.carrier(x[part], y[part]) if carrier is None else carrier[part]
             )
-            result[part], codes[part] = self._shaped(points, x[part], y[part], ground[part])
+            result[part], codes[part] = self._shaped(
+                points, x[part], y[part], ground[part], texture, start
+            )
         if category is not None:
             category[...] = codes.reshape(category.shape)
         return result.reshape(height.shape)
 
-    def _shaped(self, points: NDArray, x: NDArray, y: NDArray, ground: NDArray) -> tuple:
-        """Heights and categories of one batch: lowered to every water, then lake shores raised."""
+    def _shaped(
+        self,
+        points: NDArray,
+        x: NDArray,
+        y: NDArray,
+        ground: NDArray,
+        texture: Callable[[NDArray], NDArray] | None,
+        start: int,
+    ) -> tuple:
+        """Heights and categories of one batch: lowered to every water, then raised at lakes."""
         coarse, finer = ground.copy(), ground.copy()
         code_at = np.full(ground.size, _SHORE, np.uint8)
-        shores = []
+        shores, (shore_at, river_at) = [], np.full((2, ground.size), math.inf)
         for sample, distance, wet, limit, surface, code, fine in self._hits(points, x, y):
             # The lowest code wins: sea, lake, river; the banks of a sea are 0.
             used = (code > 0) & (distance <= wet + _TOLERANCE_M)
             np.minimum.at(code_at, sample[used], code[used])
             raw = ground[sample]
-            bed = self._bed(surface) / 65535
+            shore, river = code == _SHORE, code == _RIVER
+            # Dry ground meets a lake at its surface, or it would dip before it rises.
+            bed = np.where(shore, self._crest(surface), self._bed(surface)) / 65535
             t = np.clip((distance - wet) / (limit - wet), 0, 1)
             rise = t * t * (3 - 2 * t)
             lowered = bed + (raw - bed) * rise
             lowered = np.minimum(np.where(distance <= wet + _TOLERANCE_M, bed, lowered), raw)
             np.minimum.at(coarse, sample[~fine], lowered[~fine])
             np.minimum.at(finer, sample[fine], lowered[fine])
-            shore = code == _SHORE
+            np.minimum.at(river_at, sample[river], (distance - wet)[river])
+            np.minimum.at(shore_at, sample[shore], distance[shore])
             shores.append((sample[shore], surface[shore], 1 - rise[shore]))
         touched = np.flatnonzero(finer < ground)
         taper = self._taper(x[touched], y[touched])
         raw, lowered = ground[touched], finer[touched]
         tapered = np.where(taper >= 1, lowered, raw - (raw - lowered) * taper)
         coarse[touched] = np.minimum(coarse[touched], tapered)
-        lift = np.zeros(ground.size)
+        lift, share_at = np.zeros((2, ground.size))
+        level_at = np.full(ground.size, -math.inf)
         for sample, surface, share in shores:
+            np.maximum.at(level_at, sample, surface)
             np.maximum.at(lift, sample, (self._crest(surface) / 65535 - coarse[sample]) * share)
-        raised = np.flatnonzero((lift > 0) & (code_at == _SHORE))
-        coarse[raised] += lift[raised] * self._taper(x[raised], y[raised])
+            np.maximum.at(share_at, sample, share)
+        near = np.flatnonzero((shore_at < self._bank_m) & (code_at == _SHORE))
+        # Pixels at the shore, at most 2 m from it, stay level with the lake even at an outlet.
+        t = np.clip(np.stack((shore_at[near] - 2, river_at[near])) / _PLAIN_M, 0, 1)
+        away, aside = t * t * (3 - 2 * t)
+        # The bank slopes down to a river beside it, except where the river meets the lake.
+        added = lift[near] * (1 - away * (1 - aside))
+        if texture is not None:
+            added += share_at[near] * away * aside * np.maximum(texture(start + near), 0)
+        coarse[near] += added * self._taper(x[near], y[near])
+        # In a lake its own shore is the nearest and the highest of those found.
+        under = np.flatnonzero((shore_at < _SHELF_M) & (code_at == _LAKE))
+        t = shore_at[under] / _SHELF_M
+        rise = np.maximum(self._bed(level_at[under]) / 65535 - coarse[under], 0)
+        rise *= 1 - t * t * (3 - 2 * t)
+        coarse[under] += rise * self._taper(x[under], y[under])
         return coarse, np.where(code_at == _SHORE, 0, code_at)
 
     def _taper(self, x: NDArray, y: NDArray) -> NDArray:

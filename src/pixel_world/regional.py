@@ -23,6 +23,7 @@ MAX_COORDINATE_M = 2**50
 DETAIL_SPACING_M = (512, 128, 32, 8)
 # Of the detail amplitude, in worlds with hydrology: the mean of the gate of other flat worlds.
 DETAIL_SHARE = 0.5
+_BANK_DETAIL_M = 32  # the longest octave that raised lake banks keep
 DEFAULT_CONTROLS = {
     "detail_amplitude_m": 8.0,
     "erosion_iterations": 0,
@@ -118,16 +119,18 @@ def anchor_span_m(world: WorldDefinition) -> float:
     return max(world.width_m / cols, world.height_m / rows)
 
 
-def _detail_spacings(world: WorldDefinition) -> tuple[int, ...]:
-    """The detail octaves a world has, coarsest first."""
+def _detail_spacings(world: WorldDefinition, longest: float = math.inf) -> tuple[int, ...]:
+    """The detail octaves a world has, up to a spacing of `longest`, coarsest first."""
     if world.hydrology.model == "none":
         return DETAIL_SPACING_M
     # Anchors this close fix a longer octave everywhere, so nothing would be left of it.
     span = anchor_span_m(world)
-    return tuple(spacing for spacing in DETAIL_SPACING_M if spacing < 2 * span)
+    return tuple(s for s in DETAIL_SPACING_M if s < 2 * span and s <= longest)
 
 
-def _detail(world: WorldDefinition, first: NDArray, second: NDArray) -> list[NDArray[np.float64]]:
+def _detail(
+    world: WorldDefinition, first: NDArray, second: NDArray, longest: float = math.inf
+) -> list[NDArray[np.float64]]:
     """The world's octaves of detail, before scaling."""
     salts = step_rng(world.seed, "world.detail").integers(0, 2**64, size=4, dtype=np.uint64)
     if world.geometry == "flat":
@@ -136,7 +139,7 @@ def _detail(world: WorldDefinition, first: NDArray, second: NDArray) -> list[NDA
         lon, lat = np.deg2rad((first + 180) % 360 - 180), np.deg2rad(second)
         cosine = np.where(abs(second) == 90, 0, np.cos(lat))
         direction = (cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat))
-    octaves, kept = [], _detail_spacings(world)
+    octaves, kept = [], _detail_spacings(world, longest)
     for level, (spacing, salt) in enumerate(zip(DETAIL_SPACING_M, salts, strict=True)):
         if spacing not in kept:
             continue
@@ -180,6 +183,7 @@ def _free_detail(
     first: NDArray,
     second: NDArray,
     detail_at: tuple,
+    longest: float = math.inf,
 ) -> NDArray[np.float64]:
     """Detail, before scaling, minus a cubic interpolation of its values at the overview anchors.
 
@@ -187,9 +191,9 @@ def _free_detail(
     that multiplies the detail would print the anchor lattice wherever the detail is far from zero.
     """
     rows, cols = overview_shape(world)
-    detail = sum(_detail(world, *detail_at), np.zeros(first.shape)).ravel()
+    detail = sum(_detail(world, *detail_at, longest), np.zeros(first.shape)).ravel()
     column, row, du, dv = (np.ravel(v) for v in _anchor_offsets(world, first, second))
-    factors = [_anchor_factors(world, spacing) for spacing in _detail_spacings(world)]
+    factors = [_anchor_factors(world, spacing) for spacing in _detail_spacings(world, longest)]
     nearest = np.clip(row, 0, rows - 1)
     held = [
         np.flatnonzero((abs(du) * across[nearest] <= 2) & (abs(dv) * down[nearest] <= 2))
@@ -218,7 +222,7 @@ def _free_detail(
     else:
         x, y = x * world.width_m, y * world.height_m
     moved = water_model(world)[0].displacement
-    octaves = _detail(world, *moved.positions(moved.carrier_and_detail(x, y)[1]))
+    octaves = _detail(world, *moved.positions(moved.carrier_and_detail(x, y)[1]), longest)
     for octave, (across, down), at in zip(octaves, factors, held, strict=True):
         values = np.zeros(inside.shape)
         values[inside] = octave[index]
@@ -420,18 +424,20 @@ def _condition_water(
     region: Region,
     height: NDArray,
     carrier: NDArray,
+    detail: NDArray,
     observe: Callable | None = None,
     margin: int = 0,
 ) -> None:
-    """Lower cropped height fractions in place around the water of the finest saved scale.
+    """Fit cropped height fractions in place to the water of the finest saved scale.
 
-    `height` and `carrier` may carry `margin` samples around the region; they are conditioned
-    too, but the water query and the observed categories are those of the region alone.
+    `height`, `carrier` and `detail` may carry `margin` samples around the region; those are
+    conditioned too, but the water query and the observed categories are those of the region alone.
     """
     base, cells = water_model(world)
     inner = np.s_[margin : margin + region.height, margin : margin + region.width]
     water = query_water(base, water_windows(world, base, region, carrier[inner]), cells)
     conditioner = WaterConditioner(base, water, cells)
+    scale = regional_controls(world)["detail_amplitude_m"] / world.height_range_m * DETAIL_SHARE
     rows = height.shape[0]
     x = region.x_m + np.arange(-margin, region.width + margin, dtype=float) + 0.5
     for start in range(0, rows, ROW_BATCH):
@@ -444,7 +450,18 @@ def _condition_water(
         target = height[start : start + len(y)]
         points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
         category = None if observe is None else np.empty(target.shape, dtype=np.uint8)
-        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1), points, category)
+        first, second = (np.broadcast_to(v, target.shape).ravel() for v in (first, second))
+        detail_at = detail[start : start + len(y)].reshape(points.shape)
+
+        def texture(at: NDArray, first=first, second=second, detail_at=detail_at) -> NDArray:
+            moved = base.displacement.positions(detail_at[at])
+            fine = _free_detail(world, first[at], second[at], moved, _BANK_DETAIL_M)
+            # Lifted by a third of its reach, so that lake banks keep most of their hollows.
+            return (fine / 1.875 + 1 / 15) * scale
+
+        target[:] = conditioner.apply(
+            first, second, np.clip(target, 0, 1).ravel(), points, category, texture
+        ).reshape(target.shape)
         if observe is not None:
             top, bottom = max(margin - start, 0), min(len(y), margin + region.height - start)
             if top < bottom:
@@ -522,7 +539,7 @@ def generate_region(
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
     if carrier is not None:
-        _condition_water(world, region, height, carrier[inside], observe, margin)
+        _condition_water(world, region, height, carrier[inside], detail[inside], observe, margin)
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 

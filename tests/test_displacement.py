@@ -473,7 +473,7 @@ def packed_lakes():
     return cells, query_water(base, (WaterWindow("flat", 0.0, 0.0, 4.0, 4.0),), cells)
 
 
-def test_fine_lakes_are_convex_outlines_that_meet_the_threshold_with_their_final_area():
+def test_fine_lakes_have_convex_parts_and_meet_the_threshold_with_their_final_area():
     cells, water = packed_lakes()
     coarse = {f.feature_id for cell in cells for f in cell.inherited}
     lakes = [f for f in water.features if f.kind == "lake" and f.feature_id not in coarse]
@@ -483,10 +483,12 @@ def test_fine_lakes_are_convex_outlines_that_meet_the_threshold_with_their_final
         for shape in water.footprints:
             if shape.feature_id != lake.feature_id:
                 continue
+            for part in shape.convex:
+                x, y = np.asarray(part)[:, :2].T
+                edges = np.stack((np.roll(x, -1) - x, np.roll(y, -1) - y))
+                turns = edges[0] * np.roll(edges[1], -1) - edges[1] * np.roll(edges[0], -1)
+                assert (turns >= -1e-6).all() or (turns <= 1e-6).all()
             x, y = np.asarray(shape.vertices)[:, :2].T
-            edges = np.stack((np.roll(x, -1) - x, np.roll(y, -1) - y))
-            turns = edges[0] * np.roll(edges[1], -1) - edges[1] * np.roll(edges[0], -1)
-            assert (turns >= -1e-6).all() or (turns <= 1e-6).all()
             corners.append(len(np.unique(np.round(np.stack((x, y), axis=1), 6), axis=0)))
             area += abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
         assert area == pytest.approx(lake.area_m2) and area >= SETTINGS.min_lake_area_m2
@@ -497,15 +499,16 @@ def test_lakes_with_different_surfaces_never_touch():
     cells, water = packed_lakes()
     shapes = [s for cell in cells for s in cell.footprints] + list(water.footprints)
     lakes = list({(s.parent_id, s.vertices): s for s in shapes if s.kind == "lake"}.values())
-    rings = [np.asarray(s.vertices)[:, :2] for s in lakes]
-    low = np.array([ring.min(axis=0) for ring in rings])
-    high = np.array([ring.max(axis=0) for ring in rings])
+    parts = [[np.asarray(p)[:, :2] for p in s.convex] for s in lakes]
+    low = np.array([np.concatenate(rings).min(axis=0) for rings in parts])
+    high = np.array([np.concatenate(rings).max(axis=0) for rings in parts])
     close = 0
     for i, lake in enumerate(lakes):
         for j in np.flatnonzero(np.all((low <= high[i] + 1) & (high >= low[i] - 1), axis=1)):
             if j > i and lakes[j].surface_m != lake.surface_m:
                 close += 1
-                assert separated(rings[i], rings[j]), (lake.feature_id, lakes[j].feature_id)
+                apart = all(separated(a, b) for a in parts[i] for b in parts[j])
+                assert apart, (lake.feature_id, lakes[j].feature_id)
     assert close
 
 

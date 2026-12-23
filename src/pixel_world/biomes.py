@@ -225,14 +225,8 @@ class _Areas:
         self._radius = world.radius_m if world.geometry == "sphere" else None
         self._period = world.width_m if world.boundary == "wrap_x" else None
         dimensions = 3 if self._radius else 2
-        sizes = {}
-        for shape in footprints:
-            sizes.setdefault(len(shape.vertices), []).append(shape.vertices)
-        self.rings = []  # one array per vertex count: an ocean has a hundred thousand polygons
-        for size in sorted(sizes):
-            rings = np.asarray(sizes[size], dtype=float)[..., :dimensions]
-            self.rings.append(rings if self._radius else _near(rings, self._period))
-        fans = [r[:, (0, k, k + 1)] for r in self.rings for k in range(1, r.shape[1] - 1)]
+        rings = _rings([part for shape in footprints for part in shape.convex], world)
+        fans = [r[:, (0, k, k + 1)] for r in rings for k in range(1, r.shape[1] - 1)]
         triangles = np.concatenate(fans) if fans else np.empty((0, 3, dimensions))
         triangles = _copies(triangles, self._period)
         following = np.roll(triangles, -1, axis=1)
@@ -264,6 +258,17 @@ class _Areas:
         return result
 
 
+def _rings(polygons: list, world: WorldDefinition) -> list[NDArray]:
+    """One array per vertex count: an ocean has a hundred thousand polygons."""
+    sizes = {}
+    for polygon in polygons:
+        sizes.setdefault(len(polygon), []).append(polygon)
+    rings = [np.asarray(sizes[size], dtype=float) for size in sorted(sizes)]
+    if world.geometry == "sphere":
+        return rings
+    return [_near(r, world.width_m if world.boundary == "wrap_x" else None) for r in rings]
+
+
 def _near(lines: NDArray, period: float | None) -> NDArray:
     """Flat (..., n, 2) lines made continuous across the wrap join, each starting in the world."""
     lines = lines[..., :2].copy()
@@ -274,7 +279,7 @@ def _near(lines: NDArray, period: float | None) -> NDArray:
 
 
 def _outlines(rings: NDArray, radius: float | None) -> tuple[NDArray, NDArray]:
-    """Edges of N convex rings, all turned one way so that shared edges oppose, and which of
+    """Edges of N rings, all turned one way so that shared edges oppose, and which of
     them belong to a ring that is not collapsed to a line or point."""
     a, b = rings, np.roll(rings, -1, axis=1)
     if radius:
@@ -351,8 +356,10 @@ class FreshWater:
         keep, segments = _above_sea(segments, sea, self._radius is not None)
         half = np.asarray(half, dtype=float)[keep]
 
-        self._lakes = _Areas(world, [s for s in footprints if s.kind == "lake"])
-        outlines = [_outlines(rings, self._radius) for rings in self._lakes.rings]
+        lakes = [s for s in footprints if s.kind == "lake"]
+        self._lakes = _Areas(world, lakes)
+        rings = _rings([s.vertices for s in lakes], world)  # no edges between a lake's parts
+        outlines = [_outlines(ring, self._radius) for ring in rings]
         none = np.empty((0, 2, dimensions)), np.empty(0, dtype=bool)
         edges, solid = (np.concatenate(part) for part in zip(none, *outlines, strict=True))
         # An edge between two polygons of one lake surface is never the nearest point from

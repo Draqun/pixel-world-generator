@@ -159,7 +159,12 @@ def test_terrain_outside_influence_is_bit_identical():
     outside = (along >= 40) & (shore >= 128)
     assert np.array_equal(result[outside], height[outside])
     assert np.any(result != height)
-    assert np.all(result <= height)
+    # Ground rises only on the bank of a lake, and in it only near the shore.
+    raised = result > height
+    inside = np.minimum(np.minimum(x - 9000, 9500 - x), np.minimum(y - 9000, 9500 - y))
+    assert (raised & (shore > 0)).any() and (raised & (inside > 0)).any()
+    assert ((shore[raised] < 128) & (inside[raised] < 24)).all()
+    assert (anchor_distance_m(base.world, x, y)[raised] > 0).all()
 
 
 @pytest.mark.usefixtures("undisplaced")
@@ -362,7 +367,7 @@ def lake_patchwork(seed, size=17.0):
 
 
 @pytest.mark.parametrize("seed", [1, 2])
-def test_shared_shores_and_culling_give_the_minimum_over_single_lakes(seed, monkeypatch):
+def test_shared_shores_and_culling_combine_the_single_lakes(seed, monkeypatch):
     base = dry()
     lakes = lake_patchwork(seed)
     together = WaterConditioner(base, refined(base, footprints=lakes))
@@ -371,10 +376,22 @@ def test_shared_shores_and_culling_give_the_minimum_over_single_lakes(seed, monk
     x, y = np.meshgrid(axis, axis)
     height = np.random.default_rng(seed).random(x.shape) / 2 + 0.5
     alone = [WaterConditioner(base, refined(base, footprints=[lake])) for lake in lakes]
-    expected = np.min([one.apply(x, y, height) for one in alone], axis=0)
-    result = together.apply(x, y, height)
-    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-12)
+    lowered = np.min([np.minimum(one.apply(x, y, height), height) for one in alone], axis=0)
+    # On ground at zero a lake alone shows how far it raises its bank.
+    banks = [one.apply(x, y, np.zeros_like(x)) for one in alone]
+    crests = [
+        one._crest(np.float64(lake.surface_m)) / 65535
+        for one, lake in zip(alone, lakes, strict=True)
+    ]
+    lift = np.max([(c - lowered) * bank / c for c, bank in zip(crests, banks, strict=True)], axis=0)
     wet = np.any([one.sample(x, y)[0] > 0 for one in alone], axis=0)
+    expected = lowered + np.maximum(lift, 0)
+    result = together.apply(x, y, height)
+    np.testing.assert_allclose(result[~wet], expected[~wet], rtol=0, atol=1e-12)
+    # Beds depend on the shore of the union; see test_the_bed_of_a_lake_slopes_down_from_its_shore.
+    assert (result[wet] >= lowered[wet] - 1e-12).all()
+    bed = together._bed(together.sample(x, y)[1][wet]) / 65535
+    assert (result[wet] <= np.maximum(lowered[wet], bed) + 1e-12).all()
     assert np.array_equal(together.sample(x, y)[0] > 0, wet)
     # Splitting the candidates into tiny chunks changes the cost only.
     monkeypatch.setattr(conditioning, "_PAIRS", 50)
@@ -534,7 +551,7 @@ def test_lake_and_its_visible_outlet_river_are_one_wet_component(seed, boundary)
 
 @pytest.mark.usefixtures("undisplaced")
 def test_fine_lake_and_its_visible_outlet_river_are_one_wet_component():
-    definition = world(width_m=1360, height_m=1360, overview_resolution=8)  # 85 m child cells
+    definition = world(width_m=2400, height_m=2400, overview_resolution=8)  # 150 m child cells
     base = backbone(definition, min_river_area_m2=1)
     parent = next(p for p in fine.root_cells(base) if p.anchor is not None)
     ground = np.full(16, parent.surface_m + 20)
@@ -544,6 +561,6 @@ def test_fine_lake_and_its_visible_outlet_river_are_one_wet_component():
     spill = next(f for f in patch.features if f.feature_id == lake.outlet_feature_id)
     conditioner = WaterConditioner(base, refined(base, patch.features, patch.footprints))
     shore = next(s for s in patch.footprints if s.feature_id == lake.feature_id)
-    seen = wet_component(conditioner, np.mean(shore.vertices, axis=0), 1360)
+    seen = wet_component(conditioner, np.mean(shore.vertices, axis=0), 2400)
     end = np.asarray(spill.geometry[-2:]).mean(axis=0)
     assert seen[int(end[1]), int(end[0])]
