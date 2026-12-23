@@ -12,6 +12,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world import __version__
+from pixel_world.biomes import (
+    SLOPE_LAYER,
+    check_region_biomes,
+    region_biome_metadata,
+    region_slope,
+)
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.params import Params
 from pixel_world.png import write_png8, write_png16
@@ -167,6 +173,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             if detailed
             else "RGB terrain shading with blue water; preview only."
         )
+    if "slope" in meta:
+        files[SLOPE_LAYER] = "Uint8 slope of heightmap.png, aligned with it."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -272,6 +280,19 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     else:
         shading = "Sea-datum height shading does not supply a water mask or river network."
         preview = " No preview image is exported here."
+    if "slope" in meta:
+        shading += (
+            "\n\n## Slope\n\n"
+            "slope.png is the steepness of the exported heightmap, from central differences of\n"
+            "samples one metre apart: degrees = value / 255 * 90, so black is level ground.\n"
+            "It takes one sample beyond the region, so neighbouring regions agree along their\n"
+            "shared edge; differences are one-sided only at real world edges. Carved river banks\n"
+            "are included. Moisture and biome layers come in later versions."
+        )
+        if world.geometry == "sphere":
+            shading += (
+                "\nOn a sphere it is measured along the projected grid, within the scale error."
+            )
     return f"""# {kind}
 
 {_world_description(world)}{
@@ -510,16 +531,24 @@ def write_overview(
 
 
 def write_region(
-    out: Path, definition: WorldDefinition, region: Region, *, water: str = "auto"
+    out: Path,
+    definition: WorldDefinition,
+    region: Region,
+    *,
+    water: str = "auto",
+    biomes: bool = False,
 ) -> Path:
     """Publish complete region artifacts once, then register their hashes atomically."""
     from pixel_world.png import encode_png
 
     water = check_region_water(definition, water)
+    check_region_biomes(definition, biomes)
     project = load_project(out, expected=definition)
     meta = region_metadata(definition, region)
     if water == "detailed":
         meta = region_water_metadata(definition, meta)
+    if biomes:
+        meta = region_biome_metadata(meta)
     metadata = canonical_json(meta)
     area_id = "region-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "regions" / area_id
@@ -531,15 +560,22 @@ def write_region(
         directory,
         "region already exists; select another area or use a fresh project",
     )
+    margin = int(biomes)  # slope needs one sample beyond the region
     if water == "detailed":
-        pixels, category, found = generate_region_water(definition, region)
+        ringed, category, found = generate_region_water(definition, region, margin=margin)
+    else:
+        ringed = generate_region(definition, region, margin=margin)
+    pixels = ringed[margin : margin + region.height, margin : margin + region.width]
+    if water == "detailed":
         layers = {
             "water.png": encode_png(category),
             "water.json": _compact_json(region_water_document(definition, region, found)),
             "water-preview.png": encode_png(region_water_preview(pixels, category)),
         }
     else:
-        pixels, layers = generate_region(definition, region), {}
+        layers = {}
+    if biomes:
+        layers[SLOPE_LAYER] = encode_png(region_slope(definition, region, ringed))
     files = {
         "heightmap.png": encode_png(pixels),
         "heightmap.r16": pixels.astype("<u2").tobytes(),

@@ -196,12 +196,17 @@ def region_export(
     water: str = typer.Option(
         "auto", help="auto (detailed for hydrology worlds, none otherwise), none or detailed"
     ),
+    biomes: bool = typer.Option(
+        False,
+        "--biomes",
+        help="Add slope.png (hydrology worlds only; moisture and biomes come later)",
+    ),
 ) -> None:
-    """Export terrain and optional water on a saved world's fixed grid."""
+    """Export terrain, optional water and optional slope on a saved world's fixed grid."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
-        directory = write_region(project, world, grid, water=water)
+        directory = write_region(project, world, grid, water=water, biomes=biomes)
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
     typer.echo(

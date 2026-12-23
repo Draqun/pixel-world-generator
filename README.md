@@ -462,6 +462,23 @@ hydrology fail before generation or any write. In Python, `write_region(..., wat
 same values. `make water-world-reference` exports reference overviews and crops into
 `out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements.
 
+#### Slope layer
+
+`region-export --biomes`, for worlds with hydrology, adds `slope.png` to the region: the steepness
+of `heightmap.png` from central differences of samples one metre apart, with
+degrees = value / 255 * 90 (black is level ground). One sample beyond the region is evaluated, so
+adjacent regions agree along their shared edge and the largest region still fits its sample budget;
+differences are one-sided only at real world edges. Carved river banks show as steep lines. On a
+sphere the slope is measured along the projected grid, within the scale error. All other rasters and
+`water.json` are identical with and without the switch; the metadata and guide differ, so the export
+gets its own directory. Moisture and biomes come in later versions under the same switch.
+
+```sh
+make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
+```
+
+In Python, `write_region(..., biomes=True)`.
+
 #### Major-water overview
 
 `world-overview --water none` (the default) writes `overview/` with terrain only.
@@ -567,5 +584,5 @@ make test ARGS="tests/test_world_cli.py tests/test_regional.py"
 Worlds without hydrology have no world-linked water: their metadata reports `water.status=omitted`,
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
-[regional water](#regional-water). No export runs local-edge ocean flooding, and biomes,
-settlements, roads and borders are not offered for this workflow yet.
+[regional water](#regional-water) and the [slope layer](#slope-layer). No export runs local-edge
+ocean flooding, and biomes, settlements, roads and borders are not offered for this workflow yet.

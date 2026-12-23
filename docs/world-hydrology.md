@@ -105,6 +105,15 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
 - For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
 
+## Regional slope
+
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --biomes"`, or `write_region(..., biomes=True)`,
+adds `slope.png` to a region of an enabled world (worlds without hydrology are rejected before any
+write). It is `round(degrees / 90 * 255)` of the exported heightmap, from central differences one
+metre apart. The ring of samples around the region is evaluated in the same pass as the region, from
+the same water query, and counts against no sample budget; it changes no other raster and not
+`water.json`. Moisture and biome layers come in later slices.
+
 ## Regional water
 
 `region-export --water auto|none|detailed`, or `write_region(..., water=...)`; `auto` is the

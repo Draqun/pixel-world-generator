@@ -9,8 +9,8 @@ images to the owner.
 
 Owner sees: `slope.png` of a hilly region with river banks.
 
-- [ ] 1.1 Add pure metre slope in `biomes.py` and `region-export --biomes` for hydrology-enabled worlds, with one pixel of context that does not count against the budget; verify flat and 45 degree ramps, world edges, wrap, a 1024 x 1024 export and split-equals-whole.
-- [ ] 1.2 Publish `slope.png` with metadata and guide text; verify unchanged bytes without the switch, rejection without hydrology and repeat hashes.
+- [x] 1.1 Add pure metre slope in `biomes.py` and `region-export --biomes` for hydrology-enabled worlds, with one pixel of context that does not count against the budget; verify flat and 45 degree ramps, world edges, wrap, a 1024 x 1024 export and split-equals-whole.
+- [x] 1.2 Publish `slope.png` with metadata and guide text; verify unchanged bytes without the switch, rejection without hydrology and repeat hashes.
 
 ## 2. Moisture layer on regions
 

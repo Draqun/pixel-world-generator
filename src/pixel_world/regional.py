@@ -291,40 +291,61 @@ def _condition_water(
     height: NDArray,
     carrier: NDArray,
     observe: Callable | None = None,
+    margin: int = 0,
 ) -> None:
-    """Lower cropped height fractions in place around the water of the finest saved scale."""
+    """Lower cropped height fractions in place around the water of the finest saved scale.
+
+    `height` and `carrier` may carry `margin` samples around the region; they are conditioned
+    too, but the water query and the observed categories are those of the region alone.
+    """
     base, cells = water_model(world)
-    water = query_water(base, water_windows(world, base, region, carrier), cells)
+    inner = np.s_[margin : margin + region.height, margin : margin + region.width]
+    water = query_water(base, water_windows(world, base, region, carrier[inner]), cells)
     conditioner = WaterConditioner(base, water, cells)
-    x = region.x_m + np.arange(region.width, dtype=float) + 0.5
-    for start in range(0, region.height, ROW_BATCH):
-        y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
+    rows = height.shape[0]
+    x = region.x_m + np.arange(-margin, region.width + margin, dtype=float) + 0.5
+    for start in range(0, rows, ROW_BATCH):
+        y = (
+            region.y_m
+            + np.arange(start - margin, min(start + ROW_BATCH, rows) - margin, dtype=float)
+            + 0.5
+        )
         first, second = _positions(world, region, x[None, :], y[:, None])
         target = height[start : start + len(y)]
         points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
         category = None if observe is None else np.empty(target.shape, dtype=np.uint8)
         target[:] = conditioner.apply(first, second, np.clip(target, 0, 1), points, category)
         if observe is not None:
-            observe(water, start, category)
+            top, bottom = max(margin - start, 0), min(len(y), margin + region.height - start)
+            if top < bottom:
+                own = category[top:bottom, margin : margin + region.width]
+                observe(water, start + top - margin, own)
 
 
 def generate_region(
-    world: WorldDefinition, region: Region, *, observe: Callable | None = None
+    world: WorldDefinition,
+    region: Region,
+    *,
+    observe: Callable | None = None,
+    margin: int = 0,
 ) -> NDArray[np.uint16]:
     """Generate only the requested grid and proven context; never depend on project coverage.
 
     For enabled worlds, `observe` receives the water, first row and categories of each row batch.
+    `margin` adds that many samples on every side of the result, for differences across its edges.
+    They count against no limit; beyond a world edge they repeat the edge position.
     """
     halo, _ = region_context(world, region)
     controls = regional_controls(world)
-    rows, columns = region.height + 2 * halo, region.width + 2 * halo
+    pad = halo + margin
+    rows, columns = region.height + 2 * pad, region.width + 2 * pad
     height = np.empty((rows, columns), dtype=np.float64)
-    x = region.x_m + np.arange(-halo, region.width + halo, dtype=np.float64) + 0.5
+    x = region.x_m + np.arange(-pad, region.width + pad, dtype=np.float64) + 0.5
     moved = carrier = detail = None
     if world.hydrology.model != "none":
         # Displace once: relief, the water windows and the conditioning all read these points.
         moved = water_model(world)[0].displacement
-        carrier, detail = _carrier(moved, world, region, halo)
+        carrier, detail = _carrier(moved, world, region, pad)
 
     def field(row: int, column: int, first: NDArray, second: NDArray) -> NDArray:
         at = detail_at = None
@@ -339,7 +360,7 @@ def generate_region(
     for start in range(0, rows, ROW_BATCH):
         y = (
             region.y_m
-            + np.arange(start - halo, min(start + ROW_BATCH, rows) - halo, dtype=np.float64)
+            + np.arange(start - pad, min(start + ROW_BATCH, rows) - pad, dtype=np.float64)
             + 0.5
         )
         first, second = _positions(world, region, x[None, :], y[:, None])
@@ -352,25 +373,20 @@ def generate_region(
             controls["erosion_strength"],
             controls["erosion_talus"],
         )
-    height = height[halo : halo + region.height, halo : halo + region.width].copy()
+    kept = np.s_[halo : rows - halo, halo : columns - halo]
+    height = height[kept].copy()
     if halo:
         # Restore every coarse anchor without fitting constraints to this output's bounds.
-        for start in range(0, region.height, ROW_BATCH):
-            y = (
-                region.y_m
-                + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float)
-                + 0.5
-            )
-            first, second = _positions(
-                world, region, x[None, halo : halo + region.width], y[:, None]
-            )
+        for start in range(0, height.shape[0], ROW_BATCH):
+            stop = min(start + ROW_BATCH, height.shape[0])
+            y = region.y_m + np.arange(start - margin, stop - margin, dtype=float) + 0.5
+            first, second = _positions(world, region, x[None, halo : columns - halo], y[:, None])
             first, second = np.broadcast_arrays(first, second)
             original = field(halo + start, halo, first, second)
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
     if carrier is not None:
-        own = carrier[halo : rows - halo, halo : columns - halo]
-        _condition_water(world, region, height, own, observe)
+        _condition_water(world, region, height, carrier[kept], observe, margin)
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 
