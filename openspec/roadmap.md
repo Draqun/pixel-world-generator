@@ -48,6 +48,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
 | border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
+| globe-preview | 📝 0/3 tasks; 2 slices remaining | Await the owner's answers; needs only the overview |
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived
 as completed work. Geography selection and terrain contract changes have one owner. Island
