@@ -206,7 +206,8 @@ def _relief(world: WorldDefinition, coordinates: tuple, octaves: dict) -> NDArra
 def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
     """Sample only the saved coarse lattice; no erosion or regional detail is implied.
 
-    Hydrology-enabled worlds lower it for backbone water only; finer water is absent here.
+    Hydrology-enabled worlds read it at displaced positions and lower it for backbone water
+    only; finer water is absent here.
     """
     rows, columns = overview_shape(world)
     conditioner = None
@@ -223,9 +224,16 @@ def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
             first, second = x[None, :] * world.width_m, y[:, None] * world.height_m
         else:
             first, second = -180 + 360 * x[None, :], 90 - 180 * y[:, None]
-        values = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
+        at, carrier = (first, second), None
         if conditioner is not None:
-            values = conditioner.apply(first, second, values)
+            first, second = np.broadcast_arrays(first, second)
+            carrier = conditioner.displacement.carrier(first, second)
+            at = (
+                value.reshape(first.shape) for value in conditioner.displacement.positions(carrier)
+            )
+        values = geography_field(world, *at, step_rng(world.seed, "world.geography"))
+        if conditioner is not None:
+            values = conditioner.apply(first, second, values, carrier)
         pixels[start : start + len(y)] = np.rint(values * 65535).astype(np.uint16)
     return pixels
 
@@ -255,6 +263,8 @@ def water_metadata(world: WorldDefinition, *, refined: bool) -> dict:
         "parameters": world.hydrology.to_dict(),
         "drainage": "model-estimated areas in m2, not exact metre-scale catchments",
         "terrain_conditioning": conditioning,
+        "shapes": "relief and water are read at displaced positions; widths and bank spans are "
+        "measured before displacement and vary with it, rivers stay at least 1.5 m wide",
         "unresolved_detail": unresolved,
     }
 

@@ -4,7 +4,7 @@ This is a planning index, not evidence that pending features are implemented. Cu
 cover seeded terrain, standalone surface water, world geography, regional materialization,
 interactive CLI, generated output documentation and release management. Every named pending change has proposal, specs, design
 and tasks; implementation requires a separate apply request. Globally consistent water now has
-an implementation in progress; the definition, global backbone, canonical refinement, terrain conditioning, believable relief and the major-water overview are complete; natural water shapes and regional water export remain. Each tasks section is one PR.
+an implementation in progress; the definition, global backbone, canonical refinement, terrain conditioning, believable relief, natural water shapes and the major-water overview are complete; regional water export remains. Each tasks section is one PR.
 
 ## Sources and confidence
 
@@ -43,7 +43,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 
 | Change | Status | Next action |
 | --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 In progress; 14/20 tasks; 2 slices remaining | Enabled worlds have believable relief, several oceans, large river systems, conditioned terrain and a major-water overview; next natural water shapes, then detailed regional water |
+| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 In progress; 17/20 tasks; 1 slice remaining | Enabled worlds have believable relief, several oceans, large river systems, natural water shapes, conditioned terrain and a major-water overview; next regional water export |
 | biome-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await the global water contract; reconcile the single-map proposal before world-linked implementation |
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |

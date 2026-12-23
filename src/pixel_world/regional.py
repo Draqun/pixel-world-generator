@@ -8,6 +8,7 @@ from numpy.typing import NDArray
 
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.coordinates import FACES, MAX_SCALE_ERROR, projection_scale_error
+from pixel_world.displacement import Displacement
 from pixel_world.erosion import SWEEPS, erode
 from pixel_world.noise import value_noise
 from pixel_world.overview import ROW_BATCH, geography_field, overview_shape, water_metadata
@@ -99,11 +100,17 @@ def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDA
     return gate
 
 
-def _terrain_field(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray:
+def _terrain_field(
+    world: WorldDefinition, first: NDArray, second: NDArray, at: tuple | None = None
+) -> NDArray:
+    """Relief and detail evaluated at `at` (displaced positions), anchored at first, second."""
     controls = regional_controls(world)
     first, second = np.broadcast_arrays(
         np.asarray(first, dtype=float), np.asarray(second, dtype=float)
     )
+    gate = _anchor_gate(world, first, second)
+    if at is not None:
+        first, second = (np.asarray(value).reshape(first.shape) for value in at)
     coarse = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
     salts = step_rng(world.seed, "world.detail").integers(0, 2**64, size=4, dtype=np.uint64)
     detail = np.zeros_like(coarse)
@@ -122,14 +129,15 @@ def _terrain_field(world: WorldDefinition, first: NDArray, second: NDArray) -> N
             coordinates = tuple(d * (world.radius_m / spacing) for d in direction)
         detail += 0.5**level * value_noise(coordinates, salt, period)
     detail *= controls["detail_amplitude_m"] / world.height_range_m / 1.875
-    return np.clip(coarse + _anchor_gate(world, first, second) * detail, 0, 1)
+    return np.clip(coarse + gate * detail, 0, 1)
 
 
 def terrain_samples(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray[np.uint16]:
     """Raw uint16 terrain at metres (flat) or longitude/latitude degrees (sphere).
 
     Never eroded or water-conditioned, even for hydrology-enabled worlds: refinement routes
-    water over this field, so conditioning it would define the water in terms of itself.
+    water over this field, so conditioning it would define the water in terms of itself. For
+    those worlds the positions are carrier positions, which exports reach by displacement.
     """
     return np.rint(_terrain_field(world, first, second) * 65535).astype(np.uint16)
 
@@ -197,30 +205,57 @@ def _positions(world: WorldDefinition, region: Region, x: NDArray, y: NDArray) -
     return longitude, np.rad2deg(np.arctan2(c, np.hypot(a, b)))
 
 
+def _carrier(
+    moved: Displacement, world: WorldDefinition, region: Region, halo: int = 0
+) -> NDArray[np.float64]:
+    """Carrier points of every pixel centre, rows by columns by coordinate."""
+    columns, rows = region.width + 2 * halo, region.height + 2 * halo
+    x = region.x_m + np.arange(-halo, region.width + halo, dtype=float) + 0.5
+    result = np.empty((rows, columns, 3 if world.geometry == "sphere" else 2))
+    for start in range(0, rows, ROW_BATCH):
+        count = min(ROW_BATCH, rows - start)
+        y = region.y_m + np.arange(start - halo, start - halo + count, dtype=float) + 0.5
+        first, second = _positions(world, region, x[None, :], y[:, None])
+        result[start : start + count] = moved.carrier(first, second).reshape(count, columns, -1)
+    return result
+
+
 def water_windows(
-    world: WorldDefinition, base: WorldBackbone, region: Region
+    world: WorldDefinition,
+    base: WorldBackbone,
+    region: Region,
+    carrier: NDArray | None = None,
 ) -> tuple[WaterWindow, ...]:
-    """Backbone-cell boxes holding every requested pixel centre; query_water adds context."""
+    """Backbone-cell boxes holding where every requested pixel centre is displaced to.
+
+    query_water adds the context. `carrier` reuses the region's already displaced points.
+    """
     columns, rows = base.mesh.layout.columns, base.mesh.layout.rows
+    if carrier is None:
+        carrier = _carrier(Displacement(base), world, region)
+    margin = 1e-6  # positive extent for a single row or column of pixels
     if world.geometry == "flat":
-        west = region.x_m % world.width_m if world.boundary == "wrap_x" else region.x_m
-        x0 = west / world.width_m * columns
-        x1 = (west + region.width) / world.width_m * columns
-        x1 = min(x1, x0 + columns if world.boundary == "wrap_x" else columns)
-        y0 = region.y_m / world.height_m * rows
-        y1 = min((region.y_m + region.height) / world.height_m * rows, rows)
-        return (WaterWindow("flat", x0, y0, x1, y1),)
+        x, y = carrier[..., 0], carrier[..., 1]
+        if world.boundary == "wrap_x":
+            # Unwrap each carrier beside its own pixel, so a window never splits at the join.
+            west = region.x_m % world.width_m
+            pixel = west + np.arange(region.width, dtype=float) + 0.5
+            x = x + np.rint((pixel - x) / world.width_m) * world.width_m
+        x0 = float(x.min()) / world.width_m * columns - margin
+        x1 = float(x.max()) / world.width_m * columns + margin
+        y0 = max(float(y.min()) / world.height_m * rows - margin, 0.0)
+        y1 = min(float(y.max()) / world.height_m * rows + margin, float(rows))
+        if world.boundary == "wrap_x":
+            width = min(x1 - x0, columns)
+            x0 %= columns
+            return (WaterWindow("flat", x0, y0, x0 + width, y1),)
+        return (WaterWindow("flat", max(x0, 0.0), y0, min(x1, float(columns)), y1),)
     # The projection bends a rectangle, so bound the actual pixel positions on each cube face.
     faces = sorted(FACES)
     frames = np.asarray([FACES[face] for face in faces], dtype=float)  # normal, right, down
     low, high = np.full((6, 2), np.inf), np.full((6, 2), -np.inf)
-    x = region.x_m + np.arange(region.width, dtype=float) + 0.5
     for start in range(0, region.height, ROW_BATCH):
-        y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
-        lon, lat = map(np.deg2rad, _positions(world, region, x[None, :], y[:, None]))
-        cosine = np.cos(lat)
-        direction = np.stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)), axis=-1)
-        direction = direction.reshape(-1, 3)
+        direction = carrier[start : start + ROW_BATCH].reshape(-1, 3)
         owner = (direction @ frames[:, 0].T).argmax(axis=1)
         for i in np.unique(owner):
             normal, right, down = frames[i]
@@ -229,7 +264,6 @@ def water_windows(
             cell = (1 + local) * (columns, rows) / 2
             low[i] = np.minimum(low[i], cell.min(axis=0))
             high[i] = np.maximum(high[i], cell.max(axis=0))
-    margin = 1e-6  # positive extent for a single row or column of pixels
     low = np.maximum(low - margin, 0)
     high = np.minimum(high + margin, (columns, rows))
     return tuple(
@@ -239,17 +273,20 @@ def water_windows(
     )
 
 
-def _condition_water(world: WorldDefinition, region: Region, height: NDArray) -> None:
+def _condition_water(
+    world: WorldDefinition, region: Region, height: NDArray, carrier: NDArray
+) -> None:
     """Lower cropped height fractions in place around the water of the finest saved scale."""
     base, cells = water_model(world)
-    water = query_water(base, water_windows(world, base, region), cells)
+    water = query_water(base, water_windows(world, base, region, carrier), cells)
     conditioner = WaterConditioner(base, water, cells)
     x = region.x_m + np.arange(region.width, dtype=float) + 0.5
     for start in range(0, region.height, ROW_BATCH):
         y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
         first, second = _positions(world, region, x[None, :], y[:, None])
         target = height[start : start + len(y)]
-        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1))
+        points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
+        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1), points)
 
 
 def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16]:
@@ -259,6 +296,19 @@ def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16
     rows, columns = region.height + 2 * halo, region.width + 2 * halo
     height = np.empty((rows, columns), dtype=np.float64)
     x = region.x_m + np.arange(-halo, region.width + halo, dtype=np.float64) + 0.5
+    moved = carrier = None
+    if world.hydrology.model != "none":
+        # Displace once: relief, the water windows and the conditioning all read these points.
+        moved = Displacement(water_model(world)[0])
+        carrier = _carrier(moved, world, region, halo)
+
+    def field(row: int, column: int, first: NDArray, second: NDArray) -> NDArray:
+        at = None
+        if moved is not None:
+            points = carrier[row : row + first.shape[0], column : column + first.shape[1]]
+            at = moved.positions(points.reshape(-1, points.shape[-1]))
+        return _terrain_field(world, first, second, at)
+
     for start in range(0, rows, ROW_BATCH):
         y = (
             region.y_m
@@ -266,7 +316,8 @@ def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16
             + 0.5
         )
         first, second = _positions(world, region, x[None, :], y[:, None])
-        height[start : start + len(y)] = _terrain_field(world, first, second)
+        first, second = np.broadcast_arrays(first, second)
+        height[start : start + len(y)] = field(start, 0, first, second)
     if halo:
         height = erode(
             height,
@@ -286,11 +337,12 @@ def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16
             first, second = _positions(
                 world, region, x[None, halo : halo + region.width], y[:, None]
             )
-            original = _terrain_field(world, first, second)
+            first, second = np.broadcast_arrays(first, second)
+            original = field(halo + start, halo, first, second)
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
-    if world.hydrology.model != "none":
-        _condition_water(world, region, height)
+    if carrier is not None:
+        _condition_water(world, region, height, carrier[halo : rows - halo, halo : columns - halo])
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 

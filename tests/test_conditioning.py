@@ -8,6 +8,7 @@ from pixel_world import conditioning
 from pixel_world import water_refinement as fine
 from pixel_world import world_water as water
 from pixel_world.conditioning import WaterConditioner
+from pixel_world.displacement import Displacement
 from pixel_world.overview import anchor_distance_m
 from pixel_world.world import WorldDefinition
 
@@ -94,6 +95,7 @@ def grid(size=16000, count=321):
     return np.meshgrid(axis, axis)
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_inherited_river_cuts_an_obstructing_hill():
     base = backbone()
     feature = next(f for f in base.features if f.kind == "river")
@@ -140,6 +142,7 @@ def test_sea_takes_precedence_over_lake_and_lake_over_river():
     assert surface[[1, 2, 3]].tolist() == [110.0, 80.0, 80.0]
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_terrain_outside_influence_is_bit_identical():
     base = dry()
     feature = river("river:a", [(5000, 5000), (6000, 5000)], [150.0, 140.0])
@@ -159,6 +162,7 @@ def test_terrain_outside_influence_is_bit_identical():
     assert np.all(result <= height)
 
 
+@pytest.mark.usefixtures("undisplaced")
 @pytest.mark.parametrize("width,limit", [(20.0, 40.0), (64.0, 128.0)])
 def test_river_bank_is_continuous_from_wet_edge_to_untouched_terrain(width, limit):
     base = dry()
@@ -177,6 +181,7 @@ def test_river_bank_is_continuous_from_wet_edge_to_untouched_terrain(width, limi
     ].tolist() == [RIVER, 0]
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_lake_bank_is_continuous_and_stops_128_metres_from_the_shore():
     base = dry()
     lake = square("lake:a", "lake", 9000, 9000, 500, 120.0)
@@ -189,6 +194,7 @@ def test_lake_bank_is_continuous_and_stops_128_metres_from_the_shore():
     assert np.all(result[offset < 127] < 1)
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_inherited_river_crossing_an_anchor_applies_at_full_strength():
     # Anchors of a 4 by 4 overview are the backbone cell centres that rivers start from.
     base = backbone(world(overview_resolution=4))
@@ -247,6 +253,12 @@ def test_result_is_independent_of_batching_order_and_query_window(geometry, monk
     else:
         # The first quarter of face +x: every sample is covered by both query windows.
         x, y = rng.uniform(-42, -30, 4000), rng.uniform(22, 32, 4000)
+    # Finer rivers are too thin to hit at random: put some samples on their courses.
+    inherited = {f.feature_id for p in fine.root_cells(base) for f in p.inherited}
+    courses = [p for f in near.features if f.feature_id not in inherited for p in f.geometry]
+    on = np.asarray(courses, dtype=float)[:1000]
+    moved = Displacement(base)
+    x[: len(on)], y[: len(on)] = moved.positions(moved.real(moved.points(*on.T[:2])))
     height = rng.random(x.shape)
     conditioner = WaterConditioner(base, near)
     whole = conditioner.apply(x, y, height)
@@ -372,6 +384,7 @@ def test_shared_shores_and_culling_give_the_minimum_over_single_lakes(seed, monk
     assert np.array_equal(sparse, result[::16, ::16])
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_geometry_crossing_the_wrap_join_is_continuous():
     base = dry(world(boundary="wrap_x"))
     feature = river("river:a", [(15900, 3000), (100, 3000)], [150.0, 140.0])
@@ -389,6 +402,7 @@ def test_geometry_crossing_the_wrap_join_is_continuous():
     assert near[0] < 1
 
 
+@pytest.mark.usefixtures("undisplaced")
 @pytest.mark.parametrize(
     "ends",
     [((30.0, 10.0), (60.0, 10.0)), ((0.0, 80.0), (180.0, 80.0)), ((170.0, 0.0), (-170.0, 0.0))],
@@ -422,6 +436,7 @@ def test_spherical_arcs_are_measured_on_the_sphere(ends):
     assert conditioner.sample(*map(np.array, ends[0]))[0] == RIVER
 
 
+@pytest.mark.usefixtures("undisplaced")
 @pytest.mark.parametrize("face_point", [(45.0, 0.0), (0.0, 90.0), (45.0, 35.26438968)])
 def test_spherical_footprints_are_seam_and_pole_independent(face_point):
     radius = 20000.0
@@ -456,6 +471,7 @@ def test_unrepresentable_depth_is_rejected(kind):
         WaterConditioner(base, water_model)
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_wide_world_outlet_is_conditioned_as_river_up_to_the_map_edge():
     base = dry()
     outlet = replace(
@@ -508,14 +524,17 @@ def test_lake_and_its_visible_outlet_river_are_one_wet_component(seed, boundary)
     details, spills = fine._coarse_lake_outlets(base)
     lake = next(iter(details.values()))
     spill = next(s for s in spills if s.feature_id == lake.outlet_feature_id)
-    seen = wet_component(WaterConditioner(base), spill.geometry[0], 1000)
-    end = np.asarray(spill.geometry[-2:]).mean(axis=0)
-    assert WaterConditioner(base).sample(*np.asarray(spill.geometry[0])[:2])[0] == LAKE
+    moved = Displacement(base)
+    carried = np.array((spill.geometry[0], np.asarray(spill.geometry[-2:]).mean(axis=0)))
+    start, end = np.stack(moved.positions(moved.real(carried)), axis=1)
+    seen = wet_component(WaterConditioner(base), start, 1000)
+    assert WaterConditioner(base).sample(*start)[0] == LAKE
     assert seen[int(end[1]), int(end[0])]
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_fine_lake_and_its_visible_outlet_river_are_one_wet_component():
-    definition = world(width_m=1200, height_m=1200, overview_resolution=8)  # 75 m child cells
+    definition = world(width_m=1360, height_m=1360, overview_resolution=8)  # 85 m child cells
     base = backbone(definition, min_river_area_m2=1)
     parent = next(p for p in fine.root_cells(base) if p.anchor is not None)
     ground = np.full(16, parent.surface_m + 20)
@@ -525,6 +544,6 @@ def test_fine_lake_and_its_visible_outlet_river_are_one_wet_component():
     spill = next(f for f in patch.features if f.feature_id == lake.outlet_feature_id)
     conditioner = WaterConditioner(base, refined(base, patch.features, patch.footprints))
     shore = next(s for s in patch.footprints if s.feature_id == lake.feature_id)
-    seen = wet_component(conditioner, np.mean(shore.vertices, axis=0), 1200)
+    seen = wet_component(conditioner, np.mean(shore.vertices, axis=0), 1360)
     end = np.asarray(spill.geometry[-2:]).mean(axis=0)
     assert seen[int(end[1]), int(end[0])]

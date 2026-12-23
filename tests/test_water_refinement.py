@@ -7,7 +7,6 @@ import pytest
 
 from pixel_world import water_refinement as fine
 from pixel_world import world_water as water
-from pixel_world.coordinates import FACES
 from pixel_world.overview import overview_shape, overview_to_world
 from pixel_world.regional import Region, water_windows
 from pixel_world.seeds import step_rng
@@ -735,29 +734,28 @@ def river_clearance(definition, points, geometry):
 
 
 def facet_clearance(definition, points, shape):
-    """Metres from the nearest anchor to a lake facet, zero for one inside it."""
+    """Metres from the nearest anchor to a convex lake facet, zero for one inside it."""
     vertices = np.asarray(shape.vertices)
     if definition.geometry == "flat":
-        low, high = vertices[:, :2].min(axis=0), vertices[:, :2].max(axis=0)
-        outside = np.maximum(0, np.maximum(low - points, points - high))
-        return np.linalg.norm(outside, axis=1).min()
-    normal, right, down = map(np.asarray, FACES[shape.parent_id.split(":")[0]])
-    local = np.stack((vertices @ right, vertices @ down), axis=1) / (vertices @ normal)[:, None]
-    facing = points @ normal
-    offsets = np.stack((points @ right, points @ down), axis=1)
-    inside = (offsets >= local.min(axis=0) * facing[:, None]) & (
-        offsets <= local.max(axis=0) * facing[:, None]
-    )
-    if np.any((facing > 0) & inside.all(axis=1)):
+        corners = vertices[:, :2]
+        edges = np.roll(corners, -1, axis=0) - corners
+        offset = points[:, None, :] - corners[None, :, :]
+        side = edges[:, 0] * offset[..., 1] - edges[:, 1] * offset[..., 0]
+        facing = True
+        ring = list(corners)
+    else:
+        side = points @ np.cross(vertices, np.roll(vertices, -1, axis=0)).T
+        facing = points @ vertices.sum(axis=0) > 0
+        lon = np.degrees(np.arctan2(vertices[:, 1], vertices[:, 0]))
+        lat = np.degrees(np.arctan2(vertices[:, 2], np.hypot(vertices[:, 0], vertices[:, 1])))
+        ring = list(zip(lon, lat, strict=True))
+    if np.any(facing & (np.all(side >= 0, axis=1) | np.all(side <= 0, axis=1))):
         return 0.0
-    lon = np.degrees(np.arctan2(vertices[:, 1], vertices[:, 0]))
-    lat = np.degrees(np.arctan2(vertices[:, 2], np.hypot(vertices[:, 0], vertices[:, 1])))
-    ring = list(zip(lon, lat, strict=True))
     return river_clearance(definition, points, ring + ring[:1])
 
 
 def wide_world(resolution):
-    return world(height_m=12000, overview_resolution=resolution)
+    return replace(world(height_m=12000, overview_resolution=resolution), seed=49)
 
 
 def child_rivers(resolution):
@@ -767,15 +765,17 @@ def child_rivers(resolution):
         min_lake_area_m2=1e9,
         major_lake_area_m2=1e9,
     )
-    parent = fine.root_cells(base)[4]
+    parent = fine.root_cells(base)[7]  # inland: no coarse sea or lake reaches into it
+    assert not parent.footprints
     patch = fine.refine_patch(base, parent, np.full(16, parent.surface_m + 20))
     return patch, {f.feature_id: f for f in patch.features}
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_fine_tributary_detours_around_an_overview_anchor():
     clear_patch, clear = child_rivers(1)
     patch, rerouted = child_rivers(27)
-    direct, detoured = clear["river:flat:1:3:7"], rerouted["river:flat:1:3:7"]
+    direct, detoured = clear["river:flat:1:12:7"], rerouted["river:flat:1:12:7"]
     points = anchors(wide_world(27))
     clearance = direct.width_m / 2 + 1
     assert river_clearance(wide_world(27), points, direct.geometry) < clearance
@@ -802,6 +802,7 @@ def test_fine_tributary_detours_around_an_overview_anchor():
         )
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_tributary_without_a_clear_course_is_omitted_and_stays_omitted():
     # Resolution 16 puts an anchor on every child centre, so no new source has a clear course.
     lakes = {"min_lake_area_m2": 1e9, "major_lake_area_m2": 1e9}
@@ -819,6 +820,7 @@ def test_tributary_without_a_clear_course_is_omitted_and_stays_omitted():
     assert seen
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_new_lake_is_excluded_by_an_anchor_in_its_interior():
     def lakes(resolution):
         base = backbone(world(overview_resolution=resolution), min_river_area_m2=1)
@@ -853,6 +855,7 @@ def test_new_lake_is_excluded_by_an_anchor_in_its_interior():
         ("sphere", None, 32, [("+z", 0.0, 0.0, 0.2, 0.2), ("+x", 1.9, 1.9, 2.1, 2.1)]),
     ],
 )
+@pytest.mark.usefixtures("undisplaced")
 def test_every_finer_feature_keeps_clear_of_every_anchor(geometry, boundary, resolution, windows):
     kwargs = {"overview_resolution": resolution}
     if boundary:

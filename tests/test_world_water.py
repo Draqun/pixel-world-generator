@@ -283,7 +283,8 @@ def test_authoritative_ocean_facets_clip_at_shared_shoreline():
     ground = mesh.positions[:, 0] / 1000
     drainage = water.solve_backbone(mesh, ground, 4, enabled())
     facets = water.ocean_polygons(mesh, drainage, 4)
-    assert sum(polygon_area(f.vertices) for f in facets) < 32000000
+    # The ground rises eastwards, so the shore is the straight line at 4 m: half of the world.
+    assert sum(polygon_area(f.vertices) for f in facets) == pytest.approx(32000000)
     assert all(np.asarray(f.vertices)[:, 0].max() <= 4000 for f in facets)
     assert all(f.ocean_id == facets[0].ocean_id for f in facets)
     assert not any(contains(f.vertices, (7000, 3000)) for f in facets)

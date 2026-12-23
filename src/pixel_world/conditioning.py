@@ -7,8 +7,9 @@ from functools import lru_cache
 import numpy as np
 from numpy.typing import NDArray
 
+from pixel_world.displacement import Displacement
 from pixel_world.overview import anchor_distance_m
-from pixel_world.water_refinement import CellState, RefinedWater, root_cells
+from pixel_world.water_refinement import MIN_HALF_M, CellState, RefinedWater, root_cells
 from pixel_world.world import WorldDefinition
 from pixel_world.world_water import WorldBackbone, generate_backbone
 
@@ -20,6 +21,8 @@ _SHARED = 16  # widen the tile until it holds about this many samples, to repay 
 _SNUG_M = 1e-3  # wet boxes leave room for the tolerance, not for banks
 _TOLERANCE_M = 1e-6  # shared polygon edges and wet rims must not flicker on roundoff
 _ANCHOR_M = 1e-6  # a sample centre computed in floating point is still the anchor itself
+_MIN_HALF_M = MIN_HALF_M  # finer channels are routed to stay clear of anchors by the same rule
+_MAX_STRETCH = 8.0  # carrier metres per real metre; bounds where that rule is looked for
 
 
 def _dot(a: NDArray, b: NDArray) -> NDArray:
@@ -152,7 +155,12 @@ def water_model(world: WorldDefinition) -> tuple[WorldBackbone, tuple[CellState,
 
 
 class WaterConditioner:
-    """Lower terrain around physical water; only finer geometry is tapered at overview anchors."""
+    """Lower terrain around physical water; only finer geometry is tapered at overview anchors.
+
+    Water geometry is saved on the carrier; every position is displaced onto it before any
+    distance is measured, so widths and banks are carrier metres. A river is nevertheless wet
+    within _MIN_HALF_M of its course in the world, or thin reaches would break up in pixels.
+    """
 
     def __init__(
         self,
@@ -163,6 +171,7 @@ class WaterConditioner:
         if water is not None and water.model_id != base.model_id:
             raise ValueError("refined water belongs to a different hydrology model")
         self._world = world = base.world
+        self.displacement = Displacement(base)
         self._radius = world.radius_m if world.geometry == "sphere" else None
         self._scale = self._radius or 1.0
         self._period = world.width_m if world.boundary == "wrap_x" else None
@@ -242,14 +251,16 @@ class WaterConditioner:
         if (self._bed(values[:, :2]) < 0).any():
             raise ValueError("river surface is too low to encode a submerged bed")
         limit = np.minimum(2 * values[:, 2], self._bank_m)
-        items, ends = self._copies(ends, limit)
-        values, limit = values[items], limit[items]
+        reach = np.maximum(limit, _MIN_HALF_M * _MAX_STRETCH)  # where a sample can still be wet
+        items, ends = self._copies(ends, reach)
+        values, limit, reach = values[items], limit[items], reach[items]
+        self._reach = reach
         self._ends = ends
         self._surfaces = values[:, :2]
         self._half_width = values[:, 2] / 2
         self._limit = limit
         self._river_fine = values[:, 3].astype(bool)
-        pad = limit + _TOLERANCE_M
+        pad = reach + _TOLERANCE_M
         # Weights turn arc position into the gnomonic fraction the refinement interpolates along.
         self._weights = np.ones((len(ends), 2))
         if self._radius is not None and len(ends):
@@ -264,14 +275,27 @@ class WaterConditioner:
     def _build_polygons(self, shapes: list) -> None:
         """Convex sea and lake polygons: inside them is wet."""
         dimensions = 2 if self._radius is None else 3
-        corners = max((len(s.vertices) for s, _ in shapes), default=3)
-        vertices = np.zeros((len(shapes), corners, dimensions))
-        for i, (shape, _) in enumerate(shapes):
-            points = np.asarray(shape.vertices, dtype=float)[:, :dimensions].copy()
+        # A fan of quadrilaterals: one rounded lake must not pad every polygon to its corner
+        # count. The diagonals are shared inside one water body, so they are no shore.
+        pieces = []
+        for shape, fine in shapes:
+            last = len(shape.vertices) - 1
+            fan = [(shape.vertices, shape, fine)]
+            if last > 3:
+                fan = [
+                    ([shape.vertices[i] for i in (0, k, k + 1, min(k + 2, last))], shape, fine)
+                    for k in range(1, last, 2)
+                ]
+            pieces += fan
+        corners = max((len(outline) for outline, _, _ in pieces), default=3)
+        vertices = np.zeros((len(pieces), corners, dimensions))
+        for i, (outline, _, _) in enumerate(pieces):
+            points = np.asarray(outline, dtype=float)[:, :dimensions].copy()
             if self._radius is None:
                 self._continuous(points[:, 0])
             vertices[i, : len(points)] = points
             vertices[i, len(points) :] = points[-1]
+        shapes = [(shape, fine) for _, shape, fine in pieces]
         surface = np.asarray([s.surface_m for s, _ in shapes], dtype=float)
         if (self._bed(surface) < 0).any():
             raise ValueError("sea or lake surface is too low to encode a submerged bed")
@@ -347,27 +371,58 @@ class WaterConditioner:
             pad = pad + self._radius * (1 - np.sqrt(np.maximum(1 - half**2, 0)))
         self._shore_index = self._box_index(self._shore, pad)
 
-    def _points(self, first: NDArray, second: NDArray) -> NDArray:
-        if self._radius is not None:
-            return _directions(first, second)
-        if self._period is not None:
-            first = first % self._period
-        return np.stack((first, second), axis=-1)
+    def _widen(
+        self,
+        points: NDArray,
+        ends: NDArray,
+        fraction: NDArray,
+        distance: NDArray,
+        half_width: NDArray,
+        x: NDArray,
+        y: NDArray,
+    ) -> None:
+        """Count as on the course what lies within _MIN_HALF_M of it in the world.
 
-    def _hits(self, points: NDArray, banks: bool = True) -> Iterator[tuple]:
-        """Every (sample, constraint) within influence: distance, wet/bank reach, surface."""
+        `fraction` places the nearest point along the chord from end to end.
+        """
+        thin = np.flatnonzero((distance > half_width) & (distance < _MIN_HALF_M * _MAX_STRETCH))
+        if not thin.size:
+            return
+        a, b = ends[thin, 0], ends[thin, 1]
+        nearest = a + fraction[thin, None] * (b - a)
+        if self._radius is not None:
+            nearest = _unit(nearest)
+        away = _unit(points[thin] - nearest)
+        stretch = self.displacement.stretch(x[thin], y[thin], points[thin], away)
+        distance[thin[distance[thin] <= _MIN_HALF_M * stretch]] = 0
+
+    def _hits(self, points: NDArray, x: NDArray, y: NDArray, banks: bool = True) -> Iterator[tuple]:
+        """Every (sample, constraint) within influence: distance, wet/bank reach, surface.
+
+        `points` are the carrier points of the positions x, y.
+        """
         boxed = points * self._scale
         for sample, item in self._river_index.pairs(boxed):
             a, b = self._ends[item, 0], self._ends[item, 1]
             distance, from_a, to_b = _closest(points[sample], a, b, self._radius)
-            near = distance < self._limit[item]
-            sample, item = sample[near], item[near]
-            weight = from_a[near] * self._weights[item, 1]
-            t = weight / (weight + to_b[near] * self._weights[item, 0])
+            near = distance < self._reach[item]
+            sample, item, from_a, to_b = sample[near], item[near], from_a[near], to_b[near]
+            weight = from_a * self._weights[item, 1]
+            t = weight / (weight + to_b * self._weights[item, 0])
+            distance = distance[near]
+            self._widen(
+                points[sample],
+                self._ends[item],
+                from_a / (from_a + to_b),  # t is gnomonic: for the surface, not the nearest point
+                distance,
+                self._half_width[item],
+                x[sample],
+                y[sample],
+            )
             start, end = self._surfaces[item, 0], self._surfaces[item, 1]
             yield (
                 sample,
-                distance[near],
+                distance,
                 self._half_width[item],
                 self._limit[item],
                 start + t * (end - start),
@@ -472,8 +527,17 @@ class WaterConditioner:
         wet = np.zeros(len(sample))
         return sample, distance, wet, np.full(len(sample), self._bank_m), level, code, fine
 
-    def apply(self, first: NDArray, second: NDArray, height: NDArray) -> NDArray[np.float64]:
-        """Lower encoded height fractions at metres (flat) or lon/lat degrees (sphere)."""
+    def apply(
+        self,
+        first: NDArray,
+        second: NDArray,
+        height: NDArray,
+        carrier: NDArray | None = None,
+    ) -> NDArray[np.float64]:
+        """Lower encoded height fractions at metres (flat) or lon/lat degrees (sphere).
+
+        `carrier` reuses `displacement.carrier(first, second)` of the same flattened positions.
+        """
         first, second, height = np.broadcast_arrays(
             np.asarray(first, dtype=float),
             np.asarray(second, dtype=float),
@@ -482,8 +546,14 @@ class WaterConditioner:
         x, y, ground = first.ravel(), second.ravel(), height.ravel()
         coarse, finer = ground.copy(), ground.copy()
         for start in range(0, ground.size, _BATCH):
-            points = self._points(x[start : start + _BATCH], y[start : start + _BATCH])
-            for sample, distance, wet, limit, surface, _, fine in self._hits(points):
+            if carrier is None:
+                points = self.displacement.carrier(
+                    x[start : start + _BATCH], y[start : start + _BATCH]
+                )
+            else:
+                points = carrier[start : start + _BATCH]
+            at = x[start : start + _BATCH], y[start : start + _BATCH]
+            for sample, distance, wet, limit, surface, _, fine in self._hits(points, *at):
                 sample = sample + start
                 raw = ground[sample]
                 bed = self._bed(surface) / 65535
@@ -509,8 +579,10 @@ class WaterConditioner:
         x, y = first.ravel(), second.ravel()
         surfaces = np.full((3, x.size), np.inf)
         for start in range(0, x.size, _BATCH):
-            points = self._points(x[start : start + _BATCH], y[start : start + _BATCH])
-            for sample, distance, wet, _, surface, code, _ in self._hits(points, banks=False):
+            at = x[start : start + _BATCH], y[start : start + _BATCH]
+            points = self.displacement.carrier(*at)
+            hits = self._hits(points, *at, banks=False)
+            for sample, distance, wet, _, surface, code, _ in hits:
                 used = distance <= wet + _TOLERANCE_M
                 np.minimum.at(surfaces, (code[used] - 1, sample[used] + start), surface[used])
         present = np.isfinite(surfaces)

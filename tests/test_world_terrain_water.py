@@ -12,6 +12,7 @@ from pixel_world import conditioning, regional
 from pixel_world import water_refinement as fine
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.coordinates import FACES
+from pixel_world.displacement import Displacement
 from pixel_world.overview import (
     generate_overview,
     overview_metadata,
@@ -86,7 +87,8 @@ def river_point(world):
     for feature in base.features:
         if feature.kind == "river":
             a, b = np.asarray(feature.geometry[:2])
-            x, y = (a + b) / 2
+            # The geometry is on the carrier; the river runs through its real position.
+            x, y = Displacement(base).real(((a + b) / 2)[None])[0]
             if 300 < x < 3700 and 300 < y < 3700:
                 return int(x), int(y)
     raise AssertionError("fixture has no inland river")
@@ -218,7 +220,7 @@ def test_spherical_partitions_cross_seams_corners_and_poles(anchor, erosion):
 def test_requested_windows_see_the_same_water_as_the_whole_world(kind, region, monkeypatch):
     world = make(kind)
     result = generate_region(world, region)
-    monkeypatch.setattr(regional, "water_windows", lambda world, base, _: whole_world(world, base))
+    monkeypatch.setattr(regional, "water_windows", lambda world, base, *_: whole_world(world, base))
     assert np.array_equal(generate_region(world, region), result)
 
 
@@ -262,9 +264,10 @@ def test_river_reaching_the_bounded_map_edge_is_wet_up_to_the_edge():
         start, end = np.asarray(outlet.geometry)
         assert min(*end, *(4004 - end)) == 0
         t = np.linspace(0, 1, 2001)[:, None]
-        x, y = np.clip(start + t * (end - start), 0, np.nextafter(4004, 0)).T
+        moved = Displacement(base)
+        x, y = moved.positions(moved.real(start + t * (end - start)))
         assert np.all(conditioner.sample(x, y)[0] > 0)
-        edge = np.clip(end.astype(int), 0, 4003)
+        edge = np.clip(np.array((x[-1], y[-1])).astype(int), 0, 4003)
         region = Region(int(edge[0]), int(edge[1]), 1, 1)
         category = assert_submerged(world, region, generate_region(world, region), conditioner)
         assert category[0, 0] > 0
@@ -340,10 +343,9 @@ def test_spherical_windows_hold_every_pixel_on_its_own_face(anchor):
     region = Region(-512, -512, 1024, 1024, *anchor)
     windows = regional.water_windows(world, base, region)
     assert len(windows) <= LIMITS["refinement_windows"]
-    lon, lat = map(np.radians, positions(world, region))
-    cosine = np.cos(lat)
-    points = np.stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)), axis=-1)
-    covered = np.zeros(lon.shape, dtype=bool)
+    first, second = np.broadcast_arrays(*positions(world, region))
+    points = Displacement(base).carrier(first, second).reshape(*first.shape, 3)
+    covered = np.zeros(first.shape, dtype=bool)
     for window in windows:
         normal, right, down = np.asarray(FACES[window.face], dtype=float)
         facing = points @ normal
@@ -361,6 +363,7 @@ def test_spherical_windows_hold_every_pixel_on_its_own_face(anchor):
     assert all(w.x_max - w.x_min < 0.1 and w.y_max - w.y_min < 0.1 for w in windows)
 
 
+@pytest.mark.usefixtures("undisplaced")
 def test_refinement_suitability_field_stays_raw(monkeypatch):
     world = make("flat", seed=SEED)
     x, y = river_point(world)

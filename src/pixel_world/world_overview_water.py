@@ -3,22 +3,26 @@
 Only saved backbone geometry is used, and nothing here feeds back into terrain.
 """
 
+import math
+from collections import Counter
 from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world.conditioning import WaterConditioner, water_model
+from pixel_world.displacement import Displacement
 from pixel_world.overview import overview_shape
-from pixel_world.water_refinement import WaterFootprint
+from pixel_world.water_refinement import WaterFootprint, polygon_area
 from pixel_world.world import WorldDefinition
-from pixel_world.world_water import WaterFeature, WorldBackbone
+from pixel_world.world_water import LIMITS, WaterFeature, WorldBackbone
 
 LEGEND = {"0": "dry", "1": "sea", "2": "lake", "3": "river"}
 _SEA, _LAKE, _RIVER = 1, 2, 3
 _COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
 _CHANNELS = ("river", "world-outlet")  # a wide outlet is the last reach of its river
 _SUBSTEPS = 4  # line samples per overview pixel
+_PIECES = 8  # parts of a carrier segment placed one by one, so a displaced course stays curved
 _STEM_OFFSETS = ((0, 0), (0, 1), (1, 0), (1, 1))  # a two-pixel line in any direction
 
 
@@ -96,6 +100,18 @@ def major_water(world: WorldDefinition) -> MajorWater:
     limits, mouths = river_thresholds(base), _mouth_areas(base)
     river_area = limits["major_river_drainage_area_m2"]
     system_area = limits["major_system_drainage_area_m2"]
+    # A lake counts, and is recorded, with the area of its saved outline, as a finer lake does,
+    # not with that of the backbone cells that drain into it.
+    outlines = {}
+    for cell in cells:
+        for shape in cell.footprints:
+            if shape.kind == "lake":
+                area = polygon_area(base, shape.vertices)
+                outlines[shape.feature_id] = outlines.get(shape.feature_id, 0.0) + area
+    physical = {
+        key: replace(f, area_m2=outlines.get(key, 0.0)) if f.kind == "lake" else f
+        for key, f in physical.items()
+    }
     chosen, omitted = set(), {"lake": 0, "river": 0}
     for key, feature in sorted(physical.items()):
         if feature.kind == "sea":
@@ -170,6 +186,32 @@ def _steps(count: NDArray) -> tuple[NDArray, NDArray]:
     return segment, step / np.maximum(count[segment], 1)
 
 
+def _tolerance_m(world: WorldDefinition) -> float:
+    """A symbol needs no more than a small part of a pixel."""
+    rows, _ = overview_shape(world)
+    height = math.pi * world.radius_m if world.geometry == "sphere" else world.height_m
+    return height / rows / 16
+
+
+def _placed(world: WorldDefinition, moved: Displacement, segments: list[tuple]) -> NDArray:
+    """Where carrier (start, end) segments lie in the world: subdivided, then displaced back."""
+    ends = np.asarray(segments, dtype=float)
+    start, end = moved.points(*ends[:, 0].T), moved.points(*ends[:, 1].T)
+    step = end - start
+    if world.geometry == "flat" and world.boundary == "wrap_x":
+        step[:, 0] -= np.rint(step[:, 0] / world.width_m) * world.width_m
+    pieces = np.where((step != 0).any(axis=1), _PIECES, 1)  # a symbol at a node is one point
+    segment, t = _steps(pieces)
+    points = start[segment] + t[:, None] * step[segment]
+    if world.geometry == "sphere":
+        points /= np.sqrt((points * points).sum(axis=1))[:, None]
+    elif world.boundary == "wrap_x":
+        points[:, 0] %= world.width_m
+    positions = np.stack(moved.positions(moved.real(points, _tolerance_m(world))), axis=1)
+    joined = np.flatnonzero(segment[1:] == segment[:-1])
+    return np.stack((positions[joined], positions[joined + 1]), axis=1)
+
+
 def _line_pixels(world: WorldDefinition, segments: NDArray) -> tuple[NDArray, NDArray]:
     """Rows and columns of an 8-connected line along each (start, end) world segment."""
     rows, columns = overview_shape(world)
@@ -222,7 +264,9 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
     else:
         first, second = x[None, :] * world.width_m, y[:, None] * world.height_m
     # Physical footprint at pixel centres; the symbols below make subpixel water visible.
-    water = WaterConditioner(base, cells=cells).sample(first, second)[0]
+    conditioner = WaterConditioner(base, cells=cells)
+    water = conditioner.sample(first, second)[0]
+    moved = conditioner.displacement
 
     # A pixel at every sea and lake node, lakes also joined along their drainage links.
     for code, kind in ((_SEA, "sea"), (_LAKE, "lake")):
@@ -233,7 +277,7 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
                 if kind == "lake":
                     symbols += [segment for _, segment in _lake_links(base, feature)]
         if symbols:
-            row, column = _line_pixels(world, np.asarray(symbols, dtype=float))
+            row, column = _line_pixels(world, _placed(world, moved, symbols))
             below = (water[row, column] == 0) | (water[row, column] > code)  # precedence
             water[row[below], column[below]] = code
 
@@ -244,9 +288,10 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
         for pair in zip(f.geometry[:-1], f.geometry[1:], strict=True)
     ]
     segments += [pair for _, _, crossing in major.crossings for pair in crossing]
-    _draw_rivers(world, water, segments)
+    _draw_rivers(world, moved, water, segments)
     stem_area = river_thresholds(base)["main_stem_drainage_area_m2"]
-    _draw_rivers(world, water, _main_stem_segments(base, major, stem_area), _STEM_OFFSETS)
+    stems = _main_stem_segments(base, major, stem_area)
+    _draw_rivers(world, moved, water, stems, _STEM_OFFSETS)
     return water
 
 
@@ -271,6 +316,7 @@ def _main_stem_segments(base: WorldBackbone, major: MajorWater, area: float) -> 
 
 def _draw_rivers(
     world: WorldDefinition,
+    moved: Displacement,
     water: NDArray[np.uint8],
     segments: list[tuple],
     offsets: tuple[tuple[int, int], ...] = ((0, 0),),
@@ -280,7 +326,7 @@ def _draw_rivers(
         return
     rows, columns = water.shape
     wraps = world.geometry == "sphere" or world.boundary == "wrap_x"
-    row, column = _line_pixels(world, np.asarray(segments, dtype=float))
+    row, column = _line_pixels(world, _placed(world, moved, segments))
     for down, across in offsets:
         r = np.minimum(row + down, rows - 1)
         c = (column + across) % columns if wraps else np.minimum(column + across, columns - 1)
@@ -336,6 +382,131 @@ def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
     }
 
 
+def _outlines(rings: list, sphere: bool) -> list[NDArray]:
+    """The boundary rings of convex facets that meet along whole edges; shared edges cancel."""
+    edges: Counter = Counter()
+    for ring in rings:
+        following = np.roll(ring, -1, axis=0)
+        if sphere:
+            turn = np.cross(ring, following).sum(axis=0) @ ring.sum(axis=0)
+        else:  # twice the signed area
+            turn = (ring[:, 0] * following[:, 1] - following[:, 0] * ring[:, 1]).sum()
+        keys = [tuple(vertex) for vertex in np.round(ring, 12 if sphere else 6).tolist()]
+        if turn < 0:
+            keys.reverse()
+        for a, b in zip(keys, keys[1:] + keys[:1], strict=True):
+            if edges[b, a]:
+                edges[b, a] -= 1
+            elif a != b:
+                edges[a, b] += 1
+    after: dict = {}
+    for a, b in sorted(+edges, reverse=True):
+        after.setdefault(a, []).extend([b] * edges[a, b])
+    outlines = []
+    for start in sorted(after):
+        while after[start]:
+            ring, vertex = [start], after[start].pop()
+            while vertex != start:  # as many edges leave every vertex as enter it
+                ring.append(vertex)
+                vertex = after[vertex].pop()
+            outlines.append(np.asarray(ring, dtype=float))
+    return outlines
+
+
+def geometry_tolerance_m(world: WorldDefinition) -> float:
+    """How far a line of water.json may lie from the water it outlines: a quarter overview pixel."""
+    return 4 * _tolerance_m(world)
+
+
+def _follow(world: WorldDefinition, moved: Displacement, start: NDArray, end: NDArray) -> tuple:
+    """World positions along carrier segments (n, 2 or 3), close enough to their true courses.
+
+    Returns the segment of every point, its fraction of the segment and its carrier-to-world
+    image, ordered along the segments. A piece is halved until the image of its middle is within
+    half the tolerance of its chord and it is shorter than half of every wavelength that matters.
+    """
+    tolerance = geometry_tolerance_m(world)
+    sphere = world.geometry == "sphere"
+    wraps = not sphere and world.boundary == "wrap_x"
+    scale = world.radius_m if sphere else 1.0
+    step = end - start
+    if wraps:
+        step[:, 0] -= np.rint(step[:, 0] / world.width_m) * world.width_m
+    waves = [length for length, _ in moved.octaves if moved.amplitude_m(length) > tolerance / 2]
+    longest = min(waves) / 2 if waves else math.inf
+
+    def placed(segment: NDArray, t: NDArray) -> NDArray:
+        points = start[segment] + t[:, None] * step[segment]
+        if sphere:
+            points /= np.sqrt((points * points).sum(axis=1))[:, None]
+        elif wraps:
+            points[:, 0] %= world.width_m
+        return moved.real(points, tolerance / 8)
+
+    def shortest(delta: NDArray) -> NDArray:
+        if wraps:
+            delta[:, 0] -= np.rint(delta[:, 0] / world.width_m) * world.width_m
+        return delta
+
+    pieces = np.maximum(1, np.ceil(np.linalg.norm(step, axis=1) * scale / longest)).astype(int)
+    segment, t = _steps(pieces)
+    images = placed(segment, t)
+    fresh = segment[1:] == segment[:-1]  # pieces still to be checked
+    while fresh.any():
+        left = np.flatnonzero(fresh)
+        middle = (t[left] + t[left + 1]) / 2
+        image = placed(segment[left], middle)
+        chord = shortest(images[left + 1] - images[left])
+        offset = shortest(image - images[left])
+        along = (offset * chord).sum(axis=1) / np.maximum((chord * chord).sum(axis=1), 1e-300)
+        foot = images[left] + np.clip(along, 0, 1)[:, None] * chord
+        if sphere:
+            foot /= np.sqrt((foot * foot).sum(axis=1))[:, None]
+        far = np.linalg.norm(shortest(image - foot), axis=1) * scale > tolerance / 2
+        far &= np.linalg.norm(chord, axis=1) * scale > tolerance / 4
+        if not far.any():
+            break
+        at = left[far] + 1
+        segment = np.insert(segment, at, segment[left[far]])
+        t = np.insert(t, at, middle[far])
+        images = np.insert(images, at, image[far], axis=0)
+        new = at + np.arange(len(at))
+        fresh = np.zeros(len(t) - 1, dtype=bool)
+        fresh[new - 1] = fresh[new] = True
+    return segment, t, images
+
+
+def _exported(world: WorldDefinition, moved: Displacement, paths: list) -> list[tuple]:
+    """Each carrier path (k, 2 or 3) as its output positions and their place along its segments."""
+    if not paths:
+        return []
+    start = np.concatenate([path[:-1] for path in paths])
+    end = np.concatenate([path[1:] for path in paths])
+    segment, t, images = _follow(world, moved, start, end)
+    first = np.concatenate(([0], np.cumsum([len(path) - 1 for path in paths])))
+    edges = np.searchsorted(segment, first)
+    result = []
+    for number in range(len(paths)):
+        own = slice(edges[number], edges[number + 1])
+        along = segment[own] - first[number] + t[own]
+        keep = np.concatenate(([True], np.diff(along) > 0))  # joints appear once
+        points = images[own][keep]
+        if world.geometry == "sphere":
+            points = _lonlat(points)
+        elif world.boundary == "wrap_x":  # continuous along the path, so it may leave the world
+            points[:, 0] = np.unwrap(points[:, 0], period=world.width_m)
+        result.append((points, along[keep]))
+    return result
+
+
+def _wrap_rule(world: WorldDefinition) -> str:
+    if world.geometry == "sphere":
+        return "longitude stays in [-180, 180) and jumps at the antimeridian; take the short arc"
+    if world.boundary == "wrap_x":
+        return "x is continuous along a ring or line and may leave the world; wrap it"
+    return "no coordinate wraps"
+
+
 def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
     """The water.json payload: canonical features in world coordinates and SI units."""
     base, _ = water_model(world)
@@ -344,11 +515,41 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
         outlet: [{"lake_id": lake, "line": line} for line in lines]
         for outlet, lake, lines in major.crossings
     }
-    polygons = {}
+    moved = Displacement(base)
+    sphere = world.geometry == "sphere"
+    size = 3 if sphere else 2
+    facets = {}
     for shape in major.footprints:
-        vertices = np.asarray(shape.vertices, dtype=float)
-        ring = _lonlat(vertices) if world.geometry == "sphere" else vertices[:, :2]
-        polygons.setdefault(shape.feature_id, []).append(ring.tolist())
+        facets.setdefault(shape.feature_id, []).append(np.asarray(shape.vertices)[:, :size])
+
+    def carried(line: tuple) -> NDArray:
+        points = moved.points(*np.asarray(line, dtype=float).T)
+        return points if len(points) > 1 else points[[0, 0]]  # a terminal basin is one point
+
+    rings = [(key, ring) for key in sorted(facets) for ring in _outlines(facets[key], sphere)]
+    channels = [f for f in major.features if f.kind not in ("sea", "lake") and f.geometry]
+    paths = [np.vstack((ring, ring[:1])) for _, ring in rings]
+    paths += [carried(f.geometry) for f in channels]
+    paths += [carried(line) for _, _, lines in major.crossings for line in lines]
+    placed = iter(_exported(world, moved, paths))
+    polygons = {}
+    for key, _ in rings:
+        polygons.setdefault(key, []).append(next(placed)[0][:-1].tolist())
+    courses = {}
+    for feature in channels:
+        points, along = next(placed)
+        surface = np.interp(along, np.arange(len(feature.surface_m)), feature.surface_m)
+        courses[feature.feature_id] = points.tolist(), surface.tolist()
+    crossings = {}
+    for outlet, lake, lines in major.crossings:
+        for _ in lines:
+            line = next(placed)[0].tolist()
+            crossings.setdefault(outlet, []).append({"lake_id": lake, "line": line})
+    total = sum(len(ring) for shapes in polygons.values() for ring in shapes)
+    total += sum(len(line) for line, _ in courses.values())
+    total += sum(len(entry["line"]) for entries in crossings.values() for entry in entries)
+    if total > LIMITS["geometry_vertices"]:
+        raise ValueError("water.json geometry exceeds the vertex budget")
     upstream, downstream = {}, {}
     for source, target in major.links:
         downstream.setdefault(source, []).append(target)
@@ -378,17 +579,15 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
                 record["outlet_id"] = outlet if outlet in shown else None
                 record["omitted_outlet_id"] = None if outlet in shown else outlet
         else:
-            record["line"] = feature.geometry
-            record["node_surface_m"] = feature.surface_m
+            record["line"], record["node_surface_m"] = courses.get(key, ([], []))
             record["drainage_area_m2"] = feature.area_m2
             record["width_m"] = feature.width_m
             if crossings.get(key):
                 record["lines_through_omitted_lake"] = crossings[key]
         features.append(record)
 
-    sphere = world.geometry == "sphere"
     return {
-        "format": "major-water-overview-v1",
+        "format": "major-water-overview-v2",
         "world_id": world.world_id,
         "seed": world.seed,
         "generator_version": world.generator_version,
@@ -400,7 +599,10 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
             "width_and_elevation": "metres",
             "area": "square metres",
         },
-        "edges": "great-circle arcs" if sphere else "straight; x wraps only if the world does",
+        "edges": "great-circle arcs" if sphere else "straight",
+        "polygons_rule": "outline rings, even-odd: a ring inside another one bounds a hole",
+        "wrap_rule": _wrap_rule(world),
+        "geometry_tolerance_m": geometry_tolerance_m(world),
         "drainage": "model-estimated areas, not exact metre-scale catchments",
         "status": "estimated and generalised major water",
         **_presentation(world, major),

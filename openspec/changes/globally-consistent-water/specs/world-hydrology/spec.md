@@ -59,7 +59,8 @@ Worlds without hydrology and standalone maps SHALL keep their terrain bytes.
 Shorelines and river courses SHALL NOT expose the axis-aligned generation grid as rectangular lakes
 or right-angle river bends. The outlines SHALL be a deterministic function of world position,
 independent of request bounds and order, and SHALL preserve connections, feature identities, one
-level surface per lake and agreement between overview and region samples.
+level surface per lake and agreement between overview and region samples. A river SHALL be wet
+within 0.75 m of its course, however narrow it is, so it stays connected on the one-metre raster.
 
 #### Scenario: Adjacent regional exports
 - **WHEN** a curved river or shoreline crosses the border between two regional exports
@@ -68,6 +69,10 @@ level surface per lake and agreement between overview and region samples.
 #### Scenario: Lake with an outlet river
 - **WHEN** a lake drains into a visible river
 - **THEN** the river starts at the lake shore without a dry gap
+
+#### Scenario: Narrow river on one-metre pixels
+- **WHEN** a river narrower than one metre of world distance is sampled on the one-metre grid
+- **THEN** its wet pixels form one 8-connected course up to the water it drains into
 
 ### Requirement: Coarse and fine water share feature identity
 Detailed water SHALL retain inherited major river paths, connections, lake surfaces and stable
