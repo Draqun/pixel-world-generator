@@ -148,8 +148,8 @@ climate simulation, and depends on the world and the position only.
   a flat world or a sphere's circumference. Cell values are averaged at shared corners and read
   bilinearly at the carrier position, so wrap joins and cube edges are continuous. A world without
   sea has none. Lakes are not sea. It is not wind or rain: a mountain has no wet and no dry side.
-- Taking `dryness - mean` keeps a world's share of forest about the same: coasts get wetter than
-  without it and the interiors drier. The wetland width still follows `climate` alone.
+- Taking `dryness - mean` moves forest from the interiors to the coasts instead of removing it. The
+  share of forest changes by 2 to 6 percent of the land on the worlds checked. The wetland width still follows `climate` alone.
 
 `biome.png` holds one ID per pixel, first match wins:
 
@@ -197,8 +197,8 @@ categories of the overview's own heights, so no water is sampled twice for the d
   the land around them.
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
-there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land, the rest being
-mostly grassland. Rock does not appear on these overviews. Dryness is visible from about a thousand
+there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land of bounded flat
+and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mostly grassland. Rock does not appear on these overviews. Dryness is visible from about a thousand
 kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
 fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
 the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within

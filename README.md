@@ -482,8 +482,8 @@ gets its own directory.
 The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
 simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
 The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
-the climate is raised by as much as this takes from the average land, so a world keeps its share of
-forest. The effect is weak on worlds much smaller than 4000 km and needs a sea.
+the climate is raised by as much as this takes from the average land, so forests move to the coasts
+and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
 
 It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the

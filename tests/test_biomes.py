@@ -862,6 +862,7 @@ def test_biome_overview_coexists_with_other_exports_in_either_order(tmp_path, ki
     meta = json.loads((directory / "metadata.json").read_bytes())
     assert "biomes" not in meta["omitted_layers"] and "slope" not in meta
     assert meta["biome"]["thresholds"]["rock_slope_step_metres"] == biomes.ROCK_STEP_M
+    assert meta["moisture"]["dryness"]["weight"] == biomes.DRYNESS_WEIGHT
     for name in ("moisture.png", "biome.png"):
         image, depth, colour = read_png(directory / name)
         assert (depth, colour) == (8, 0) and image.shape == generate_overview(world).shape
@@ -928,6 +929,36 @@ def test_dryness_grows_with_the_way_from_the_sea():
 def test_land_behind_a_ridge_is_drier_than_as_far_from_the_sea_without_one():
     dry = biomes.dryness_cells(plain(continent(), (0, 15), ridge=3)).reshape(16, 16)
     assert (dry[:, 4:7] > dry[:, 11:8:-1] + 0.2).all()
+
+
+def test_only_climbing_costs_and_the_way_may_be_diagonal(monkeypatch):
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 1e9)  # nothing reaches the cap
+    base = plain(continent(), ridge=3)
+    dry = biomes.dryness_cells(base).reshape(16, 16)
+    step = dry[8, 2] - dry[8, 1]
+    assert dry[8, 4] - dry[8, 3] == pytest.approx(step)  # down again: the distance alone
+    one = np.arange(256) == 0
+    corner = biomes.dryness_cells(replace(base, drainage=replace(base.drainage, sea=one)))
+    assert corner[17] == pytest.approx(dry[8, 1] + (np.sqrt(2) - 1) * step)
+
+
+def test_the_way_from_the_sea_crosses_the_wrap_join():
+    world = replace(continent(), boundary="wrap_x")
+    dry = biomes.dryness_cells(plain(world)).reshape(16, 16)
+    assert dry[:, 15] == pytest.approx(dry[:, 1])
+
+
+def test_dryness_moves_moisture_but_keeps_the_average_of_the_land(harsh, monkeypatch):
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 1e7)  # nothing reaches the cap
+    base, _ = water_model(make("sphere", seed=4))
+    land = ~base.drainage.sea
+    dry = biomes.dryness_cells(base)[land]
+    mean = np.average(dry, weights=base.mesh.areas_m2[land])
+    assert biomes._dryness(base.world)[1] == pytest.approx(mean) and mean != pytest.approx(
+        dry.mean()
+    )
+    taken = biomes._drying(base, base.mesh.positions[land])
+    assert taken.min() < 0 < taken.max()
 
 
 def test_a_world_without_sea_is_not_dry_and_a_small_one_hardly():

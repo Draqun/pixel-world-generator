@@ -56,8 +56,8 @@ distance transform and no noise sampled over the output array.
 
 `dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
 the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,
-already at weight 0.35). With it, a world keeps about its share of forest, coasts get wetter and
-interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
+already at weight 0.35). With it, the share of forest changes by 2 to 6 percent of the land, coasts get
+wetter and interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
 The wetland width follows the climate alone.
 
 - `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
