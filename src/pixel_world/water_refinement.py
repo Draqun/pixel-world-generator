@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
 from pixel_world.displacement import along
+from pixel_world.lake_shapes import lake_shape
 from pixel_world.overview import overview_shape
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, finite
@@ -70,6 +71,11 @@ class WaterFootprint:
     vertices: tuple[tuple[float, float, float], ...]
     surface_m: float
     parent_id: str
+    parts: tuple[tuple[tuple[float, float, float], ...], ...] = ()  # convex; none: it is convex
+
+    @property
+    def convex(self) -> tuple[tuple[tuple[float, float, float], ...], ...]:
+        return self.parts or (self.vertices,)
 
 
 # Index and sign of the one nonzero axis of every face's normal, right and down.
@@ -158,6 +164,19 @@ def _intersects(base: WorldBackbone, address: CellAddress, feature: WaterFeature
     )
 
 
+def _contains(polygon: tuple, point: tuple, *, convex: bool) -> bool:
+    x, y = point
+    edges = zip(polygon, polygon[1:] + polygon[:1], strict=True)
+    if convex:  # its rim belongs to it
+        signs = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in edges]
+        return all(s >= -1e-12 for s in signs) or all(s <= 1e-12 for s in signs)
+    crossed = (
+        (a[1] > y) != (b[1] > y) and x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        for a, b in edges
+    )
+    return sum(crossed) % 2 == 1
+
+
 def _footprint_intersects(
     base: WorldBackbone, address: CellAddress, footprint: WaterFootprint
 ) -> bool:
@@ -166,12 +185,8 @@ def _footprint_intersects(
         return False
     if any(_box_segment(a, b) for a, b in zip(points, points[1:] + points[:1], strict=True)):
         return True
-    # Convex footprint facets can wholly contain the cell.
-    signs = [
-        (b[0] - a[0]) * (0.5 - a[1]) - (b[1] - a[1]) * (0.5 - a[0])
-        for a, b in zip(points, points[1:] + points[:1], strict=True)
-    ]
-    return all(s >= 0 for s in signs) or all(s <= 0 for s in signs)
+    # A footprint can wholly contain the cell.
+    return _contains(points, (0.5, 0.5), convex=not footprint.parts)
 
 
 def _clip_facet(
@@ -323,13 +338,7 @@ def _surface_profile(
     planes = []
     for shape in footprints:
         polygon = _project(base, address, shape.vertices, directions=True)
-        if not polygon:
-            continue
-        signs = [
-            (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
-            for a, b in zip(polygon, polygon[1:] + polygon[:1], strict=True)
-        ]
-        if all(v >= -1e-12 for v in signs) or all(v <= 1e-12 for v in signs):
+        if polygon and _contains(polygon, point, convex=not shape.parts):
             planes.append((0 if shape.kind == "sea" else 1, shape.feature_id, shape.surface_m))
     return min(planes)[2] if planes else None
 
@@ -834,7 +843,8 @@ def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, shapes: tu
         vertices = list(shape.vertices)
         if _near_anchors(base, address, vertices, vertices[1:] + vertices[:1], 0.0).any():
             return False
-        corners = np.asarray(vertices, dtype=float)[:, : anchors.shape[1]]
+    for part in (part for shape in shapes for part in shape.convex):
+        corners = np.asarray(part, dtype=float)[:, : anchors.shape[1]]
         following = np.roll(corners, -1, axis=0)
         points = anchors
         if base.world.geometry == "sphere":
@@ -1118,82 +1128,44 @@ def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
     return total
 
 
-_LAKE_ROUNDING = 0.35  # radius of an outer lake corner in child spans; side midpoints stay
-_ARC = tuple((math.cos(math.pi / 8 * k), math.sin(math.pi / 8 * k)) for k in range(5))
-
-
-def _lake_outline(members: set, j: int, bank: float) -> list[tuple[float, float]]:
-    """Convex outline of child j's part of a lake, in child spans, clockwise from the top left.
-
-    Sides towards other members reach the child boundary, the others keep a dry bank. An outer
-    corner is round; where two arms of the lake meet around a dry child, the inner corner is
-    cut, so no step is left in the shore.
-    """
-    x, y = j % 4, j // 4
-
-    def member(dx: int, dy: int) -> bool:
-        return 0 <= x + dx < 4 and 0 <= y + dy < 4 and j + dx + 4 * dy in members
-
-    result = []
-    # Corner by corner: its direction and whether the outline arrives along the vertical side.
-    for dx, dy, vertical in ((-1, -1, True), (1, -1, False), (1, 1, True), (-1, 1, False)):
-        across, down = member(dx, 0), member(0, dy)
-        u = (0.0 if across else bank) if dx < 0 else (1.0 if across else 1 - bank)
-        v = (0.0 if down else bank) if dy < 0 else (1.0 if down else 1 - bank)
-        if not across and not down:
-            r = _LAKE_ROUNDING
-            # A quarter circle from the arriving side to the leaving one.
-            for cosine, sine in _ARC:
-                first, second = (cosine, sine) if vertical else (sine, cosine)
-                result.append((u - dx * r * (1 - first), v - dy * r * (1 - second)))
-        elif across and down and not member(dx, dy):
-            corner = [(u, v - dy * bank), (u - dx * bank, v)]
-            result.extend(corner if vertical else corner[::-1])
-        else:
-            result.append((u, v))
-    return result
-
-
 def _new_lake_geometry(
     base: WorldBackbone, patch: "RefinementPatch", group: tuple, identity: str
 ) -> tuple:
     """Reserve dry banks around a new basin, keeping canonical interfaces outside its surface."""
-    members = set(group)
-    bank = base.settings.to_dict()["lake_bank_fraction"]
-    shapes, area = [], 0.0
+    parent = patch.parent.address
     source = min(group, key=lambda j: patch.rank[j])
-    shore = None
-    for j in group:
-        address = patch.children[j].address
-        vertices = tuple(
-            flow_port(base, address, u, v, 0.0, 0.0).position
-            for u, v in _lake_outline(members, j, bank)
-        )
-        area += polygon_area(base, vertices)
-        shapes.append(
-            WaterFootprint(
-                identity, "lake", vertices, float(patch.surfaces_m[j]), patch.parent.address.key
-            )
-        )
-        if j == source:
-            x, y = j % 4, j // 4
-            left = 0.0 if x > 0 and j - 1 in members else bank
-            right = 1.0 if x < 3 and j + 1 in members else 1 - bank
-            top = 0.0 if y > 0 and j - 4 in members else bank
-            bottom = 1.0 if y < 3 and j + 4 in members else 1 - bank
-            u, v = _native(base, address, patch.children[j].outlet)
-            x0, y0, x1, y1 = address.bounds
-            u, v = (u - x0) / (x1 - x0), (v - y0) / (y1 - y0)
-            if u < 0.5:
-                u, v = left, 0.5
-            elif u > 0.5:
-                u, v = right, 0.5
-            else:
-                u, v = 0.5, top if v < 0.5 else bottom
-            shore = flow_port(
-                base, address, u, v, float(patch.surfaces_m[j]), float(patch.accumulation_m2[j])
-            )
-    return tuple(shapes), area, shore
+    rng = step_rng(base.world.seed, "world.water.basins:" + identity)
+    bank = base.settings.to_dict()["lake_bank_fraction"]
+    least = 1.05 * base.settings.min_lake_area_m2 / math.fsum(patch.local_areas_m2[list(group)])
+    outline, parts = lake_shape(group, source, bank, least, rng)
+
+    def placed(points: list) -> tuple:
+        return tuple(flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position for u, v in points)
+
+    level = float(patch.surfaces_m[source])
+    parts = tuple(placed(part) for part in parts)
+    shape = WaterFootprint(identity, "lake", placed(outline), level, parent.key, parts)
+    area = math.fsum(polygon_area(base, part) for part in parts)
+    # The outlet leaves from the last shore on the way from the source's centre to its port's side.
+    address = patch.children[source].address
+    u, v = _native(base, address, patch.children[source].outlet)
+    x0, y0, x1, y1 = address.bounds
+    towards = ((u - x0) / (x1 - x0) - 0.5, (v - y0) / (y1 - y0) - 0.5)
+    axis = 0 if towards[0] else 1
+    sign = math.copysign(1, towards[axis])
+    middle = (source % 4 + 0.5, source // 4 + 0.5)
+    shore = max(
+        (
+            p
+            for p in outline
+            if p[1 - axis] == middle[1 - axis] and (p[axis] - middle[axis]) * sign > 0
+        ),
+        key=lambda p: p[axis] * sign,
+    )
+    start = flow_port(
+        base, parent, shore[0] / 4, shore[1] / 4, level, float(patch.accumulation_m2[source])
+    )
+    return (shape,), area, start, tuple(outline)
 
 
 def _local_features(
@@ -1227,7 +1199,7 @@ def _local_features(
             completed.add(group)
             source = min(group, key=lambda j: patch.rank[j])
             identity = "lake:" + min(children[j].address.key for j in group)
-            lake_shapes, area, shore = _new_lake_geometry(base, patch, group, identity)
+            lake_shapes, area, shore, outline = _new_lake_geometry(base, patch, group, identity)
             if area < base.settings.min_lake_area_m2:
                 continue
             if not _lake_clear_of_anchors(base, parent.address, lake_shapes):
@@ -1252,7 +1224,10 @@ def _local_features(
                         base, flow_port(base, children[j].address, 0.5, 0.5, 0.0, 0.0).position
                     )
                 )
-                wet[j] = True
+                if _contains(outline, (j % 4 + 0.5, j // 4 + 0.5), convex=False):
+                    wet[j] = True
+                else:
+                    del lake_at[j]  # a dry corner of its cells: a river may start here
             visible = connection.area_m2 >= base.settings.min_river_area_m2
             target = connection.feature_id if visible else connection.downstream_ids[0]
             features.append(
