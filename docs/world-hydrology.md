@@ -78,9 +78,10 @@ export whose geometry would exceed 1,048,576 vertices fails. The format name is
 Known limits. The numbers were measured with default settings and seeds 42, 7, 1 and 2:
 
 - Rivers still follow the four-way backbone underneath, though much less visibly since generator
-  0.12.0: about 33% of river length on an Earth-sized overview and 28 to 29% on flat worlds runs
+  0.12.0: about 33% of river length on an Earth-sized overview and 28 to 30% on flat worlds runs
   within 10 degrees of a grid axis, against 22% for courses without a preferred direction (52% and
-  39% in 0.10.0). A quarter of the joins still meet at 75 to 105 degrees, two side rivers entering
+  39% in 0.10.0). About a quarter of the joins, measured one cell up each river, still meet at 75 to
+  105 degrees, two side rivers entering
   one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
   apart. Seen at 1 m, a course also has ruled stretches and some sharp corners.
 - Small lakes made of a few child cells often look like rounded rectangles at 1 m.
@@ -183,7 +184,7 @@ nor export edges create outlets.
 Every quadrilateral cell owns one routing site at its centre, its physical local source area
 and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. A cell drains
 to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop times
-the square root of the area that neighbour already drains. The drop makes a course follow a slope at
+the square root of the area that neighbour has gathered so far, from cells that flooded later. The drop makes a course follow a slope at
 an angle to the grid; the area makes it join a river beside it. The draw changes neither water levels
 nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
 representation is directly used as the parent of a 4 by 4 refinement patch; incoming flux crosses its
@@ -298,7 +299,7 @@ Routing, identities and saved geometry stay on the backbone and child grids, cal
 below. A position in the world is mapped onto the carrier before anything is evaluated there:
 noise displacements keyed by the coordinate, then a smoothing of the courses of larger rivers over
 several backbone cells with a small random bend, then a deformation of each backbone cell where a
-river turns, which makes the right angle a slant. All steps are reversible and never fold, so
+river turns or a larger side river joins, which makes the right angle a slant. All steps are reversible and never fold, so
 connections survive, and every export evaluates the same function. Fine terrain detail is read
 before the last two steps, so close-ups near rivers do not show stretched texture. The whole enabled world is
 displaced, relief included. World edges map onto themselves; the wrap join, cube seams and poles

@@ -297,7 +297,7 @@ not hide the grid. Two further steps do, to a large degree:
 
 - Receivers: a cell drains to one of its strictly lower neighbours that the flood reached earlier,
   drawn from the `world.water.routing` stream in proportion to the drop times the square root of the
-  area that neighbour already drains, sources first. Paths stay acyclic and surfaces, lakes and
+  area that neighbour has gathered so far, highest-flooded cells first. Paths stay acyclic and surfaces, lakes and
   sills do not depend on the draw. Equal levels flood in random order. Without the area, even slopes
   carried parallel rivers one cell apart; the full area instead of its root gave more T-shaped joins
   and more stretch.
@@ -307,8 +307,7 @@ not hide the grid. Two further steps do, to a large degree:
   neighbouring offsets is limited so that the warp's Lipschitz constant is below 1 (0.88 flat, 0.90
   on a sphere), which makes it invertible. World edges and cube corners stay in place.
 - Joins: cells meet only across edges, so inflows arrive at 90 or 180 degrees. A larger side river is
-  smoothed towards the stem above the join, without a random bend there, and where the stem runs
-  straight the cell centre moves downstream as far as in a bend. The bend share is 0.75 instead of
+  smoothed towards the stem above the join, and where the stem runs straight the cell centre moves downstream as far as in a bend. The bend share is 0.75 instead of
   0.8, which pays for the extra stretch.
 
 The two only work together: receivers alone leave steps on the grid (axis share 50% on an

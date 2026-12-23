@@ -24,7 +24,9 @@ from pixel_world.smoothing import smoothing_lattice
 from pixel_world.world import DISPLACEMENT
 from pixel_world.world_water import FACE_ORDER, WorldBackbone
 
-_ITERATIONS = 64  # fixed, so an inverse never depends on what else is in its batch
+# Fixed, so an inverse never depends on what else is in its batch. A step keeps up to 0.82 of the
+# error of a bend cut, which leaves under a millimetre on the largest worlds.
+_ITERATIONS = 128
 # Of an inverse that stops point by point. A step can keep up to 0.9 of the error (see world.py).
 _INVERSE_ITERATIONS = 200
 _BATCH = 16_384  # small enough for the noise temporaries to stay in cache
@@ -65,9 +67,9 @@ def _bend_shifts(base: WorldBackbone, share: float) -> NDArray[np.float64]:
             continue
         into = _EDGES[np.flatnonzero(mesh.edge_neighbours[i] == inflow[i])[0]]
         out = _EDGES[np.flatnonzero(mesh.edge_vertices[i] == drainage.outlet_ports[i])[0]]
-        if into @ out == 0:  # a straight reach has its ports opposite each other
+        if into @ out == 0:  # the reach turns
             shifts[i] = share * (into + out) / 2
-        elif i in joined:
+        elif i in joined:  # straight, with its ports opposite each other
             shifts[i] = share * out / math.sqrt(2)
     return shifts
 

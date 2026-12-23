@@ -187,9 +187,9 @@ def confluence():
     base, cells = water_model(world)
     d = Displacement(base)
     x, y = d.positions(d.real(np.array(((11875.0, 12625.0),))))  # a backbone cell with two inflows
-    region = Region(int(x[0]) - 512, int(y[0]) - 512, 1024, 1024)
+    region = Region(int(x[0]) - 480, int(y[0]) - 480, 960, 960)  # no other river in view
     water = query_water(base, water_windows(world, base, region), cells)
-    axis = np.arange(1024) + 0.5
+    axis = np.arange(960) + 0.5
     return (
         WaterConditioner(base, water, cells),
         region.x_m + axis[None, :],
@@ -304,6 +304,26 @@ def test_side_rivers_join_at_an_acute_angle():
     assert len(angles) > 300
     # On the grid every join is 90 or 180 degrees; bend cuts of the stem alone leave about 82.
     assert np.median(angles) < 72
+
+
+def test_smoothing_alone_turns_side_rivers_downstream(monkeypatch):
+    for warp in ("_bend", "_unbend"):
+        monkeypatch.setattr(Displacement, warp, lambda self, points: points)
+    monkeypatch.setattr(Displacement, "_octave", lambda self, points, length, salt: points)
+    # Smoothed towards the join itself instead of the stem above it: about 88.
+    assert np.median(_join_angles(make("sphere", seed=8))) < 86
+
+
+def test_a_bend_cut_is_inverted_to_the_millimetre_on_a_huge_world():
+    world = make("wrap_x", seed=3, width_m=4_000_000.0, height_m=4_000_000.0)
+    d = moved(world)
+    base = water_model(world)[0]
+    cells = np.repeat(np.flatnonzero(d._shifts.any(axis=1)), 40)
+    span = world.width_m / base.mesh.layout.columns
+    points = base.mesh.positions[cells, :2]
+    points = points + np.random.default_rng(1).uniform(-0.5, 0.5, points.shape) * span
+    points = points.clip(1, world.width_m - 1)
+    assert gap_m(world, d._bend(d._unbend(points)), points).max() < 0.001
 
 
 def test_a_side_river_meets_a_straight_reach_at_a_slant(monkeypatch):

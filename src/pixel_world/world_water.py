@@ -235,10 +235,10 @@ def solve_backbone(
     """Route a whole bounded graph; only actual world outlets seed priority-flood.
 
     `draws` holds two uniform values per cell. With them a cell picks its receiver among all
-    lower neighbours in proportion to their drop times the square root of the area each already
-    drains. The drop makes a path follow a slope that runs at an angle to the grid; the area makes
-    it join a river beside it, or even slopes would carry parallel rivers one cell apart. Equal
-    levels flood in no preferred direction.
+    lower neighbours in proportion to their drop times the square root of the area each has gathered
+    so far, from cells that flooded later. The drop makes a path follow a slope that runs at an
+    angle to the grid; the area makes it join a river beside it, or even slopes would carry parallel
+    rivers one cell apart. Equal levels flood in no preferred direction.
     """
     finite(sea_level_m, "sea_level_m")
     ground = np.asarray(ground_m)
