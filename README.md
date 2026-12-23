@@ -488,11 +488,12 @@ and do not vanish. The effect is weak on worlds much smaller than 4000 km and ne
 
 It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow, 7 tundra) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
-land before water carving is 15 degrees or steeper; snow, on spheres only, poleward of an irregular
-line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
-damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; tundra,
-on spheres only, poleward of an irregular line near 56 degrees; forest where moisture is 0.6 or
-more; grassland otherwise. The terrain is gentle today, so rock is rare.
+land before water carving is 7 degrees or steeper over 16 m (heights 8 m to each side, unlike
+`slope.png`); snow, on spheres only, poleward of an irregular line near 66.5 degrees; wetland on wet
+ground beside lake or river water, about 32 m wide, wider in damp zones, broken or absent in dry
+ones and never past 128 m; tundra, on spheres only, poleward of an irregular line near 56 degrees;
+forest where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is
+rare and large worlds have none.
 `--season` changes where the snow lies, see [seasons](#seasons). Tundra does not move.
 
 ```sh

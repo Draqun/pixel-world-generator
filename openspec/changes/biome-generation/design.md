@@ -45,10 +45,14 @@ distance transform and no noise sampled over the output array.
   generated one pixel wider where the world allows and cropped. That pixel does not count against
   the 1,048,576 sample budget, or a 1024 x 1024 region could no longer be exported. Only real world
   edges use one-sided differences; wrapped edges wrap. Region edges are never special.
-- The rock rule uses the **natural slope**: the same differences on relief and detail before erosion
-  and water carving. Carved banks would otherwise draw thin "rock" lines along rivers. The natural
+- The rock rule uses the **natural slope**: central differences on relief and detail before erosion
+  and water carving, from samples 8 m to each side, 16 m apart. Carved banks would otherwise draw
+  thin "rock" lines along rivers, and over one metre the fine detail alone decides. The natural
   slope needs no water and no erosion context, so the overview can evaluate it at one sample with
-  four extra terrain samples one metre away.
+  four extra terrain samples 8 m away. A region generates 8 samples of margin for it; `slope.png`
+  still uses one. On a sphere the overview steps 8 m east and north along great circles, as a region
+  anchored at the sample does, also past a pole; a region anchored elsewhere measures along its own
+  grid, which can decide a sample close to the limit differently.
 
 ### Moisture
 
@@ -153,10 +157,11 @@ east and north, which differ by at most the projection scale error (1%).
 IDs: 0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow. First match wins:
 
 1. water: the physical water category of the position is not dry;
-2. rock: natural slope >= 15 degrees;
+2. rock: natural slope >= 7 degrees, measured over 16 m;
 3. snow: the seasonal snow rule above (spheres only);
 4. wetland: closer to fresh water than the local wetland width, moisture >= 0.6 and natural slope
-   <= 10 degrees (at 5 degrees the shore strip was speckled);
+   <= 10 degrees (at 5 degrees the shore strip was speckled; rock now wins from 7, so this limit is
+   no longer reached);
 5. forest: moisture >= 0.6;
 6. grassland.
 
@@ -166,10 +171,10 @@ is value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the st
 clamp to 64 m, up to 37% of the wettest places hit the limit of 128 m and showed its smooth outline;
 with it, about 1%.
 
-At 15 degrees rock covers at most 0.001% of the sampled dry land. The owner still has to choose
-between this and a lower limit. At the same area, a slope over 16 m gives connected patches where
-the 1 m slope gives scattered dashes; 7 degrees over 16 m covers up to 0.44% of 16 km worlds and
-nothing on large ones.
+The owner chose 7 degrees over 16 m: at the same area, a slope over 16 m gives connected patches
+where the 1 m slope gives scattered dashes. On overviews of 16 km worlds (seeds 42, 7 and 1) rock
+covers 0.04%, 0.27% and 0.07% of the dry land samples, and up to 8% of a single 1 km region. 256 km,
+4000 km and Earth-sized worlds have none: their natural slopes over 16 m reach 4.8 to 5.7 degrees.
 
 The thresholds are versioned constants recorded in every biome metadata file. They are not part of
 the world definition, so `world.json`, world identity and model identity do not change.
@@ -196,8 +201,8 @@ the world definition, so `world.json`, world identity and model identity do not 
 
 ## Risks / Trade-offs
 
-- [Rock is almost absent] Terrain is gentle, also on small worlds. Documented; terrain is not changed
-  here. See Classification for the open choice.
+- [Rock is rare, and absent on large worlds] Terrain is gentle. Documented; terrain is not changed
+  here.
 - [Finer water has no moisture within 1 m of an anchor] A dot of at most 1 m radius can differ in
   category from its surroundings. Accepted, like the terrain taper.
 - [Moisture is an artistic proxy] Name it as such; claim no climate realism.
@@ -220,6 +225,8 @@ earlier ones, so they follow the generator version rule. Rollback removes the sw
 - Biomes for the standalone `generate` command or for worlds without hydrology: they have no world
   water to measure from.
 - Biomes on by default: changes existing default exports and region IDs.
+- Rock at 15 degrees over 1 m: no rock on the overviews of the six worlds above, a few dots in 1 m
+  regions. A lower limit over 1 m: scattered dashes.
 - Rock at 40 degrees: only carved banks reach it. Rock from the exported slope: thin rock lines
   along rivers.
 - Snow from height: 0.8 of the range never occurs, and a low snow line in metres would invent

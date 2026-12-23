@@ -126,8 +126,8 @@ SHALL coexist.
 
 ### Requirement: Every sample has one documented biome
 `biome.png` SHALL assign one of water (0), grassland (1), forest (2), wetland (3), rock (4) or snow
-(5) to every pixel, with water first. Rock SHALL use the slope of the land before water carving.
-Snow SHALL follow the polar snow rule. Thresholds and precedence SHALL be recorded in metadata.
+(5) to every pixel, with water first. Rock SHALL be ground where the slope of the land before water
+carving, from central differences of samples 8 m to each side, is at least 7 degrees. Snow SHALL follow the polar snow rule. Thresholds and precedence SHALL be recorded in metadata.
 
 #### Scenario: Water overrides
 - **WHEN** a water sample also satisfies a rock or snow rule
@@ -136,6 +136,10 @@ Snow SHALL follow the polar snow rule. Thresholds and precedence SHALL be record
 #### Scenario: River bank
 - **WHEN** water carving makes a steep bank on gentle ground
 - **THEN** `slope.png` shows the bank and the bank is not classified as rock
+
+#### Scenario: Fine detail alone
+- **WHEN** the land is steeper than 7 degrees over one metre but not over 16 m
+- **THEN** it is not classified as rock
 
 #### Scenario: Thresholds
 - **WHEN** synthetic samples sit exactly on each threshold

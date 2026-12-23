@@ -41,7 +41,7 @@ from pixel_world.conditioning import _closest, _directions, water_model
 from pixel_world.overview import generate_overview
 from pixel_world.png import read_png
 from pixel_world.region_water import generate_region_water
-from pixel_world.regional import Region, _carrier, _terrain_field, generate_region
+from pixel_world.regional import Region, _carrier, _positions, _terrain_field, generate_region
 from pixel_world.water_refinement import WaterFootprint, query_water
 from pixel_world.world_overview_water import draw_major_water, major_water
 from pixel_world.writer import (
@@ -135,12 +135,13 @@ def test_tiles_and_overlapping_requests_equal_the_whole(name):
 )
 def test_real_world_edges_use_one_sided_differences(x, y, margins):
     world, region = make("flat", seed=7), Region(x, y, 32, 32)
-    kept = {}
-    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
+    kept, step = {}, biomes.ROCK_STEP_M
+    ringed, category, water = generate_region_water(world, region, margin=step, kept=kept)
     found = region_layers(world, region, ringed, category, water, kept)
     assert np.array_equal(found["slope.png"], reference(world, region, **margins))
     # The natural ground has the same edges: whatever lies beyond them changes no biome.
-    kept["natural"][0 if y == 0 else -1] = kept["natural"][:, 0 if x == 0 else -1] = 9.0
+    beyond = slice(step) if y == 0 else slice(-step, None)
+    kept["natural"][beyond] = kept["natural"][:, beyond] = 9.0
     again = region_layers(world, region, ringed, category, water, kept)
     assert np.array_equal(found["biome.png"], again["biome.png"])
 
@@ -546,13 +547,13 @@ def test_every_sample_has_one_biome_in_the_recorded_order():
     assert [one(water=code, **everything) for code in (1, 2, 3)] == [WATER] * 3
     assert one(**everything) == ROCK
     assert one(**everything | {"natural": 0.0}) == SNOW
-    wet = {"shore": True, "moisture": 0.6, "natural": 10.0}
+    wet = {"shore": True, "moisture": 0.6, "natural": 6.99}
     assert one(**wet) == WETLAND
     assert one(**wet | {"shore": False}) == FOREST
-    assert one(**wet | {"natural": 10.01}) == FOREST
+    assert one(**wet | {"natural": 7.0}) == ROCK  # before the wetland limit of 10 degrees
     assert one(**wet | {"moisture": 0.5999}) == GRASSLAND
-    assert one(natural=15.0) == ROCK
-    assert one(natural=14.99) == GRASSLAND
+    assert one(natural=7.0) == ROCK
+    assert one(natural=6.99) == GRASSLAND
     assert one(moisture=0.6) == FOREST
     cold = {"tundra": True}
     assert one(water=1, **cold) == WATER
@@ -561,6 +562,54 @@ def test_every_sample_has_one_biome_in_the_recorded_order():
     assert one(**wet | cold) == WETLAND  # bog
     assert one(moisture=1.0, **cold) == TUNDRA
     assert one(**cold) == TUNDRA
+
+
+def test_a_surface_exactly_at_the_limit_over_16_metres_is_rock():
+    step = biomes.ROCK_STEP_M
+    assert (2 * step, biomes.ROCK_SLOPE_DEG) == (16, 7.0)
+    for degrees, expected in ((7.0, ROCK), (6.999, GRASSLAND)):
+        rise = 2 * step * np.tan(np.radians(degrees))
+        height = np.tile(np.linspace(0, rise, 2 * step + 1), (2 * step + 1, 1))
+        natural = slope_degrees(height, step)
+        dry, no = np.zeros((1, 1), np.uint8), np.zeros((1, 1), bool)
+        assert classify(dry, natural, no, no, np.zeros((1, 1)), no)[0, 0] == expected
+
+
+def test_fine_noise_alone_is_not_rock():
+    step = biomes.ROCK_STEP_M
+    height = np.random.default_rng(1).random((64 + 2 * step, 64 + 2 * step)) * 0.6
+    metre = slope_degrees(height)
+    assert (metre >= biomes.ROCK_SLOPE_DEG).mean() > 0.3
+    assert slope_degrees(height, step).max() < biomes.ROCK_SLOPE_DEG / 2
+
+
+@pytest.mark.parametrize(
+    "kind, x, y",
+    [("flat", 3, 100), ("flat", 2000, 4000), ("wrap", 3, 100), ("wrap", 4003, 2000)],
+    ids=["west edge", "south edge", "west of the join", "east of the join"],
+)
+def test_rock_reads_one_slope_for_overview_and_region_at_edges_and_the_join(kind, x, y):
+    world, step, kept = make(kind, seed=7), biomes.ROCK_STEP_M, {}
+    generate_region(world, Region(x, y, 1, 1), margin=step, kept=kept)
+    natural = biomes._within_world(world, Region(x, y, 1, 1), kept["natural"].copy())
+    expected = slope_degrees(natural * world.height_range_m, step)[0, 0]
+    found = biomes._natural_slope_around(world, np.array([x + 0.5]), np.array([y + 0.5]))
+    assert found[0] == pytest.approx(expected, abs=1e-9) and np.isfinite(found[0])
+
+
+@pytest.mark.parametrize("lon, lat", [(30.0, 89.9), (180.0, -89.99), (-180.0, 10.0)])
+def test_rock_neighbours_lie_16_metres_apart_past_poles_and_the_seam(lon, lat):
+    world, step = make("sphere", seed=4), biomes.ROCK_STEP_M
+    east = np.array((0.0, -step, step, 0.0, 0.0))  # centre, west, east, north, south
+    south = np.array((0.0, 0.0, 0.0, -step, step))
+    first, second = _positions(world, Region(0, 0, 1, 1, lon, lat), east, south)
+    moved = water_model(world)[0].displacement
+    carrier, detail = moved.carrier_and_detail(first, second)
+    points = moved.positions(carrier), moved.positions(detail)
+    height = _terrain_field(world, first, second, *points) * world.height_range_m
+    expected = np.degrees(np.arctan(np.hypot(height[2] - height[1], height[4] - height[3]) / 16))
+    found = biomes._natural_slope_around(world, np.array([lon]), np.array([lat]))
+    assert found[0] == pytest.approx(expected, abs=1e-6)
 
 
 def test_preview_shades_land_alike_in_every_row_batch():
@@ -617,6 +666,7 @@ def test_the_ground_widens_and_breaks_the_wood_beside_water():
 
 def test_wetland_has_its_own_stream(monkeypatch):
     world, region = WET["flat"]
+    monkeypatch.setattr(biomes, "ROCK_SLOPE_DEG", 90.0)  # else rock hides the wetland here
     first = layers(world, region)
     weight = biomes.WATER_WEIGHT
     monkeypatch.setattr(biomes, "WATER_WEIGHT", 0.0)  # else the noise shapes moisture beside water
@@ -630,11 +680,12 @@ def test_wetland_has_its_own_stream(monkeypatch):
 @pytest.mark.parametrize("name", WET)
 def test_biomes_align_with_water_and_natural_ground(name):
     world, region = WET[name]
-    kept = {}
-    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
-    assert np.array_equal(ringed, generate_region(world, region, margin=1))
+    kept, step = {}, biomes.ROCK_STEP_M
+    ringed, category, water = generate_region_water(world, region, margin=step, kept=kept)
+    assert np.array_equal(ringed, generate_region(world, region, margin=step))
     found = region_layers(world, region, ringed, category, water, kept)
-    shaded = biomes.biome_preview(found["biome.png"], ringed * (world.height_range_m / 65535))
+    near = ringed[step - 1 : 1 - step, step - 1 : 1 - step]
+    shaded = biomes.biome_preview(found["biome.png"], near * (world.height_range_m / 65535))
     assert np.array_equal(found["biome-preview.png"], shaded)
     biome = found["biome.png"]
     assert np.array_equal(biome == WATER, category != 0)
@@ -642,31 +693,31 @@ def test_biomes_align_with_water_and_natural_ground(name):
     assert found["biome-preview.png"].shape == (region.height, region.width, 3)
     # The natural ground is relief and detail alone: what an uneroded world without water is.
     base, _ = water_model(world)
-    carrier, detail = _carrier(base.displacement, world, region, 1)
+    carrier, detail = _carrier(base.displacement, world, region, step)
     moved = base.displacement
     at, detail_at = (moved.positions(p.reshape(-1, p.shape[-1])) for p in (carrier, detail))
     wide = replace(
         region,
-        x_m=region.x_m - 1,
-        y_m=region.y_m - 1,
-        width=region.width + 2,
-        height=region.height + 2,
+        x_m=region.x_m - step,
+        y_m=region.y_m - step,
+        width=region.width + 2 * step,
+        height=region.height + 2 * step,
     )
     first, second = np.broadcast_arrays(*positions(world, wide))
     expected = _terrain_field(world, first, second, at, detail_at)
     assert np.array_equal(kept["natural"], expected)
-    assert np.array_equal(kept["carrier"], carrier[1:-1, 1:-1])
+    assert np.array_equal(kept["carrier"], carrier[step:-step, step:-step])
 
 
 def test_a_carved_bank_is_steep_but_no_rock():
     banks = 0
     for world, region in WET.values():
         found = layers(world, region)
-        kept = {}
-        generate_region(world, region, margin=1, kept=kept)
+        kept, step, limit = {}, biomes.ROCK_STEP_M, biomes.ROCK_SLOPE_DEG
+        generate_region(world, region, margin=step, kept=kept)
         height = kept["natural"] * world.height_range_m
-        gentle = slope_degrees(height) < 15
-        carved = (found["slope.png"] >= encode_slope(np.array(15.0))) & gentle
+        gentle = slope_degrees(height, step) < limit
+        carved = (found["slope.png"] > encode_slope(np.array(limit))) & gentle
         banks += carved.sum()
         assert not (found["biome.png"][carved] == ROCK).any()
     assert banks
@@ -695,7 +746,7 @@ def test_water_layers_change_no_biome_byte(tmp_path):
     for legend in ("0 = water", "1 = grassland", "2 = forest", "3 = wetland", "4 = rock"):
         assert legend in guide
     meta = json.loads((first / "metadata.json").read_bytes())["biome"]
-    assert meta["legend"]["5"] == "snow" and meta["thresholds"]["rock_slope_degrees"] == 15
+    assert meta["legend"]["5"] == "snow" and meta["thresholds"]["rock_slope_degrees"] == 7
     assert meta["legend"]["7"] == "tundra" and "6" not in meta["legend"]
     assert "7 = tundra" in guide and "6 = " not in guide
     assert meta["precedence"][2:5] == ["snow", "wetland", "tundra"]
@@ -881,19 +932,16 @@ def test_the_overview_agrees_with_a_region_at_its_anchors(kind):
     assert {WATER, FOREST} <= set(ids.ravel().tolist())
 
 
-@pytest.mark.parametrize("step, degrees", [(1, 9.0), (8, 7.0)])
-def test_either_rock_rule_agrees_at_anchors(monkeypatch, step, degrees):
-    monkeypatch.setattr(biomes, "ROCK_STEP_M", step)
-    monkeypatch.setattr(biomes, "ROCK_SLOPE_DEG", degrees)
+def test_rock_agrees_at_anchors():
     world, region = ANCHORED["flat"]
     steep = replace(world, height_range_m=4 * world.height_range_m)
     assert ROCK in assert_agrees_at_anchors(steep, region)
 
 
-def test_a_wider_rock_step_leaves_slope_png_alone(monkeypatch):
+def test_the_rock_step_leaves_slope_png_alone(monkeypatch):
     world, region = WORLDS["flat"]
     before = layers(world, region)
-    monkeypatch.setattr(biomes, "ROCK_STEP_M", 8)
+    monkeypatch.setattr(biomes, "ROCK_STEP_M", 1)
     after = layers(world, region)
     assert np.array_equal(before["slope.png"], after["slope.png"])
     assert np.array_equal(before["moisture.png"], after["moisture.png"])
