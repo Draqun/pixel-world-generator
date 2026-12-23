@@ -60,6 +60,11 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 - [x] 10.1 Replace the gate that fades terrain detail at overview anchors, in hydrology-enabled worlds only, by subtracting an interpolation of the detail at the anchors; verify exact agreement with the overview at anchors, split-equals-whole, no spectral peak at the anchor spacing on small worlds, normal detail strength at anchors, poles and seams, and unchanged bytes without hydrology.
 
+## 11. Natural small lakes
+
+- [x] 11.1 Replace the grid-bound outline of each small lake by one irregular outline without necks; verify deterministic shapes, no touching or split lakes, an outlet for every lake, split-equals-whole and agreement of overview and regions at anchors.
+- [x] 11.2 Raise dry ground beside a lake to its surface and slope the bed from the shore; verify no dry shore below the water, no bed at or above it, unchanged anchors and unchanged worlds without hydrology.
+
 ## Workflow follow-up
 
 - After the final slice and owner acceptance, synchronize specs and archive this change in its
