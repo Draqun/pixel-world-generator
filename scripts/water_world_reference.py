@@ -247,7 +247,7 @@ def _shares(world: WorldDefinition, directory: Path) -> dict[str, float]:
     land = weight[ids != 0].sum()
     return {
         name: round(float(100 * weight[ids == code].sum() / land), 2) if land else 0.0
-        for code, name in enumerate(BIOMES)
+        for code, name in BIOMES.items()
         if code
     }
 

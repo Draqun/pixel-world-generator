@@ -34,9 +34,18 @@ MOISTURE_LAYER = "moisture.png"
 BIOME_LAYER = "biome.png"
 PREVIEW_LAYER = "biome-preview.png"
 
-# IDs of biome.png; the first matching rule wins: water, rock, snow, wetland, forest, grassland.
-WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW = range(6)
-BIOMES = ("water", "grassland", "forest", "wetland", "rock", "snow")
+# IDs of biome.png; the first matching rule wins: water, rock, snow, wetland, tundra, forest,
+# grassland. ID 6 is not used yet.
+WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW, _, TUNDRA = range(8)
+BIOMES = {
+    WATER: "water",
+    GRASSLAND: "grassland",
+    FOREST: "forest",
+    WETLAND: "wetland",
+    ROCK: "rock",
+    SNOW: "snow",
+    TUNDRA: "tundra",
+}
 COLOURS = (  # of biome-preview.png, by ID
     (38, 108, 214),
     (182, 196, 118),
@@ -44,6 +53,8 @@ COLOURS = (  # of biome-preview.png, by ID
     (130, 166, 136),
     (146, 134, 122),
     (242, 245, 248),
+    (0, 0, 0),  # no sample has ID 6
+    (166, 164, 148),
 )
 # Rock: natural slope of at least this, from samples ROCK_STEP_M to each side. A gentler limit
 # over a longer distance (7 degrees, 8 m) is the open alternative; both rules need only these two.
@@ -72,12 +83,18 @@ SEASON_SHIFT_DEG = 10.0
 # Northern-hemisphere names: how far the north snow line lies poleward of SNOW_LINE_DEG. The south
 # one lies as far the other way. A season changes snow only.
 SEASONS = {"spring": 0.0, "summer": SEASON_SHIFT_DEG, "autumn": 0.0, "winter": -SEASON_SHIFT_DEG}
-# The snow edge is moved by fractal noise on the unit direction: each octave has a quarter of
-# the height and of the lattice spacing of the one before, so the edge is ragged at every scale.
-# The sum of all heights stays within SNOW_OFFSET_DEG.
+# Latitude edges (snow, tundra) are moved by fractal noise on the unit direction: each octave has
+# a quarter of the height and of the lattice spacing of the one before, so an edge is ragged at
+# every scale. The sum of all heights stays within the edge's bound.
 SNOW_OFFSET_DEG = 10.0
-_SNOW_SPACING = 1.8  # lattice spacing of an octave as an arc, in units of its height
-_SNOW_FINEST_M = 7.0
+_EDGE_SPACING = 1.8  # lattice spacing of an octave as an arc, in units of its height
+_EDGE_FINEST_M = 7.0
+
+# Tundra lies where the band value, abs(latitude) plus an offset within BAND_OFFSET_DEG, reaches
+# TUNDRA_DEG. Height plays no part.
+BAND_STREAM = "world.biomes.bands"
+BAND_OFFSET_DEG = 8.0
+TUNDRA_DEG = 56.0
 
 CLIMATE_STREAM = "world.biomes.moisture"
 # Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
@@ -554,6 +571,32 @@ def wetland_shore(
     return near > water_proximity(width * (1 + noise))
 
 
+def _edge_noise(
+    world: WorldDefinition, stream: str, bound_deg: float, points: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Degrees within `bound_deg` that move a latitude edge at N carrier points of a sphere."""
+    heights = []
+    height = bound_deg * 3 / 4  # the whole series of quarters adds up to the bound
+    while math.radians(height) * _EDGE_SPACING * world.radius_m >= _EDGE_FINEST_M:
+        heights.append(height)
+        height /= 4
+    octaves = [(math.radians(h) * _EDGE_SPACING, h) for h in heights]
+    return _octaves(world, stream, points.T, octaves, np.zeros(len(points)))
+
+
+def _past_edge(past: NDArray[np.float64], bound_deg: float, edge_at) -> NDArray[np.bool_]:
+    """`past >= edge_at(indices)`, for degrees `past` a line that noise within `bound_deg` moves.
+
+    The noise is read only where it decides.
+    """
+    result = past >= bound_deg
+    edge = np.flatnonzero((past >= -bound_deg) & ~result)
+    for start in range(0, edge.size, _NOISE_BATCH):
+        part = edge[start : start + _NOISE_BATCH]
+        result[part] = past[part] >= edge_at(part)
+    return result
+
+
 def snow_at(
     base: WorldBackbone,
     longitude: NDArray[np.float64],
@@ -570,24 +613,30 @@ def snow_at(
     world = base.world
     if world.geometry != "sphere":
         return np.zeros(len(points), dtype=bool)
-    beyond = np.abs(latitude) - np.where(latitude >= 0, north_line, south_line)
-    snow = beyond >= SNOW_OFFSET_DEG
-    edge = np.flatnonzero((beyond >= -SNOW_OFFSET_DEG) & ~snow)  # only here does noise decide
-    heights = []
-    height = SNOW_OFFSET_DEG * 3 / 4  # the whole series of quarters adds up to the bound
-    while math.radians(height) * _SNOW_SPACING * world.radius_m >= _SNOW_FINEST_M:
-        heights.append(height)
-        height /= 4
-    octaves = [(math.radians(h) * _SNOW_SPACING, h) for h in heights]
-    for start in range(0, edge.size, _NOISE_BATCH):
-        part = edge[start : start + _NOISE_BATCH]
+
+    def edge_at(part: NDArray) -> NDArray:
         moved = np.where(latitude[part] < 0, SNOW_LINE_DEG - south_line, north_line - SNOW_LINE_DEG)
         where = points[part]
         if moved.any():  # read the noise where the edge lies in spring
             where = base.displacement.carrier(longitude[part], latitude[part] - moved)
-        offset = _octaves(world, SNOW_STREAM, where.T, octaves, np.zeros(part.size))
-        snow[part] = beyond[part] >= offset
-    return snow
+        return _edge_noise(world, SNOW_STREAM, SNOW_OFFSET_DEG, where)
+
+    beyond = np.abs(latitude) - np.where(latitude >= 0, north_line, south_line)
+    return _past_edge(beyond, SNOW_OFFSET_DEG, edge_at)
+
+
+def tundra_at(
+    base: WorldBackbone, latitude: NDArray[np.float64], points: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Which positions are cold enough for tundra: the band value reaches TUNDRA_DEG."""
+    world = base.world
+    if world.geometry != "sphere":
+        return np.zeros(len(points), dtype=bool)
+    return _past_edge(
+        np.abs(latitude) - TUNDRA_DEG,
+        BAND_OFFSET_DEG,
+        lambda part: -_edge_noise(world, BAND_STREAM, BAND_OFFSET_DEG, points[part]),
+    )
 
 
 def classify(
@@ -596,13 +645,15 @@ def classify(
     snow: NDArray[np.bool_],
     shore: NDArray[np.bool_],
     moisture: NDArray[np.float64],
+    tundra: NDArray[np.bool_],
 ) -> NDArray[np.uint8]:
-    """Biome IDs from the water category, natural slope, snow, `wetland_shore` and moisture."""
+    """Biome IDs from the water category, natural slope, snow, `wetland_shore`, moisture and
+    `tundra_at`."""
     wet = moisture >= WET_MOISTURE
     wetland = wet & shore & (natural_deg <= WETLAND_SLOPE_DEG)
     return np.select(
-        (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, wet),
-        (WATER, ROCK, SNOW, WETLAND, FOREST),
+        (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, tundra, wet),
+        (WATER, ROCK, SNOW, WETLAND, TUNDRA, FOREST),
         GRASSLAND,
     ).astype(np.uint8)
 
@@ -661,7 +712,8 @@ def region_layers(
         value = _moisture(dampness, near, noise, _drying(base, points))
         snow = snow_at(base, first.ravel(), second.ravel(), points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
+        tundra = tundra_at(base, second.ravel(), points)
+        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value, tundra)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
     return {
@@ -716,8 +768,9 @@ def _ringed(array: NDArray, wraps: bool) -> NDArray:
 def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
     """Preview colours for samples too far apart to draw the edges between them: no lone pixels.
 
-    Grass, forest and wetland take the 3 x 3 majority of the wooded two against grass, a
-    wetland being narrower than such a pixel. A lone water sample reads as the land around it.
+    Grass, forest, wetland and tundra take the 3 x 3 majority among grass, the wooded two (a
+    wetland being narrower than such a pixel) and tundra. A lone water sample reads as the land
+    around it.
     """
 
     def around(mask: NDArray[np.bool_]) -> NDArray[np.uint8]:
@@ -727,10 +780,13 @@ def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
 
     lone = (ids == WATER) & (around(ids == WATER) == 1)
     wooded = (ids == FOREST) | (ids == WETLAND)
-    land = wooded | (ids == GRASSLAND)
-    changed = land | lone
+    grass, tundra = ids == GRASSLAND, ids == TUNDRA
+    changed = wooded | grass | tundra | lone
+    forests, grasses, tundras = around(wooded), around(grass), around(tundra)
     shown = ids.copy()
-    shown[changed] = np.where(2 * around(wooded) > around(land), FOREST, GRASSLAND)[changed]
+    majority = np.where(forests > grasses, FOREST, GRASSLAND)
+    majority[tundras > np.maximum(forests, grasses)] = TUNDRA
+    shown[changed] = majority[changed]
     shown[lone & (around(ids == SNOW) > 4)] = SNOW
     return shown
 
@@ -767,7 +823,8 @@ def overview_layers(
         value = _moisture(dampness, near, noise, _drying(base, points))
         snow = snow_at(base, first, second, points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        ids = classify(category[rows].ravel(), natural, snow, shore, value)
+        tundra = tundra_at(base, second, points)
+        ids = classify(category[rows].ravel(), natural, snow, shore, value, tundra)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
         biome[rows] = ids.reshape(category[rows].shape)
     sphere = world.geometry == "sphere"
@@ -806,7 +863,7 @@ def overview_biome_metadata(metadata: dict, season: str = "spring") -> dict:
         "preview_water_symbols": "major overview water, drawn on the preview only",
         "preview_smoothing": (
             f"where samples are more than {WATER_REACH_M} m apart, the preview shows the 3 x 3 "
-            "majority of grass against forest and wetland, and hides lone water samples"
+            "majority among grass, forest with wetland, and tundra, and hides lone water samples"
         ),
     }
     return result
@@ -822,8 +879,8 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
             "layer": BIOME_LAYER,
             "preview": PREVIEW_LAYER,
             "encoding": "uint8 IDs, see legend; the preview is presentation only",
-            "legend": {str(code): name for code, name in enumerate(BIOMES)},
-            "precedence": ["water", "rock", "snow", "wetland", "forest", "grassland"],
+            "legend": {str(code): name for code, name in BIOMES.items()},
+            "precedence": ["water", "rock", "snow", "wetland", "tundra", "forest", "grassland"],
             "natural_slope": (
                 "slope of relief and detail before erosion and water carving, not quantized"
             ),
@@ -854,8 +911,16 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "offset_bound_degrees": SNOW_OFFSET_DEG,
                 "offset": (
                     "3D value noise at carrier directions; octaves a quarter apart in height and "
-                    f"spacing, spacing {_SNOW_SPACING} times the height as an arc, down to 7 m"
+                    f"spacing, spacing {_EDGE_SPACING} times the height as an arc, down to 7 m"
                 ),
+            },
+            "tundra": {
+                "geometry": "spherical worlds only",
+                "rule": "abs(latitude) + offset >= min_degrees",
+                "min_degrees": TUNDRA_DEG,
+                "stream": BAND_STREAM,
+                "offset_bound_degrees": BAND_OFFSET_DEG,
+                "offset": "value noise built like biome.snow.offset",
             },
         },
         "moisture": {

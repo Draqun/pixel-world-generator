@@ -336,7 +336,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "ground. Small worlds are hardly affected."
         )
     if "biome" in meta:
-        legend = ", ".join(f"{code} = {name}" for code, name in enumerate(BIOMES))
+        legend = ", ".join(f"{code} = {name}" for code, name in BIOMES.items())
         limits = meta["biome"]["thresholds"]
         snow = meta["biome"]["snow"]
         north, south = snow["north_line_degrees"], snow["south_line_degrees"]
@@ -352,12 +352,15 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "ones\n"
             f"and never past {meta['moisture']['water_reach_m']:.0f} m, at most "
             f"{limits['wetland_max_slope_degrees']:.0f} degrees steep;\n"
+            "tundra, spheres only, poleward of irregular lines near "
+            f"{meta['biome']['tundra']['min_degrees']:.0f} degrees north and south;\n"
             f"forest, moisture {limits['wetland_and_forest_min_moisture']} or more; "
             "grassland, the rest.\n"
             "Natural slope is that of the land before erosion and water carve it, so river banks\n"
             "are not rock. biome-preview.png is for looking at: water blue, grassland light "
             "olive,\n"
-            "forest dark green, wetland grey-green, rock grey-brown, snow white.\n\n"
+            "forest dark green, wetland grey-green, rock grey-brown, snow white, tundra pale "
+            "grey-khaki.\n\n"
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
     return f"""# {kind}

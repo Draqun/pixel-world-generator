@@ -486,13 +486,14 @@ widens, narrows and breaks off. The sea adds nothing. Land that is far from the 
 the climate is raised by as much as this takes from the average land, so forests move to the coasts
 and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
 
-It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
+It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow, 7 tundra) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
 land before water carving is 15 degrees or steeper; snow, on spheres only, poleward of an irregular
 line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
-damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; forest
-where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is rare.
-`--season` changes where the snow lies, see [seasons](#seasons).
+damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; tundra,
+on spheres only, poleward of an irregular line near 56 degrees; forest where moisture is 0.6 or
+more; grassland otherwise. The terrain is gentle today, so rock is rare.
+`--season` changes where the snow lies, see [seasons](#seasons). Tundra does not move.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
@@ -535,8 +536,8 @@ Limits of this stage:
 bytes. It cannot be combined with `--water major`. Every pixel is the sample at its centre under the
 rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
 Only backbone water exists here, and most rivers are far narrower than a pixel: the preview alone
-draws major water on top. Where samples are more than 128 m apart, the preview also smooths forest
-edges and hides lone samples.
+draws major water on top. Where samples are more than 128 m apart, the preview also smooths the
+edges of forest and tundra and hides lone samples.
 
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--biomes"
@@ -555,7 +556,8 @@ default.
 | winter | 56.5 | 76.5 |
 
 Only snow and what it covers change: terrain, water, slope and moisture stay. The edge keeps its
-shape and moves with the line. Autumn rasters equal spring rasters. Flat worlds have no latitude and
+shape and moves with the line. Land that loses its snow and lies beyond the tundra line is tundra,
+unless it is rock or wetland. Autumn rasters equal spring rasters. Flat worlds have no latitude and
 reject any season but spring, as does a command without `--biomes`. Seasons of one world live side
 by side in one project: each overview has its own directory and each region its own area. Metadata
 and guides name the season.
