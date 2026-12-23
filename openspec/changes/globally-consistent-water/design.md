@@ -260,9 +260,10 @@ flux, identities and saved geometry stay on that grid, the carrier. A real posit
 the carrier before anything is evaluated there: coordinate-keyed noise displacements from the
 `world.water.displacement` stream, applied octave by octave with amplitude a small fraction of each
 octave's wavelength (at most of half the width on a wrapped world, whose noise lattice holds at least
-two periods) so that every step is invertible, then a smooth deformation of each backbone
-cell where the river turns, which makes the right angle a slant. Both steps are homeomorphisms, so
-connections survive, and neighbouring tiles evaluate the same function.
+two periods) so that every step is invertible, then a smoothing of the larger courses over several
+cells, then a smooth deformation of each backbone cell where the river turns, which makes the right
+angle a slant. All steps are homeomorphisms, so connections survive, and neighbouring tiles evaluate
+the same function. Fine terrain detail is read after the noise and before the other two steps.
 
 The whole enabled world is displaced, relief included, not only the water: displacements as large
 as a backbone cell would otherwise push seas onto hills and leave ground below the datum dry.
@@ -277,7 +278,7 @@ world, whatever its width: 0.75 m exceeds half a pixel diagonal, so every course
 
 Anchors are fixed world positions and finer water is routed on the carrier. The anchors that can
 matter to a cell are carried forward, and the 1 m clearance is multiplied by the stretch of the
-displacement towards each one, to first order. Where overview samples are 3.5 m or less apart there
+displacement towards each one, with 12% added because it is measured at the anchor only. Where overview samples are 3.5 m or less apart there
 is no room for finer water between them and none is added, which also bounds the anchors per cell.
 
 Sea, backbone lake and terminal shores are cut at corner heights averaged over the incident cells,
@@ -291,11 +292,30 @@ quarter of an overview pixel of their true course; the tolerance is recorded in 
 facets alone would exceed the vertex budget once densified on an Earth-sized world. The format is
 `major-water-overview-v2`.
 
+On a whole-world overview one backbone cell is only a few pixels, so displacements within a cell do
+not hide the grid. Two further steps do, to a large degree:
+
+- Receivers: a cell drains to one of its strictly lower neighbours that the flood reached earlier,
+  drawn from the `world.water.routing` stream in proportion to the drop. Paths stay acyclic and
+  surfaces, lakes and sills do not depend on the draw. Equal levels flood in random order.
+- Course smoothing: channels draining at least four cells are averaged along their path over
+  several cells and get a small random bend from the `world.water.smoothing` stream. The result is an
+  offset per half-cell vertex, interpolated by a quadratic B-spline. The difference between
+  neighbouring offsets is limited so that the warp's Lipschitz constant is below 1 (0.88 flat, 0.90
+  on a sphere), which makes it invertible. World edges and cube corners stay in place.
+
+The two only work together: receivers alone leave steps on the grid (axis share 50% on an
+Earth-sized world), smoothing alone leaves parallel combs. Stronger smoothing lowers the axis share
+by one more point but stretches lakes and banks beyond what 0.10.0 did, so the noise displacement was
+weakened to make room for it. Fine terrain detail is read before smoothing and bend cuts; reading it
+after them showed as streaks in close-ups.
+
 Two other cures for straight courses were rejected. A finer backbone at 128 cells per axis took 2.5
 times as long for the 4000 km overview (5.8 s against 2.3 s) with a `water.json` 4 times as large,
 and the Earth sphere exceeded the ocean vertex budget. Diagonal (8-way) routing would need corner
 ports shared by four cells and a rule against crossing diagonals in the refinement, so the 4-way
-backbone stays; parallel rivers one cell apart on even slopes remain a known limit.
+backbone stays; some parallel rivers one cell apart on even slopes and right-angle joins remain a
+known limit.
 
 ### 6. Export interfaces and products
 

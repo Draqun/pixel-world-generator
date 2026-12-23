@@ -3,6 +3,8 @@
 import heapq
 import math
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +17,9 @@ from pixel_world.world import (
     WorldDefinition,
     finite,
 )
+
+if TYPE_CHECKING:
+    from pixel_world.displacement import Displacement
 
 FACE_ORDER = ("+x", "-x", "+y", "-y", "+z", "-z")
 
@@ -223,8 +228,16 @@ def solve_backbone(
     settings: HydrologyDefinition,
     *,
     height_range_m: float = math.inf,
+    draws: NDArray | None = None,
 ) -> BackboneDrainage:
-    """Route a whole bounded graph; only actual world outlets seed priority-flood."""
+    """Route a whole bounded graph; only actual world outlets seed priority-flood.
+
+    `draws` holds two uniform values per cell. With them a cell picks its receiver among all
+    lower neighbours in proportion to their drop, so on square cells a slope that runs at an
+    angle to the grid gives a path at that angle in the long run (near cube corners, where cells
+    are skewed, the path can be up to 29.5 degrees off), and equal levels flood in no preferred
+    direction.
+    """
     finite(sea_level_m, "sea_level_m")
     ground = np.asarray(ground_m)
     size = len(mesh.cell_ids)
@@ -262,22 +275,30 @@ def solve_backbone(
         root = min(range(size), key=lambda i: (ground[i], mesh.cell_ids[i]))
         visited[root] = terminal[root] = True
     targets = np.full(size, -1, dtype=np.int64)
-    heap = [(float(surface[i]), mesh.cell_ids[i], int(i)) for i in np.flatnonzero(visited)]
+    tie = np.zeros(size) if draws is None else draws[1]
+    heap = [(float(surface[i]), tie[i], mesh.cell_ids[i], int(i)) for i in np.flatnonzero(visited)]
     heapq.heapify(heap)
     order = []
     while heap:
-        level, _, i = heapq.heappop(heap)
+        level, _, _, i = heapq.heappop(heap)
         order.append(i)
         for j in mesh.neighbours[i]:
             if not visited[j]:
                 visited[j] = True
                 surface[j] = max(level, ground[j])
                 targets[j] = i
-                heapq.heappush(heap, (float(surface[j]), mesh.cell_ids[j], j))
+                heapq.heappush(heap, (float(surface[j]), tie[j], mesh.cell_ids[j], j))
     if len(order) != size:
         raise ValueError("backbone topology is disconnected from its prescribed roots")
     rank = np.empty(size, dtype=np.int64)
     rank[order] = np.arange(size)
+    if draws is not None:
+        for i in order:
+            # Flooded earlier and strictly lower: no cycle, and no surface or sill changes.
+            lower = [j for j in mesh.neighbours[i] if rank[j] < rank[i] and surface[j] < surface[i]]
+            if targets[i] >= 0 and lower:
+                drop = np.cumsum(surface[i] - surface[lower])
+                targets[i] = lower[int(np.searchsorted(drop, draws[0][i] * drop[-1], side="right"))]
     lake = np.zeros(size, dtype=bool)
     lake_groups = []
     # Shallower depressions are crossed by rivers instead; fine lakes keep min_lake_depth_m.
@@ -535,6 +556,13 @@ class WorldBackbone:
     def model_id(self) -> str:
         return self.settings.model_id(self.world)
 
+    @cached_property
+    def displacement(self) -> "Displacement":
+        """This backbone's displacement, built once: every patch of a region reads it."""
+        from pixel_world.displacement import Displacement
+
+        return Displacement(self)
+
     def to_dict(self) -> dict:
         """Canonical internal snapshot, not a claim of finished regional water output."""
         return {
@@ -628,7 +656,12 @@ def generate_backbone(world: WorldDefinition, settings: HydrologyDefinition) -> 
     ground = world.height_min_m + height * world.height_range_m
     drainage = breach_surfaces(
         solve_backbone(
-            mesh, ground, world.sea_level_m, settings, height_range_m=world.height_range_m
+            mesh,
+            ground,
+            world.sea_level_m,
+            settings,
+            height_range_m=world.height_range_m,
+            draws=step_rng(world.seed, "world.water.routing").random((2, len(mesh.cell_ids))),
         )
     )
     oceans = ocean_polygons(mesh, drainage, world.sea_level_m)

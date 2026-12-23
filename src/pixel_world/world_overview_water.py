@@ -530,7 +530,7 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
         outlet: [{"lake_id": lake, "line": line} for line in lines]
         for outlet, lake, lines in major.crossings
     }
-    moved = Displacement(base)
+    moved = base.displacement
     sphere = world.geometry == "sphere"
     size = 3 if sphere else 2
     facets = {}

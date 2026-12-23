@@ -1,20 +1,23 @@
 """Task 6.1: a bounded, invertible, coordinate-keyed displacement of the water carrier."""
 
+import itertools
 from dataclasses import replace
 from functools import cache
 
 import numpy as np
 import pytest
 
-from pixel_world import conditioning
+from pixel_world import conditioning, seeds, smoothing, water_refinement
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.displacement import Displacement
 from pixel_world.overview import generate_overview, overview_shape
 from pixel_world.regional import Region, generate_region, water_windows
+from pixel_world.seeds import step_rng
+from pixel_world.smoothing import _limited
 from pixel_world.water_refinement import WaterWindow, query_water
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_overview_water import major_water, overview_water_document
-from pixel_world.world_water import shore_height
+from pixel_world.world_water import generate_backbone, shore_height
 
 SETTINGS = HydrologyDefinition(model="hierarchical-v1")
 WORLDS = {
@@ -254,6 +257,7 @@ def test_thin_rivers_on_a_sphere_are_wet_within_the_floor_of_their_course():
 
 def test_a_turning_river_is_bent_towards_its_chord(monkeypatch):
     monkeypatch.setattr(Displacement, "_octave", lambda self, points, length, salt: points)
+    monkeypatch.setattr(Displacement, "_smooth_courses", lambda self, points: points)
     base = water_model(make("bounded"))[0]
     d = Displacement(base)
     rivers = [f for f in base.features if f.kind == "river" and f.width_m > 0]
@@ -373,7 +377,7 @@ def test_an_overview_denser_than_the_anchor_clearance_leaves_no_finer_water():
 
 def test_saved_definition_records_the_displacement_and_rejects_other_constants():
     data = SETTINGS.to_dict()
-    assert data["displacement"]["flat_amplitude_fraction"] == 0.15
+    assert data["displacement"]["flat_amplitude_fraction"] == 0.1
     changed = data | {"displacement": data["displacement"] | {"bend_cut": 0.0}}
     with pytest.raises(ValueError, match="unsupported hydrology constants"):
         HydrologyDefinition.from_dict(changed)
@@ -496,3 +500,145 @@ def test_finer_water_is_dry_within_a_metre_of_every_anchor(kind, windows):
     assert not np.any((coarse == 0) & (finer != 0))
     inherited = {f.feature_id for cell in cells for f in cell.inherited}
     assert any(f.feature_id not in inherited for f in water.features)
+
+
+def _tangents(of):
+    """Two unit vectors at right angles on the sphere at each of `of`."""
+    helper = np.where(np.abs(of[:, 2:]) < 0.9, (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    east = np.cross(helper, of)
+    east /= np.linalg.norm(east, axis=1)[:, None]
+    return east, np.cross(of, east)
+
+
+def _smoothed_world(kind, resolution=64):
+    world = make(kind)
+    return replace(world, hydrology=replace(SETTINGS, backbone_resolution=resolution))
+
+
+@pytest.mark.parametrize(
+    "kind,resolution", [(kind, 64) for kind in WORLDS] + [("sphere", 4), ("sphere", 7)]
+)
+def test_smoothing_never_folds(kind, resolution):
+    world = _smoothed_world(kind, resolution)
+    d = moved(world)
+    points = d.points(*samples(world, 40_000))
+    if kind == "sphere":  # and close to the cube corners, where the grid is most skewed
+        rng = np.random.default_rng(2)
+        corners = np.array(list(itertools.product((-1.0, 1.0), repeat=3))) / 3**0.5
+        near = corners[rng.integers(8, size=40_000)]
+        near = near + rng.normal(size=near.shape) * (np.pi / 2 / resolution)
+        points = np.concatenate([points, near / np.linalg.norm(near, axis=1)[:, None]])
+    image = d._smooth_courses(points)
+    assert gap_m(world, image, points).max() > 30  # it does smooth
+    columns = []
+    step = 0.01
+    if world.geometry == "sphere":
+        east, north = _tangents(points)
+        # The frame of the source point, carried to the tangent plane of its image.
+        across = east - (east * image).sum(axis=1)[:, None] * image
+        across /= np.linalg.norm(across, axis=1)[:, None]
+        up = np.cross(image, across)
+        for axis in (east, north):
+            ahead, behind = (
+                d._smooth_courses(d._step(points, sign * step / world.radius_m * axis))
+                for sign in (1, -1)
+            )
+            delta = (ahead - behind) * world.radius_m / (2 * step)
+            columns.append(np.stack(((delta * across).sum(axis=1), (delta * up).sum(axis=1)), 1))
+    else:
+        inner = np.clip(points, 1, (world.width_m - 1, world.height_m - 1))
+        for axis in ((step, 0.0), (0.0, step)):
+            delta = d._smooth_courses(inner + axis) - d._smooth_courses(inner - axis)
+            columns.append(d._wrapped(delta) / (2 * step))
+    jacobian = np.stack(columns, axis=2)
+    assert np.linalg.det(jacobian).min() > 0
+    # The offset alone has a Lipschitz constant below 1, so no two points can ever meet.
+    bound = 0.90 if kind == "sphere" else 0.88
+    assert np.linalg.svd(np.eye(2) - jacobian, compute_uv=False)[:, 0].max() < bound
+
+
+def test_smoothing_offsets_never_differ_by_more_than_their_cap():
+    rng = np.random.default_rng(6)
+    pairs = np.array([(i, j) for i in range(60) for j in (i + 1, i + 7) if j < 60])
+    cap = rng.uniform(0.5, 1.5, len(pairs))
+    room = rng.uniform(0, 20, 60)
+    offset = _limited(rng.normal(scale=10, size=(60, 2)), room, pairs, cap)
+    difference = np.linalg.norm(offset[pairs[:, 0]] - offset[pairs[:, 1]], axis=1)
+    assert (difference <= cap * (1 + 1e-12)).all()
+    assert (np.linalg.norm(offset, axis=1) <= room * (1 + 1e-12)).all()
+    assert difference.max() > 0.5
+
+
+def test_detail_is_read_before_smoothing_and_bend_cuts(monkeypatch):
+    world = make("bounded")
+    first, second = samples(world)
+    carrier, detail = moved(world).carrier_and_detail(first, second)
+    assert gap_m(world, carrier, detail).max() > 30
+    monkeypatch.setattr(Displacement, "_smooth_courses", lambda self, points: points)
+    monkeypatch.setattr(Displacement, "_bend", lambda self, points: points)
+    np.testing.assert_array_equal(moved(world).carrier(first, second), detail)
+
+
+def test_routing_and_smoothing_draw_from_their_own_streams(monkeypatch):
+    routing, smoothed = [], []
+
+    def recorder(names):
+        return lambda seed, name: names.append(name) or step_rng(seed, name)
+
+    monkeypatch.setattr(seeds, "step_rng", recorder(routing))
+    monkeypatch.setattr(smoothing, "step_rng", recorder(smoothed))
+    world = make("bounded")
+    Displacement(generate_backbone(world, world.hydrology))
+    assert routing.count("world.water.routing") == 1
+    assert "world.water.smoothing" not in routing
+    assert smoothed == ["world.water.smoothing"]
+
+
+@pytest.mark.parametrize("kind", ["wrap_x", "sphere"])
+def test_smoothing_is_continuous_across_the_wrap_join_and_cube_edges(kind):
+    world = make(kind)
+    d = moved(world)
+    rng = np.random.default_rng(4)
+    if kind == "wrap_x":
+        y = rng.uniform(0, world.height_m, 20_000)
+        near = np.stack((np.full_like(y, 1e-6), y), axis=1)
+        far = np.stack((np.full_like(y, world.width_m - 1e-6), y), axis=1)
+    else:  # points on a cube edge, moved a hair to either side
+        points = rng.uniform(-1, 1, (20_000, 3))
+        axis = rng.integers(3, size=len(points))
+        rows = np.arange(len(points))
+        for other in (axis, (axis + 1) % 3):
+            points[rows, other] = np.where(points[rows, other] < 0, -1.0, 1.0)
+        nudge = rng.normal(size=points.shape) * 1e-9
+        near, far = (
+            (p / np.linalg.norm(p, axis=1)[:, None]) for p in (points + nudge, points - nudge)
+        )
+    assert gap_m(world, d._smooth_courses(near), d._smooth_courses(far)).max() < 0.01
+
+
+@pytest.mark.parametrize("kind", list(WORLDS))
+def test_carrier_real_and_detail_points_round_trip(kind):
+    world = make(kind)
+    d = moved(world)
+    first, second = samples(world)
+    carrier, detail = d.carrier_and_detail(first, second)
+    np.testing.assert_array_equal(carrier, d.carrier(first, second))
+    assert gap_m(world, d.detail(carrier), detail).max() < 0.01
+    assert gap_m(world, d.carrier(*d.positions(d.real(carrier))), carrier).max() < 0.01
+
+
+def test_inverses_converge_where_a_huge_world_is_squeezed_most():
+    world = make("wrap_x", seed=3, width_m=4_000_000.0, height_m=4_000_000.0)
+    d = moved(world)
+    carrier, detail = d.carrier_and_detail(*samples(world, 200_000))
+    assert gap_m(world, d.detail(carrier), detail).max() < 0.02
+
+
+def test_the_carrier_stretches_less_than_the_reach_rules_assume():
+    # Large cells and a seed that once went past the bound.
+    world = make("wrap_x", seed=3, width_m=4_000_000.0, height_m=4_000_000.0)
+    d = moved(world)
+    first, second = samples(world, 200_000)
+    columns = d.columns(first, second, d.carrier(first, second))
+    largest = np.linalg.svd(columns, compute_uv=False)[:, 0].max()
+    assert largest < conditioning._MAX_STRETCH <= water_refinement._REACH_STRETCH

@@ -61,11 +61,28 @@ RELIEF = {
 DISPLACEMENT = {
     "coarse_wavelength_cells": (4.0, 2.0, 2.0, 1.0, 1.0, 0.5),
     "fine_wavelengths_m": (1024, 192, 32),
-    "flat_amplitude_fraction": 0.15,
-    "sphere_amplitude_fraction": 0.1,
+    # Of the coarse wavelengths and of the fine ones.
+    "flat_amplitude_fraction": 0.1,
+    "sphere_amplitude_fraction": 0.07,
+    "flat_fine_fraction": 0.12,
+    "sphere_fine_fraction": 0.08,
     "edge_fade_amplitudes": 16,
     # Share of the way a river bend's cell centre moves towards the middle of its two ports.
     "bend_cut": 0.8,
+    # Smoothing of river courses over several cells, on the half-cell lattice. Channels draining
+    # at least min_cells mean cells move towards the mean of their two path neighbours in each
+    # pass, then by a random bend; reach and jitter count lattice steps. A slope is the largest
+    # offset difference per metre between neighbours. With grid lines at an angle t, the warp's
+    # Lipschitz constant is at most slope * sqrt(2 / (1 - |cos t|)): 0.88 on the square flat grid
+    # and 0.90 on a sphere, where t reaches 60 degrees at cube corners. Below 1 it cannot fold.
+    "smoothing": {
+        "min_cells": 4.0,
+        "passes": 24,
+        "reach": 1.6,
+        "jitter": 1.0,
+        "flat_slope": 0.62,
+        "sphere_slope": 0.45,
+    },
 }
 # Depression depths scale with the relief, so small height ranges get a lower lake threshold.
 BACKBONE_LAKE_DEPTH_RANGE_FRACTION = 0.02

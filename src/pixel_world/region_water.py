@@ -310,7 +310,7 @@ def region_water_document(world: WorldDefinition, region: Region, water: Refined
     backbone = physical_features(base, cells)
     catalogue: dict[str, WaterFeature] = {f.feature_id: f for f in base.features}
     catalogue |= backbone | {f.feature_id: f for f in water.features}
-    moved = Displacement(base)
+    moved = base.displacement
     window = _window(world, region, moved)
     sphere = world.geometry == "sphere"
 

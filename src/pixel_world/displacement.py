@@ -2,7 +2,8 @@
 
 The backbone and its refinement live on a grid, so their shapes are straight and square. Real
 positions are mapped onto that carrier: noise octaves make courses and shores irregular, then
-each river bend cell is deformed so that the right-angle turn becomes a slant. Every step is a
+courses are smoothed over several cells, then each river bend cell is deformed so that the
+right-angle turn becomes a slant. Every step is a
 homeomorphism that depends only on the position and the saved backbone, so connections survive
 and no result depends on a request. No I/O.
 
@@ -10,6 +11,8 @@ Points are metres of shape (n, 2) on flat worlds and unit vectors of shape (n, 3
 """
 
 import math
+from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,10 +20,13 @@ from numpy.typing import NDArray
 from pixel_world.coordinates import FACES
 from pixel_world.noise import value_noise_channels
 from pixel_world.seeds import step_rng
+from pixel_world.smoothing import smoothing_lattice
 from pixel_world.world import DISPLACEMENT
 from pixel_world.world_water import FACE_ORDER, WorldBackbone
 
 _ITERATIONS = 64  # fixed, so an inverse never depends on what else is in its batch
+# Of an inverse that stops point by point. A step can keep up to 0.9 of the error (see world.py).
+_INVERSE_ITERATIONS = 200
 _BATCH = 16_384  # small enough for the noise temporaries to stay in cache
 _EDGES = np.array(((0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)))  # of a cell, in mesh order
 _FRAMES = np.array([FACES[face] for face in FACE_ORDER], dtype=float)  # normal, right, down
@@ -60,6 +66,11 @@ def _bend_shifts(base: WorldBackbone, share: float) -> NDArray[np.float64]:
     return shifts
 
 
+def _spline(t: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+    """Quadratic B-spline weights of the vertices before, at and after, for t in [-0.5, 0.5]."""
+    return 0.5 * (0.5 - t) ** 2, 0.75 - t**2, 0.5 * (0.5 + t) ** 2
+
+
 def along(columns: NDArray, direction: NDArray) -> NDArray[np.float64]:
     """The stretch along unit `direction` of positions with these Displacement.columns."""
     return np.hypot(*(columns * direction[:, None, :]).sum(axis=2).T)
@@ -79,13 +90,17 @@ class Displacement:
             cell = max(world.width_m / self._columns, world.height_m / self._rows)
         lengths = [cell * count for count in DISPLACEMENT["coarse_wavelength_cells"]]
         half = min(lengths) / 2
-        lengths += [length for length in DISPLACEMENT["fine_wavelengths_m"] if length < half]
+        fine = [length for length in DISPLACEMENT["fine_wavelengths_m"] if length < half]
+        lengths += fine
         kind = "sphere" if self._radius else "flat"
         self._fraction = DISPLACEMENT[kind + "_amplitude_fraction"]
+        self._fine_fraction = DISPLACEMENT[kind + "_fine_fraction"]
+        self._fine_below = half
         rng = step_rng(world.seed, "world.water.displacement")
         salts = rng.integers(0, 2**64, size=len(lengths), dtype=np.uint64)
         self.octaves = tuple(zip(lengths, salts, strict=True))
         self._shifts = _bend_shifts(base, DISPLACEMENT["bend_cut"])
+        self._offsets = smoothing_lattice(base)
 
     def _period(self, length: float) -> int | None:
         """Lattice cells around a wrapped world: whole, so the noise joins itself."""
@@ -96,20 +111,38 @@ class Displacement:
 
     def amplitude_m(self, length: float) -> float:
         """How far the octave of this wavelength moves a point, at most per axis, in metres."""
+        fraction = self._fine_fraction if length < self._fine_below else self._fraction
         # A wrapped world narrower than two wavelengths gets a finer lattice: never fold it.
         if self._period(length):
             length = min(length, self._world.width_m / 2)
-        return self._fraction * length
+        return fraction * length
 
     def carrier(self, first: NDArray, second: NDArray) -> NDArray[np.float64]:
         """Carrier points (n, 2 or 3) of real metres or longitude/latitude degrees, flattened."""
+        return self.carrier_and_detail(first, second)[0]
+
+    def carrier_and_detail(
+        self, first: NDArray, second: NDArray
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """The carrier points and the points where fine terrain detail is read.
+
+        Smoothing and bend cuts shear the plane near rivers. Water and coarse relief follow them;
+        the detail noise is read before both, or close-ups would show streaks.
+        """
         points = self.points(first, second)
+        detail = points.copy()
         for start in range(0, len(points), _BATCH):
             batch = points[start : start + _BATCH]
             for length, salt in self.octaves:
                 batch = self._octave(batch, length, salt)
-            points[start : start + _BATCH] = self._bend(batch)
-        return points
+            detail[start : start + _BATCH] = batch
+            points[start : start + _BATCH] = self._bend(self._smooth_courses(batch))
+        return points, detail
+
+    def detail(self, points: NDArray, tolerance_m: float = 1e-3) -> NDArray[np.float64]:
+        """The detail points of carrier points, matching `carrier_and_detail`."""
+        limit = tolerance_m / self._radius if self._radius else tolerance_m
+        return self._invert(self._smooth_courses, self._unbend(points), limit)
 
     def real(self, points: NDArray, tolerance_m: float = 1e-3) -> NDArray[np.float64]:
         """The inverse of `carrier`, on points; for placing carrier geometry in the world.
@@ -118,20 +151,39 @@ class Displacement:
         need not pay for them.
         """
         limit = tolerance_m / self._radius if self._radius else tolerance_m
-        points = self._unbend(points)
+        points = self._invert(self._smooth_courses, self._unbend(points), limit)
         for length, salt in reversed(self.octaves):
-            if self.amplitude_m(length) <= tolerance_m:
-                continue
-            moved = points.copy()
-            rows = np.arange(len(points))
-            for _ in range(_ITERATIONS):  # each point stops on its own, whatever its batch
-                error = self._wrapped(points[rows] - self._octave(moved[rows], length, salt))
-                moved[rows] = self._step(moved[rows], error)
-                rows = rows[abs(error).max(axis=1) > limit / 4]
-                if not rows.size:
-                    break
-            points = moved
+            if self.amplitude_m(length) > tolerance_m:
+                octave = partial(self._octave, length=length, salt=salt)
+                points = self._invert(octave, points, limit)
         return points
+
+    def _invert(self, warp: Callable, points: NDArray, limit: float) -> NDArray:
+        """The points that `warp`, which moves less than it is far, takes to `points`."""
+        moved = points.copy()
+        rows = np.arange(len(points))
+        for _ in range(_INVERSE_ITERATIONS):  # each point stops on its own, whatever its batch
+            error = self._wrapped(points[rows] - warp(moved[rows]))
+            moved[rows] = self._step(moved[rows], error)
+            rows = rows[abs(error).max(axis=1) > limit / 4]
+            if not rows.size:
+                break
+        return moved
+
+    def _smooth_courses(self, points: NDArray) -> NDArray:
+        """Move points against the lattice offsets, interpolated by a quadratic B-spline."""
+        face, cell, local = self._cells(points)
+        # Lattice coordinates, shifted by one for the ghost vertex.
+        u = np.clip(2 * (cell % self._columns) + local[:, 0] + 1, 0, 2 * self._columns) + 1
+        v = np.clip(2 * (cell // self._columns % self._rows) + local[:, 1] + 1, 0, 2 * self._rows)
+        v = v + 1
+        column, row = np.floor(u + 0.5).astype(np.int64), np.floor(v + 0.5).astype(np.int64)
+        across, down = _spline(u - column), _spline(v - row)
+        offset = 0.0
+        for j, wy in enumerate(down, -1):
+            for i, wx in enumerate(across, -1):
+                offset = offset + (wy * wx)[:, None] * self._offsets[face, row + j, column + i]
+        return self._step(points, -offset)
 
     def columns(self, first: NDArray, second: NDArray, points: NDArray) -> NDArray[np.float64]:
         """Carrier metres moved by one real metre along each local axis: (position, axis, 3 or 2).

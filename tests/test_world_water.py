@@ -508,3 +508,32 @@ def test_default_planet_backbone_is_bounded_independently_of_physical_extent():
     assert result.drainage.accumulation_m2[result.drainage.targets == -1].sum() == pytest.approx(
         4 * np.pi * 6371000**2
     )
+
+
+@pytest.mark.parametrize("world", [flat(), flat(boundary="wrap_x"), sphere()])
+def test_receiver_draws_choose_the_way_down_and_nothing_else(world):
+    settings = replace(enabled(), backbone_resolution=8)
+    mesh = water.backbone_mesh(world, settings)
+    size = len(mesh.cell_ids)
+    rng = np.random.default_rng(3)
+    ground = np.round(rng.uniform(0, 40, size))  # whole metres: slopes, pits and level ground
+    draws = rng.random((2, size))
+    plain = water.solve_backbone(mesh, ground, 2.0, settings)
+    drawn = water.solve_backbone(mesh, ground, 2.0, settings, draws=draws)
+    again = water.solve_backbone(mesh, ground, 2.0, settings, draws=draws.copy())
+    for name in ("surface_m", "lake", "sea", "terminal"):
+        np.testing.assert_array_equal(getattr(drawn, name), getattr(plain, name), err_msg=name)
+    for name in ("targets", "outlet_ports", "rank", "accumulation_m2"):
+        np.testing.assert_array_equal(getattr(drawn, name), getattr(again, name), err_msg=name)
+    assert (drawn.targets != plain.targets).any()
+    for start in range(size):  # acyclic: every path ends
+        at, steps = start, 0
+        while drawn.targets[at] >= 0:
+            parent = drawn.targets[at]
+            assert parent in mesh.neighbours[at]
+            assert drawn.rank[parent] < drawn.rank[at]
+            assert drawn.surface_m[parent] <= drawn.surface_m[at]
+            at, steps = parent, steps + 1
+            assert steps < size
+    roots = drawn.targets == -1
+    assert drawn.accumulation_m2[roots].sum() == pytest.approx(mesh.areas_m2.sum())

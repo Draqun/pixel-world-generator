@@ -7,7 +7,6 @@ from functools import lru_cache
 import numpy as np
 from numpy.typing import NDArray
 
-from pixel_world.displacement import Displacement
 from pixel_world.overview import anchor_distance_m
 from pixel_world.water_refinement import MIN_HALF_M, CellState, RefinedWater, root_cells
 from pixel_world.world import WorldDefinition
@@ -171,7 +170,7 @@ class WaterConditioner:
         if water is not None and water.model_id != base.model_id:
             raise ValueError("refined water belongs to a different hydrology model")
         self._world = world = base.world
-        self.displacement = Displacement(base)
+        self.displacement = base.displacement
         self._radius = world.radius_m if world.geometry == "sphere" else None
         self._scale = self._radius or 1.0
         self._period = world.width_m if world.boundary == "wrap_x" else None
