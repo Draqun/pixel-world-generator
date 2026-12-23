@@ -185,6 +185,7 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     assert meta.pop("omitted_layers") == [
         name for name in original.pop("omitted_layers") if name != "biomes"
     ]
+    assert meta.pop("season") == "spring"
     assert meta == original
     assert "degrees = value / 255 * 90" in assert_file_table(added)
     assert "moisture.png" in assert_file_table(added)
@@ -220,11 +221,11 @@ def test_command_exports_biome_layers(capsys, tmp_path):
     assert read_png(f"{directory}/moisture.png")[0].shape == (16, 16)
 
 
-def layers(world, region):
+def layers(world, region, season="spring"):
     kept = {}
     margin = biomes.ROCK_STEP_M
     ringed, category, water = generate_region_water(world, region, margin=margin, kept=kept)
-    return region_layers(world, region, ringed, category, water, kept)
+    return region_layers(world, region, ringed, category, water, kept, season)
 
 
 def moisture(world, region):
@@ -692,19 +693,6 @@ def test_both_caps_have_an_irregular_edge_within_the_bound():
     assert not np.array_equal(*edges)
 
 
-def test_a_season_can_move_the_snow_lines():
-    base, _ = water_model(make("sphere", seed=4))
-    longitude = np.tile(np.arange(-180.0, 180.0), 700)
-    latitude = np.repeat(np.arange(55.0, 90.0, 0.05), 360)
-    points = base.displacement.carrier(longitude, latitude)
-    spring = snow_at(base, longitude, latitude, points)
-    summer = snow_at(base, longitude, latitude, points, north_line=76.5, south_line=56.5)
-    assert summer.any() and not (summer & ~spring).any() and summer.sum() < spring.sum()
-    south = base.displacement.carrier(longitude, -latitude)
-    winter_south = snow_at(base, longitude, -latitude, south, north_line=76.5, south_line=56.5)
-    assert winter_south.sum() > snow_at(base, longitude, -latitude, south).sum()
-
-
 def test_a_season_keeps_the_shape_of_the_edge():
     base, _ = water_model(make("sphere", seed=4))
     longitude = np.tile(np.arange(-180.0, 180.0), 400)
@@ -747,11 +735,11 @@ ANCHORED = {
 }
 
 
-def overview_arrays(world):
+def overview_arrays(world, season="spring"):
     kept = {}
     pixels = generate_overview(world, kept=kept)
     symbols = np.zeros(pixels.shape, dtype=bool)
-    return pixels, overview_layers(world, pixels, kept, symbols)
+    return pixels, overview_layers(world, pixels, kept, symbols, season)
 
 
 def assert_agrees_at_anchors(world, region):
@@ -796,13 +784,14 @@ def test_a_wider_rock_step_leaves_slope_png_alone(monkeypatch):
     assert np.array_equal(before["moisture.png"], after["moisture.png"])
 
 
-def test_spherical_anchors_agree_with_one_pixel_regions():
+@pytest.mark.parametrize("season", ["spring", "winter"])
+def test_spherical_anchors_agree_with_one_pixel_regions(season):
     world = make("sphere", seed=4)
-    pixels, overview = overview_arrays(world)
+    pixels, overview = overview_arrays(world, season)
     seen = set()
     for row, column, position in overview_samples(world)[1::5]:
         region = region_on(world, position)
-        found = layers(world, region)
+        found = layers(world, region, season)
         assert generate_region_water(world, region)[0][0, 0] == pixels[row, column]
         for name in ("moisture.png", "biome.png"):
             assert found[name][0, 0] == overview[name][row, column], name
@@ -1050,6 +1039,12 @@ BOTH_CAPS = replace(SEASONAL, seed=2)  # with land under both snow lines
 SNOWY = Region(-48, -40, 96, 80, -180.0, 61.0)  # snow in northern winter only
 
 
+def test_a_flat_world_overview_has_no_summer(tmp_path):
+    create_project(tmp_path / "world", make("flat"))
+    with pytest.raises(ValueError, match="latitude"):
+        write_biome_overview(tmp_path / "world", make("flat"), "summer")
+
+
 def test_snow_lines_of_the_seasons():
     assert [biomes.snow_lines(s) for s in ("spring", "summer", "autumn", "winter")] == [
         (66.5, 66.5),
@@ -1081,6 +1076,7 @@ def test_seasons_of_the_overview_move_snow_only_and_coexist_in_any_order(tmp_pat
         assert meta["biome"]["snow"]["north_line_degrees"] == north
         assert meta["biome"]["snow"]["south_line_degrees"] == south
         assert meta["season"] == season and f"Season: {season}" in guide
+        assert f"near {north} degrees north and {south} south" in guide.replace("\n", " ")
     spring = found["spring"]
     rows = spring["biome"].shape[0]
     north, south = slice(0, rows // 2), slice(rows // 2, rows)
