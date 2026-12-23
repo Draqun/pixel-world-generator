@@ -28,11 +28,23 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 - [x] 4.1 Add pure major-feature filtering/generalized water raster and overlay using fixed physical thresholds; verify hidden small features remain in the model, visible subpixel river symbols retain physical-width metadata, sea/lake precedence, matching heightmap bytes and identical coordinate selection in both modes.
 - [x] 4.2 Add keyword-only writer and world-overview --water none|major support with distinct coverage IDs/paths and staged publication; verify both export orders, repeat-variant refusal, JSON/PNG/overlay/guide hashes, failure/cancellation rollback and preserved regional files, and document both existing Make commands and generalized fidelity in output guides.
 
-## 5. Detailed regional water and end-to-end reference evidence
+## 5. Believable relief, oceans and large rivers
 
-- [ ] 5.1 Add one-metre physical-footprint water.png and stable connected-feature water.json, mode-aware metadata and region-export --water auto|none|detailed; verify category/terrain alignment, dry-region completion, surface/width units, exact/unknown/disabled-mode rejection before generation, and document all files and unresolved scales in regional guides.
-- [ ] 5.2 Extend transactional publication, overlap/partition/order/reopen/cache-removal SHA-256 tests to every water artifact and coverage record; verify neighbours preserve existing files, terrain-only/detailed terrain hashes match, spherical cross-projection geometry agrees and interrupted writes preserve prior indexed artifacts.
-- [ ] 5.3 Add make water-world-reference with bounded/wrapped/spherical seam/pole examples, both overview modes and detailed major-river/confluence/small-lake crops; verify suite assertions and a navigable README, record peak RSS/work/time separately from deterministic outputs, and deliver images for owner acceptance without starting biomes.
+- [x] 5.1 Give enabled worlds their own coordinate-keyed multi-octave coarse relief from the independent `world.water.backbone` stream, bump the generator version; verify disabled and standalone worlds stay byte-identical, wrap/seam/pole continuity, overview-anchor agreement, partition equality and that river beds stay close to the raw relief (report cut depth).
+- [x] 5.2 Classify every sufficiently large below-datum component of a wrapped or spherical world as sea, retain only deep coarse depressions as lakes, and start each visible lake outlet river at the lake shore; verify several oceans, a small enclosed basin that stays inland, unchanged bounded-world connectivity, area conservation, acyclic routing and no dry gap between a lake and its outlet river.
+- [x] 5.3 Select major rivers relative to the backbone cell area and by the size of their river system, with a wider symbol for main stems; verify converging networks and a bounded share of land covered by river symbols on Earth-sized, 4000 km, 256 km and 16 km worlds over several seeds, unbroken symbols, recorded thresholds and before/after reference previews.
+
+## 6. Natural shorelines and river courses
+
+- [ ] 6.1 Evaluate water geometry through a bounded, invertible, coordinate-keyed displacement and smooth river bends; verify it is injective, partition and order independent, continuous across joins, seams and poles, keeps river connections and overview-anchor agreement, and never breaks positive bed depth.
+- [ ] 6.2 Replace rectangular fine lakes and narrow dry coastal spits with rounded outlines; verify thresholds use the final area, lakes keep their spill connections, banks and anchor clearance, and neighbouring lakes with different surfaces never touch.
+- [ ] 6.3 Provide densified displaced geometry for JSON within the vertex budget and update the overview products; verify JSON geometry matches the raster footprint within a stated tolerance, and record cost and before/after regional references.
+
+## 7. Detailed regional water and end-to-end reference evidence
+
+- [ ] 7.1 Add one-metre physical-footprint water.png and stable connected-feature water.json, mode-aware metadata and region-export --water auto|none|detailed; verify category/terrain alignment, dry-region completion, surface/width units, exact/unknown/disabled-mode rejection before generation, and document all files and unresolved scales in regional guides.
+- [ ] 7.2 Extend transactional publication, overlap/partition/order/reopen/cache-removal SHA-256 tests to every water artifact and coverage record; verify neighbours preserve existing files, terrain-only/detailed terrain hashes match, spherical cross-projection geometry agrees and interrupted writes preserve prior indexed artifacts.
+- [ ] 7.3 Add make water-world-reference with bounded/wrapped/spherical seam/pole examples, both overview modes and detailed major-river/confluence/small-lake crops; verify suite assertions and a navigable README, record peak RSS/work/time separately from deterministic outputs, and deliver images for owner acceptance without starting biomes.
 
 ## Workflow follow-up
 

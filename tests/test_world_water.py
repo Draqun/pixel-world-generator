@@ -62,7 +62,12 @@ def test_definition_roundtrip_and_identity():
         {"min_lake_depth_m": True},
         {"max_channel_width_m": 0},
         {"max_channel_width_m": 65},
-        {"major_river_area_m2": 1},
+        {"major_river_cells": 0},
+        {"major_system_cells": 4},
+        {"main_stem_cells": 4},
+        {"min_backbone_lake_depth_m": 0},
+        {"min_sea_share": 0},
+        {"min_sea_share": 2},
         {"major_lake_area_m2": 1},
     ],
 )
@@ -234,7 +239,8 @@ def test_closed_sphere_without_ocean_terminates_at_lowest_cell():
 
 
 def test_wrapped_world_without_boundary_ocean_selects_largest_low_component():
-    settings = replace(enabled(), backbone_resolution=8)
+    # No component reaches the whole world, so the largest one is the sea.
+    settings = replace(enabled(), backbone_resolution=8, min_sea_share=1)
     mesh = water.backbone_mesh(flat(boundary="wrap_x"), settings)
     ground = np.full(len(mesh.cell_ids), 10.0)
     members = []

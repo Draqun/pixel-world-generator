@@ -1,5 +1,6 @@
 import hashlib
 from dataclasses import replace
+from itertools import product
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ from pixel_world import water_refinement as fine
 from pixel_world import world_water as water
 from pixel_world.coordinates import FACES
 from pixel_world.overview import overview_shape, overview_to_world
+from pixel_world.regional import Region, water_windows
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, canonical_json
 
@@ -957,7 +959,10 @@ def test_backbone_river_reaching_behind_a_cube_face_is_refined(seed, resolution,
     base = water.generate_backbone(
         definition,
         water.HydrologyDefinition(
-            model="hierarchical-v1", backbone_resolution=2, min_river_area_m2=1000
+            model="hierarchical-v1",
+            backbone_resolution=2,
+            min_river_area_m2=1000,
+            min_sea_share=1,
         ),
     )
     parent = next(p for p in fine.root_cells(base) if p.address == fine.CellAddress(*address))
@@ -1032,3 +1037,183 @@ def test_recovery_through_a_junction_never_admits_a_new_channel():
     )
     parent, patch = refine_chain(base, "flat:3:95:505")
     assert patch.accumulation_m2[patch.targets == -1].sum() == pytest.approx(parent.total_area_m2)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [world(), world("sphere"), world(boundary="wrap_x")],
+    ids=["flat", "sphere", "wrap"],
+)
+def test_river_surfaces_cut_through_unretained_depressions(definition):
+    base = water.generate_backbone(
+        definition,
+        water.HydrologyDefinition(
+            model="hierarchical-v1", backbone_resolution=16, min_lake_depth_m=300.0
+        ),
+    )
+    mesh = base.mesh
+    # Rough ground: many pits, none deep enough to be a lake at this threshold.
+    ground = np.random.default_rng(3).uniform(90, 130, len(mesh.cell_ids))
+    filled = water.solve_backbone(mesh, ground, definition.sea_level_m, base.settings)
+    drainage = water.breach_surfaces(filled)
+    assert np.array_equal(drainage.targets, filled.targets)
+    still = drainage.sea | drainage.lake
+    ahead = np.full(len(still), -np.inf)  # level of the next lake or sea downstream
+    for i in np.argsort(drainage.rank):
+        parent = drainage.targets[i]
+        if still[i]:
+            ahead[i] = drainage.surface_m[i]
+        elif parent >= 0:
+            ahead[i] = ahead[parent]
+        if parent >= 0:
+            assert drainage.surface_m[i] >= drainage.surface_m[parent]
+    # A river stands above its ground only where water ahead of it holds it there.
+    held = drainage.surface_m == ahead
+    assert np.all((drainage.surface_m <= ground) | still | held)
+    assert np.all(drainage.surface_m <= filled.surface_m)
+    assert np.array_equal(drainage.surface_m[still], filled.surface_m[still])
+    assert np.any(drainage.surface_m < filled.surface_m)
+    saved = base.drainage
+    again = water.solve_backbone(mesh, saved.ground_m, definition.sea_level_m, base.settings)
+    assert np.array_equal(saved.surface_m, water.breach_surfaces(again).surface_m)
+
+
+def test_breaching_never_cuts_the_sill_that_holds_a_lake():
+    definition = world()
+    rough = water.HydrologyDefinition(
+        model="hierarchical-v1", backbone_resolution=16, min_lake_depth_m=15.0
+    )
+    mesh = water.backbone_mesh(definition, rough)
+    shared = 0  # sills that also carry a lower side depression, the case that used to drain them
+    dammed = 0  # river cells below the lake ahead, which must hold them at its level
+    for seed in range(10):
+        ground = np.random.default_rng(seed).uniform(90, 130, len(mesh.cell_ids))
+        filled = water.solve_backbone(mesh, ground, 2.0, rough)
+        drainage = water.breach_surfaces(filled)
+        ahead = np.full(len(ground), -np.inf)  # level of the next lake or sea downstream
+        for i in np.argsort(filled.rank):
+            if filled.sea[i] or filled.lake[i]:
+                ahead[i] = filled.surface_m[i]
+            elif filled.targets[i] >= 0:
+                ahead[i] = ahead[filled.targets[i]]
+        assert np.all(drainage.surface_m >= ahead)
+        dammed += np.count_nonzero((ground < ahead) & ~filled.sea & ~filled.lake)
+        for group in filled.lake_groups:
+            first = min(group, key=lambda i: filled.rank[i])
+            level = filled.surface_m[first]
+            i = filled.targets[first]
+            while i >= 0 and filled.surface_m[i] == level:
+                assert drainage.surface_m[i] == level
+                shared += any(
+                    ground[j] < level and not filled.lake[j]
+                    for j in np.flatnonzero(filled.targets == i)
+                )
+                i = filled.targets[i]
+    assert shared and dammed
+
+
+SIDES = {"west": (0.0, 0.5), "north": (0.5, 0.0), "east": (1.0, 0.5), "south": (0.5, 1.0)}
+
+
+def confluences(base):
+    """Every parent with one outlet side and, on each other side, nothing, a dry inlet at or
+    above the outlet level, or a higher river to the centre; with and without an outlet carrier."""
+    root = fine.root_cells(base)[5]
+    x0, y0, x1, y1 = root.address.bounds
+    size = base.world.width_m / base.mesh.layout.columns
+
+    def metres(uv):
+        return ((x0 + uv[0] * (x1 - x0)) * size, (y0 + uv[1] * (y1 - y0)) * size)
+
+    def river(name, start, end, levels):
+        # A carrier's nodes are port identities, which hold its exact position.
+        nodes = tuple(
+            "port:" + fine.flow_port(base, root.address, *uv, 0.0, 0.0).port_id
+            for uv in (start, end)
+        )
+        return water.WaterFeature(
+            "river:" + name,
+            "river",
+            nodes,
+            (metres(start), metres(end)),
+            ("sea:0",),
+            levels,
+            8.0,
+            1e6,
+        )
+
+    for out, carried in product(SIDES, (True, False)):
+        others = [side for side in SIDES if side != out]
+        for choice in product((None, "low", "high", "river"), repeat=3):
+            inherited = [river("out", (0.5, 0.5), SIDES[out], (10.0, 10.0))] if carried else []
+            incoming = []
+            for side, kind in zip(others, choice, strict=True):
+                if kind is None:
+                    continue
+                level = 10.0 if kind == "low" else 12.0
+                incoming.append(fine.flow_port(base, root.address, *SIDES[side], level, 1e6))
+                if kind == "river":
+                    inherited.append(river(side, SIDES[side], (0.5, 0.5), (12.0, 10.0)))
+            area = root.local_area_m2 + 1e6 * len(incoming)
+            outlet = fine.flow_port(base, root.address, *SIDES[out], 10.0, area)
+            yield replace(
+                root,
+                incoming=tuple(incoming),
+                outlet=outlet,
+                surface_m=10.0,
+                inherited=tuple(inherited),
+                footprints=(),
+                anchor=None,
+            )
+
+
+def assert_routed(parent, patch):
+    assert np.count_nonzero(patch.targets == -1) == 1
+    sink = int(np.flatnonzero(patch.targets == -1)[0])
+    assert patch.children[sink].outlet == parent.outlet
+    assert patch.accumulation_m2[sink] == pytest.approx(parent.total_area_m2)
+    received = {port for child in patch.children for port in child.incoming}
+    assert set(parent.incoming) <= received
+    for i, target in enumerate(patch.targets):
+        child = patch.children[i]
+        assert all(p.surface_m >= child.outlet.surface_m - 1e-9 for p in child.incoming)
+        if target >= 0:
+            assert patch.rank[target] < patch.rank[i]
+            assert patch.surfaces_m[target] <= patch.surfaces_m[i] + 1e-9
+            assert child.outlet in patch.children[target].incoming
+
+
+@pytest.mark.parametrize("carriers_block_everything", [False, True])
+def test_every_small_confluence_has_a_route(monkeypatch, carriers_block_everything):
+    if carriers_block_everything:
+
+        def blocked(*args):
+            raise fine._Unroutable("forced")
+
+        monkeypatch.setattr(fine, "_carrier_route", blocked)
+    base = backbone()
+    count = 0
+    for parent in confluences(base):
+        patch = fine.refine_patch(base, parent, np.full(16, 30.0))
+        assert_routed(parent, patch)
+        junction = max(patch.children, key=lambda child: len(child.incoming))
+        if len(junction.incoming) > 1:
+            assert_routed(junction, fine.refine_patch(base, junction, np.full(16, 30.0)))
+        count += 1
+    assert count == 4 * 2 * 4**3
+
+
+def test_lake_inlet_beside_two_higher_rivers_exports_the_reported_region():
+    definition = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="world",
+        width_m=4000000,
+        height_m=4000000,
+        boundary="wrap_x",
+        hydrology=water.HydrologyDefinition(model="hierarchical-v1"),
+    )
+    base = water.generate_backbone(definition, definition.hydrology)
+    region = Region(218494, 2218494, 512, 512)
+    result = fine.query_water(base, water_windows(definition, base, region))
+    assert result.patches_evaluated > 0

@@ -5,12 +5,14 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
+from pixel_world.noise import value_noise
 from pixel_world.seeds import step_rng
-from pixel_world.world import WorldDefinition, finite
+from pixel_world.world import RELIEF, WorldDefinition, finite
 from pixel_world.world_water import backbone_layout
 
 MAX_OVERVIEW_SAMPLES = 1_048_576
 ROW_BATCH = 64
+_OPEN_GEOGRAPHIES = ("region", "world")  # no prescribed coast: relief alone shapes the land
 
 
 def overview_shape(world: WorldDefinition) -> tuple[int, int]:
@@ -97,7 +99,11 @@ def geography_field(
     second: NDArray[np.float64],
     rng: np.random.Generator,
 ) -> NDArray[np.float64]:
-    """Coarse height fractions at world positions; fresh step RNG yields the same field anywhere."""
+    """Coarse height fractions at world positions; fresh step RNG yields the same field anywhere.
+
+    `rng` draws the six waves. Hydrology-enabled worlds add value-noise relief from their own
+    `world.water.backbone` stream, which replaces the waves for open geographies.
+    """
     first, second = np.broadcast_arrays(
         np.asarray(first, dtype=float), np.asarray(second, dtype=float)
     )
@@ -130,6 +136,11 @@ def geography_field(
         noise += 0.5**i * np.cos(2 * np.pi * angle + phase)
     noise /= sum(0.5**i for i in range(6))
     signal = 0.1 + noise
+    enabled = world.hydrology.model != "none"
+    across, along, cap, tongue_half = 2.5, 0.9, 0.6, 0.16  # the peninsula without hydrology
+    if enabled:
+        (across, along) = RELIEF["peninsula"]["flat_falloff"]
+        (cap, tongue_half) = RELIEF["peninsula"]["sphere_extent_rad"]
     if world.geometry == "flat":
         # Periodic displacement keeps an island centred across a wrapped world's join.
         dx = (x - 0.5 + 0.5) % 1 - 0.5 if world.boundary == "wrap_x" else x - 0.5
@@ -139,18 +150,57 @@ def geography_field(
         elif world.geography == "continent":
             signal = 0.6 - 0.85 * abs(2 * shape_x - 0.3) - 0.25 * abs(2 * y - 1) + 0.1 * noise
         elif world.geography == "peninsula":
-            signal = 0.6 - 2.5 * abs(2 * y - 1) - 0.9 * shape_x + 0.04 * noise
+            signal = 0.6 - across * abs(2 * y - 1) - along * shape_x + 0.04 * noise
     else:
         x, y, z = coordinates
         if world.geography in ("island", "continent"):
             radius = 0.65 if world.geography == "island" else 1.3
             signal = radius - np.arccos(np.clip(x, -1, 1)) + 0.1 * noise
         elif world.geography == "peninsula":
-            mainland = 0.6 - np.arccos(np.clip(-y, -1, 1))
-            tongue = np.minimum(np.minimum(0.16 - abs(z), x), -y - 0.05)
+            mainland = cap - np.arccos(np.clip(-y, -1, 1))
+            tongue = np.minimum(np.minimum(tongue_half - abs(z), x), -y - 0.05)
             signal = np.maximum(mainland, tongue) + 0.04 * noise
     datum = (world.sea_level_m - world.height_min_m) / world.height_range_m
-    return np.clip(datum + 0.35 * signal, 0, 1)
+    height = datum + 0.35 * signal
+    if enabled:
+        if world.geography in _OPEN_GEOGRAPHIES:
+            octaves = RELIEF["open"]
+            height = datum + octaves["base_above_datum"] + _relief(world, coordinates, octaves)
+        else:
+            octaves = RELIEF["peninsula" if world.geography == "peninsula" else "shaped"]
+            relief = _relief(world, coordinates, octaves)
+            if world.geography in RELIEF["sea_signal"]:
+                fade = np.clip(1 - signal / RELIEF["sea_signal"][world.geography], 0, 1)
+                relief = relief * fade**2 * (3 - 2 * fade)
+            height = height + relief
+    return np.clip(height, 0, 1)
+
+
+def _relief(world: WorldDefinition, coordinates: tuple, octaves: dict) -> NDArray[np.float64]:
+    """Octaves of value noise in height fractions.
+
+    `coordinates` are the unit vector on a sphere, else the fractions of width and height.
+    """
+    salts = step_rng(world.seed, "world.water.backbone").integers(
+        0, 2**64, size=len(octaves["lattice_cells"]), dtype=np.uint64
+    )
+    total, norm = np.zeros_like(coordinates[0]), 0.0
+    for level, (cells, salt) in enumerate(zip(octaves["lattice_cells"], salts, strict=True)):
+        period = None
+        if world.geometry == "sphere":
+            # A cube-face edge spans a quarter circle.
+            lattice = tuple(c * (cells / (math.pi / 2)) for c in coordinates)
+        else:
+            x, y, _ = coordinates
+            long = max(world.width_m, world.height_m)
+            across = cells * world.width_m / long
+            if world.boundary == "wrap_x":
+                across = period = max(2, round(across))  # period 1 would be constant along x
+            lattice = (x * across, y * (cells * world.height_m / long))
+        weight = RELIEF["octave_gain"] ** level
+        total += weight * value_noise(lattice, salt, period)
+        norm += weight
+    return octaves["amplitude"] * RELIEF["value_scale"] / norm * total
 
 
 def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
@@ -231,6 +281,13 @@ def overview_metadata(world: WorldDefinition, pixels: NDArray[np.uint16]) -> dic
             units="degrees",
             distortion=("east-west span = equatorial span * cos(latitude); poles collapse"),
         )
+    field, step = "six-wave-world-geography-v1", "world.geography"
+    if world.hydrology.model != "none":
+        if world.geography in _OPEN_GEOGRAPHIES:
+            field, step = "value-noise-relief-world-geography-v1", "world.water.backbone"
+        else:
+            field = "shaped-six-wave-value-noise-relief-world-geography-v1"
+            step = "world.geography, world.water.backbone"
     references = []
     for column, row in (
         (0, 0),
@@ -264,8 +321,8 @@ def overview_metadata(world: WorldDefinition, pixels: NDArray[np.uint16]) -> dic
         "projection": projection,
         "sampling": {
             "rule": "pixel centres at (column+0.5, row+0.5); linear world/projection axes",
-            "field": "six-wave-world-geography-v1",
-            "step": "world.geography",
+            "field": field,
+            "step": step,
             "unresolved_detail": (
                 "coastlines between samples and fine terrain are unresolved; "
                 "samples are not uniform pixel footprints"

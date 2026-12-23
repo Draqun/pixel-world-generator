@@ -5,8 +5,26 @@ and regional terrain are conditioned to it. The overview can optionally show maj
 have no water layer yet. Worlds without hydrology keep their terrain bytes, and standalone water
 is unchanged.
 
-The next slice adds detailed regional water. See the
+The next slices give water natural outlines and then add detailed regional water. See the
 [tracked tasks](../openspec/changes/globally-consistent-water/tasks.md).
+
+## Coarse relief
+
+Hydrology-enabled worlds (generator 0.9.0) do not route water over the six-wave field of other
+worlds. They use octaves of smooth coordinate-keyed value noise from the independent
+`world.water.backbone` stream, so drainage converges into networks:
+
+- `region` and `world`: the sea datum plus 2% of the height range, plus relief of amplitude 0.25
+  with 2, 4, 8, 16 and 32 lattice cells across the long flat axis or a cube-face edge;
+- `island`, `continent`, `peninsula`: the landform envelope plus relief of amplitude 0.18
+  (peninsula 0.12) with 4, 8, 16 and 32 cells;
+- each octave has 0.6 times the weight of the one before.
+
+The enabled peninsula also widens its landform, or it would be almost all sea. On `island` and
+`peninsula` the relief fades out where the landform signal is far below sea level (`sea_signal`),
+so it cannot carry land to an edge that the shape keeps as sea: every edge of a flat island, and
+every edge but the western one of a flat peninsula. A continent makes no such promise. The constants
+are part of the saved definition. Worlds without hydrology keep their field and terrain bytes.
 
 ## Major-water overview
 
@@ -17,9 +35,21 @@ with the same `heightmap.png` bytes, `water.png`, `water.json`, `water-preview.p
 `major` on a world without hydrology, `detailed`, `exact` and unknown values are rejected before
 generation. `world-select` needs no image and behaves the same with either variant.
 
-Selection uses the saved thresholds on backbone features only: every modelled sea, lakes by
-`major_lake_area_m2` (1 km²), rivers and wide world outlets by `major_river_area_m2` (1,000 km² of
-estimated drainage). `water.png` samples physical sea and lake footprints at pixel centres (sea over
+Selection uses the saved thresholds on backbone features only: every modelled sea and lakes by
+`major_lake_area_m2` (1 km²). Rivers and wide world outlets are selected relative to the world, in
+mean backbone cell areas:
+
+- a river drains at least `major_river_cells` (8) cells and at least `min_river_area_m2`,
+- and its system drains at least `major_system_cells` (24) cells where it ends;
+- reaches draining at least `main_stem_cells / major_river_cells` (6) times the river threshold,
+  which is 48 cells on large worlds, are two pixels wide, never over sea or lake.
+
+On small worlds `min_river_area_m2` is more than 8 cells. It then sets the river threshold and the
+main stem threshold stays 6 times it. The system threshold stays 24 cells, or the river threshold
+if that is more.
+
+`water.json` and the metadata record these counts and the areas in m² they resolve to. They only
+change the picture, never the terrain. `water.png` samples physical sea and lake footprints at pixel centres (sea over
 lake over river), then draws each river as an 8-connected line at least one pixel wide, across the
 wrapped join, the longitude seam and the poles. A sea or selected lake marks at least one pixel per
 backbone node, and a lake's nodes are joined along its drainage links, so a narrow lake does not
@@ -34,14 +64,25 @@ with node surface elevations, physical width and estimated drainage area. A refe
 feature is listed under `omitted_upstream_ids`, `omitted_downstream_ids` or `omitted_outlet_id`.
 Filtered water is counted in `omitted_by_presentation`; it remains part of the model.
 
-Known limits, measured with seed 42 and default settings:
+Known limits, measured with default settings and seeds 42, 7, 1 and 2:
 
-- Backbone cells of large worlds drain far more than 1,000 km² each, so nearly every land cell
-  carries a "major" river. At 4,000 km and on an Earth-sized sphere the rivers form a dense mesh.
-- A lake is any filled backbone depression of any size; on the Earth-sized sphere one covers a
-  large part of the globe.
-- The Earth-sized `water.json` is about 18.5 MB (about 105,000 polygons); the 4,000 km flat
-  examples are about 2 MB.
+- River courses run straight along the backbone grid, and fine lakes are rectangles. Natural
+  outlines are a later slice.
+- A depression too shallow to be a lake is cut through, not crossed on its fill: river surfaces
+  follow the ground downstream, except from a lake to the sill that holds it. At backbone cell
+  centres the cut is shallower than the lake depth, unless the depression is smaller than the
+  minimum lake area; that happens only on worlds of about 1 km. A river can still stand above the
+  ground where the lake or sea ahead holds it, where a side depression drains through the sill of a
+  lake, or where the relief dips between two backbone cells: along shown rivers 7–19% of samples lie
+  more than 1 m above the coarse ground (99th percentile 3–6 m, at most 14 m), and the cut there
+  reaches 8.8 m. These are seeds 42, 7, 1 and 2 on Earth-sized, 4,000 km, 256 km and 16 km worlds.
+- In 1 m regions of the same worlds (seeds 42 and 7, ten random windows along shown rivers each)
+  0.5–46% of the water pixels bordering dry ground stand more than 1 m above it, at most 9.4 m. In
+  the windows around the worst backbone points the step reaches 10.2 m.
+- Small islands and peninsulas carry only a few short river systems (4–10 on a 16 or 256 km
+  island).
+- For seeds 42 and 7 the Earth-sized `water.json` is 14 to 17 MB (107,000 to 139,000 polygons)
+  and the 4,000 km flat examples 1 to 2 MB.
 
 ## Definition and publication boundary
 
@@ -90,10 +131,11 @@ across face seams, and poles are covered by the same geometry.
 ## Oceans, lakes and rivers
 
 Below-datum connectivity uses the complete graph. In bounded flat worlds, only low components
-connected to real world boundaries seed ocean. Wrapped worlds first consider their real north
-and south boundaries. If a wrapped world has no such ocean, or for spheres, the largest low
-component by physical area becomes the model ocean; ties use the smallest canonical cell ID.
-Other enclosed low components are basins. If no sample is below datum, ocean is absent.
+connected to real world boundaries seed ocean. On wrapped worlds and spheres every low component
+covering at least `min_sea_share` (0.5%) of the world is an ocean, as are the components touching
+a wrapped world's north or south boundary; if none qualifies, the largest by physical area is,
+with ties on the smallest canonical cell ID. Other enclosed low components are basins. If no
+sample is below datum, ocean is absent.
 
 Priority-flood begins at ocean sites and actual world outlets. A closed ocean-free sphere uses
 its lowest cell as an identified terminal basin root, with canonical-ID tie-breaking. Routes
@@ -102,7 +144,9 @@ one deterministic spill connection; changing routes within a lake recalculates r
 accumulation. A terminal basin root is not automatically an invented positive-depth lake.
 
 Lake selection uses recorded minimum area and maximum retained depth, retaining the connected
-wet footprint when it qualifies. River selection uses model-estimated accumulated square metres.
+wet footprint when it qualifies. A backbone lake must be at least `min_backbone_lake_depth_m`
+(8 m) deep, or 2% of the height range where that is less, and never less than
+`min_lake_depth_m`; rivers cross shallower depressions. Fine lakes keep `min_lake_depth_m` (0.5 m). River selection uses model-estimated accumulated square metres.
 Width is `min(max_channel_width_m, max(1, sqrt(area_m2 / 1_000_000)))` metres.
 River geometry passes through the canonical shared outlet port; world outlets extend to the
 actual world boundary rather than stopping at the edge cell centre. Stable IDs identify
@@ -140,6 +184,16 @@ not an additional inlet. Sea and lake planes determine the wet surface where the
 river curve. Ordinary child interfaces crossing an active inherited
 carrier use that curve's surface; upstream potentials accommodate the shared datum without
 changing the carrier's exact locked ports. The coarse snapshot remains unchanged.
+
+Carriers order the routing but cannot make a patch fail. Child cells meet only across edges, so
+some inherited layouts admit no tree that keeps every carrier: an inlet at lake level beside two
+higher rivers that meet on a child corner is one. Such a patch, and only such a patch, is routed by
+priority growth over the child grid: carriers still choose the exit of their own cells unless that
+would cut a child off, and each surface lies between the one downstream and the lowest inlet or
+carrier level upstream. That tree exists for every parent whose ports lie on it and whose areas add
+up, so water never rises and an inlet at or above the parent outlet never ends below its child's
+outlet. The price is that the child budgets may cross a drawn river at a level below it; the river's
+geometry, width and profile do not change.
 
 New channel geometry records the prescribed datum at every transport point it crosses,
 including bends coinciding with an inlet. A low inlet may reach the exact parent outlet at a
@@ -194,9 +248,10 @@ Dry ground beside a river may still lie below its surface: conditioning never bu
 
 ## Determinism and resource limits
 
-The coarse heights use the existing `world.geography` stream; routing and topology consume no
-random numbers. Drawing from the independent `world.water.backbone`, `world.water.refinement`
-or `world.water.basins` namespaces cannot change the backbone. Refinement uses
+The coarse heights use the `world.geography` stream for landform envelopes and the
+`world.water.backbone` stream for the relief of enabled worlds; routing and topology consume no
+random numbers. Drawing from the independent `world.water.refinement` or `world.water.basins`
+namespaces cannot change the backbone. Refinement uses
 `world.water.refinement:<canonical-parent-id>` rather than query order. No global
 random state or unordered traversal decides results.
 

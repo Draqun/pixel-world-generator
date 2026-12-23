@@ -39,7 +39,7 @@ def routed(base, ground):
 
 def dry(definition=None):
     """A backbone without any wet geometry, so tests own every constraint."""
-    base = backbone(definition, min_river_area_m2=1e15, major_river_area_m2=1e15)
+    base = backbone(definition, min_river_area_m2=1e15)
     return routed(base, np.full(len(base.mesh.cell_ids), 200.0))
 
 
@@ -475,3 +475,56 @@ def test_zero_width_roots_are_dry_and_foreign_models_are_rejected():
     assert np.array_equal(WaterConditioner(base).apply(x, y, height), height)
     with pytest.raises(ValueError, match="different hydrology model"):
         WaterConditioner(backbone(), refined(base))
+
+
+def wet_component(conditioner, start, size):
+    """One-metre pixels reachable over water from the one holding `start`."""
+    centre = np.arange(size) + 0.5
+    wet = conditioner.sample(*np.meshgrid(centre, centre))[0] > 0
+    seen = np.zeros_like(wet)
+    seen[int(start[1]), int(start[0])] = wet[int(start[1]), int(start[0])]
+    while True:
+        grown = seen.copy()
+        grown[1:] |= seen[:-1]
+        grown[:-1] |= seen[1:]
+        across = grown.copy()
+        across[:, 1:] |= grown[:, :-1]
+        across[:, :-1] |= grown[:, 1:]
+        across &= wet
+        if np.array_equal(across, seen):
+            return seen
+        seen = across
+
+
+@pytest.mark.parametrize("seed,boundary", [(1, "bounded"), (2, "bounded"), (3, "wrap_x")])
+def test_lake_and_its_visible_outlet_river_are_one_wet_component(seed, boundary):
+    definition = world(width_m=1000, height_m=1000, boundary=boundary)
+    base = backbone(replace(definition, seed=seed), min_river_area_m2=1)
+    # Every cell but one of an edge row is a deep basin, so the lake has a single spill.
+    mesh = base.mesh
+    ground = np.where(mesh.boundary, 200.0, 100.0)
+    ground[np.flatnonzero(mesh.boundary)[seed]] = 160.0
+    base = routed(base, ground)
+    details, spills = fine._coarse_lake_outlets(base)
+    lake = next(iter(details.values()))
+    spill = next(s for s in spills if s.feature_id == lake.outlet_feature_id)
+    seen = wet_component(WaterConditioner(base), spill.geometry[0], 1000)
+    end = np.asarray(spill.geometry[-2:]).mean(axis=0)
+    assert WaterConditioner(base).sample(*np.asarray(spill.geometry[0])[:2])[0] == LAKE
+    assert seen[int(end[1]), int(end[0])]
+
+
+def test_fine_lake_and_its_visible_outlet_river_are_one_wet_component():
+    definition = world(width_m=1200, height_m=1200, overview_resolution=8)  # 75 m child cells
+    base = backbone(definition, min_river_area_m2=1)
+    parent = next(p for p in fine.root_cells(base) if p.anchor is not None)
+    ground = np.full(16, parent.surface_m + 20)
+    ground[0] = parent.surface_m - 10
+    patch = fine.refine_patch(base, replace(parent, footprints=()), ground)
+    lake = next(f for f in patch.features if f.kind == "lake")
+    spill = next(f for f in patch.features if f.feature_id == lake.outlet_feature_id)
+    conditioner = WaterConditioner(base, refined(base, patch.features, patch.footprints))
+    shore = next(s for s in patch.footprints if s.feature_id == lake.feature_id)
+    seen = wet_component(conditioner, np.mean(shore.vertices, axis=0), 1200)
+    end = np.asarray(spill.geometry[-2:]).mean(axis=0)
+    assert seen[int(end[1]), int(end[0])]

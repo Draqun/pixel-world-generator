@@ -31,6 +31,7 @@ SETTINGS = HydrologyDefinition(
     finest_cell_span_m=128,
 )
 SEAM, CORNER, NORTH, SOUTH = (45.0, 0.0), (45.0, 35.26438968), (0.0, 90.0), (0.0, -90.0)
+SEED = 4  # a flat and wrapped world with an inland backbone river
 
 
 def make(kind, *, erosion=0, seed=42, settings=SETTINGS):
@@ -177,7 +178,7 @@ def test_regions_reproduce_every_conditioned_overview_anchor(kind, erosion):
     "kind,erosion", [("flat", 0), ("flat", 2), ("wrap", 2)], ids=["flat-raw", "flat", "wrap"]
 )
 def test_flat_partitions_are_bit_identical_with_water_across_the_cuts(kind, erosion):
-    world = make(kind, erosion=erosion)
+    world = make(kind, erosion=erosion, seed=SEED)
     x, y = river_point(world)
     region = Region(x - 128, y - 128, 256, 256)
     whole = generate_region(world, region)
@@ -236,15 +237,17 @@ def test_wrap_join_is_one_continuous_terrain():
 
 
 @pytest.mark.parametrize("kind", ["flat", "sphere"])
-def test_terrain_outside_water_influence_matches_the_disabled_world(kind):
-    world = make(kind, settings=replace(SETTINGS, min_river_area_m2=400_000))
+def test_terrain_outside_water_influence_is_the_unconditioned_terrain(kind, monkeypatch):
+    world = make(kind, seed=SEED, settings=replace(SETTINGS, min_river_area_m2=400_000))
     anchor = () if kind == "flat" else SEAM
     region = (
         Region(1500, 2800, 700, 700) if kind == "flat" else Region(-128, -128, 256, 256, *anchor)
     )
     first, second = positions(world, region)
     untouched = all_water(world).apply(first, second, np.ones(first.shape)) == 1
-    enabled, raw = (generate_region(w, region) for w in (world, disabled(world)))
+    enabled = generate_region(world, region)
+    monkeypatch.setattr(regional, "_condition_water", lambda *_: None)
+    raw = generate_region(world, region)
     assert untouched.any() and (enabled != raw).any()
     assert np.array_equal(enabled[untouched], raw[untouched])
 
@@ -358,11 +361,14 @@ def test_spherical_windows_hold_every_pixel_on_its_own_face(anchor):
     assert all(w.x_max - w.x_min < 0.1 and w.y_max - w.y_min < 0.1 for w in windows)
 
 
-def test_refinement_suitability_field_stays_raw():
-    world = make("flat")
-    x, y = np.meshgrid(np.arange(5.0, 4004, 40), np.arange(5.0, 4004, 40))
-    raw = regional.terrain_samples(disabled(world), x, y)
-    assert np.array_equal(regional.terrain_samples(world, x, y), raw)
+def test_refinement_suitability_field_stays_raw(monkeypatch):
+    world = make("flat", seed=SEED)
+    x, y = river_point(world)
+    region = Region(x - 64, y - 64, 128, 128)
+    raw = regional.terrain_samples(world, *positions(world, region))
+    assert np.any(generate_region(world, region) != raw)
+    monkeypatch.setattr(regional, "_condition_water", lambda *_: None)
+    assert np.array_equal(generate_region(world, region), raw)
 
 
 def test_disabled_worlds_do_no_hydrology_work(monkeypatch):

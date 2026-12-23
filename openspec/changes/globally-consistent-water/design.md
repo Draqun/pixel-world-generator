@@ -72,7 +72,10 @@ Proposed v1 constants/defaults (implementation decisions, adjustable during revi
 | Maximum refinement depth | 16 | Reject worlds that cannot reach the target within this depth |
 | Minimum river drainage estimate | 1,000,000 m² | Physical feature selection |
 | Minimum lake area / retained depth | 4,096 m² / 0.5 m | Physical feature selection |
-| Major river / lake display thresholds | 1,000,000,000 m² / 1,000,000 m² | Overview presentation defaults |
+| Minimum depth of a coarse backbone lake | 8 m, at most 2% of the height range | Shallower coarse depressions are crossed by rivers |
+| Minimum sea share on wrapped or spherical worlds | 0.5% of the world surface | Ocean selection |
+| Major river / river system / main stem | 8 / 24 / 48 mean backbone cells | Overview presentation defaults |
+| Major lake display threshold | 1,000,000 m² | Overview presentation default |
 | Physical channel width cap | 64 m | Bounded feature/context footprint |
 
 Sub-64 m routing is unresolved, although continuous geometry is sampled into one-metre exports.
@@ -91,9 +94,10 @@ fixed face ordering and smallest canonical ID break edge/corner ties.
 
 Sample coarse geography, build below-sea connected components and record ocean roots. On bounded
 flat worlds, only components connected to actual below-datum world boundaries seed sea. On
-closed/wrapped topologies without such a root, select the largest below-datum component as the
-model ocean, ties by smallest cell ID; other enclosed components remain basins. A wrapped world's
-real north/south boundaries are considered first. If none is below datum, there is no ocean.
+wrapped and spherical worlds, every below-datum component covering at least the recorded minimum
+share of the world surface is sea as well. If no component qualifies, select the largest one, ties
+by smallest cell ID; other enclosed components remain basins. A wrapped world's real north/south
+boundary components always qualify. If none is below datum, there is no ocean.
 This is a recorded coarse ocean convention, not a proof of exact fine-resolution connectivity.
 
 Priority-flood from ocean roots and real bounded-world outlets establishes an acyclic drainage
@@ -117,6 +121,26 @@ This supplies a continuous piecewise-linear coarse shoreline while the parent ro
 remain quadrilateral. Future refinements consume the prescribed shared ports and frozen geometry.
 The internal definition round-trips independently; saved schema 3 and enabled-world persistence
 remain in slice 3, so earlier slices cannot publish incompatible unconditioned worlds.
+
+#### Coarse relief of enabled worlds
+
+The six-wave geography field is smooth at backbone scale. Drainage over it runs in parallel lines
+and never converges: the median cell drained 3 to 7 cells. Enabled worlds therefore use value
+noise of several octaves, keyed by coordinates and drawn from `world.water.backbone`. Wavelengths
+are fixed fractions of the long flat axis or cube-face edge, so relief matches the backbone at any
+world size. For the `world` and `region` geographies it replaces the six waves; for `island`,
+`continent` and `peninsula` it is added to the chosen shape. The peninsula shape is widened and gets
+weaker relief, because the old one left almost no land for rivers. Island and peninsula relief fades out far below sea
+level, so land never reaches a world edge that must be sea. Disabled worlds keep the old field and
+every byte. Adding relief to routing only was tested and rejected: rivers then cut 18 to 42 m deep
+into terrain that does not show a valley, and coastlines disagree with the ground.
+
+Coarse depressions shallower than the recorded depth are not lakes; rivers cut through their sill
+instead of crossing on the fill, so backbone river surfaces follow the ground downstream. The sill
+that holds a retained lake is never cut, because that would drain the lake. This only affects
+backbone lakes. Fine lakes keep their own smaller threshold. A lake outlet that carries a visible
+river (one above the river area threshold) is drawn from the shore, not from the next cell centre.
+An outlet below that threshold stays a dry connection descriptor.
 
 ### 4. Refine canonical cells, never output rectangles
 
@@ -150,7 +174,12 @@ transport only when an imported port matches their profile. Sea/lake polygons ta
 precedence over covered curve segments. Ordinary child interfaces crossing an active inherited
 carrier use that curve's surface; upstream potentials accommodate the shared datum without
 changing the carrier's exact locked ports. Low prescribed inlets use constrained least-excavation
-routes around higher immutable carriers. New geometry is excluded if its first physical
+routes around higher immutable carriers. The same holds where no tree keeps every carrier at
+all (`_carrier_route` raises): the patch then grows by priority over the connected child grid, with
+carriers directing their own cells only while all sixteen stay reachable, and every surface between
+the one downstream and the lowest inlet or carrier level upstream. This is total by construction;
+the price is a child budget that may cross a drawn river below its level. Routes that succeed with
+every carrier are unchanged. New geometry is excluded if its first physical
 contact lies below the containing child's prescribed outlet, preventing a new incidental sink.
 New curves explicitly preserve all crossed transport-point datums. Low inlet paths may use
 an exact shared outlet corner instead of a higher edge midpoint. Candidate carriers undergo a
@@ -222,6 +251,20 @@ streams. `--water none` hides files/overlay but still uses this conditioned terr
 thresholds or symbolic widths in an overview must not feed back into terrain conditioning.
 Keep preview.png in regional output terrain-derived; the overview water overlay has its own file.
 
+#### Natural shapes
+
+Backbone and child cells give rectangular lakes, right-angle rivers and jagged coasts. Routing,
+flux and identities stay on that grid. Only the position at which water geometry is evaluated is
+displaced: a coordinate-keyed noise displacement, applied octave by octave, with amplitude a small
+fraction of each octave's wavelength so that every step is invertible and connections survive.
+River bends use a smooth curve through the routing nodes. Fine lake outlines lose their square
+corners before displacement. Region and overview evaluate the same function, so they still agree at
+every overview sample. World edges map to themselves.
+
+Physical width and bank distances are measured before displacement and vary locally with it; this
+is recorded in metadata. JSON geometry is the displaced geometry, densified within the existing
+vertex budget. Query context must cover the displaced positions of every requested pixel.
+
 ### 6. Export interfaces and products
 
 Extend existing Make-accessible commands; no second workflow or UI is needed:
@@ -238,6 +281,12 @@ accept keyword-only water mode. `world-overview` defaults to `none`; `region-exp
 enabled worlds, none otherwise), resolved before metadata hashing. Explicit `none` omits water;
 `major` is overview-only and `detailed` is region-only. Continue rejecting `exact`, unknown modes
 and water requests for disabled worlds before generation or writes. No `coarse` alias is added.
+
+An absolute river threshold is not selective: one backbone cell of a large world exceeds
+1,000 km². A river is major when it drains at least 8 mean backbone cells and at least the minimum
+river area, and belongs to a system whose mouth drains at least 24 cells. Main stems of at least
+48 cells, or six times the river threshold where the minimum river area is larger, use a two-pixel
+symbol. These are presentation rules and never change terrain.
 
 Keep `overview/` and coverage ID `overview` for terrain-only output. Major presentation uses
 `overview-major/` and ID `overview-major`, with the same heightmap.png bytes and coordinate
@@ -302,7 +351,9 @@ hardware speed target before measuring it; cap violations fail explicitly.
 - Seam/corner ownership and fixed drainage budgets are the hardest new logic → prove them with
   synthetic graphs before shipping presentation or detailed export support.
 - Fixed resource caps reject some requests → actionable errors; no approximate fallback under an exact label.
-- This is a larger slice than standalone water → five PR sections; each stops after its PR opens.
+- This is a larger slice than standalone water → seven PR sections; each stops after its PR opens.
+- Enabled and disabled worlds with the same seed now have different relief → documented; hydrology is
+  part of world identity and cannot be toggled on an existing project.
 
 ## Migration Plan
 

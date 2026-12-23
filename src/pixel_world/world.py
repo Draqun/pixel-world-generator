@@ -35,6 +35,29 @@ LIMITS = {
 }
 
 
+# Versioned constants of the hierarchical-v1 model; changing one is a new generator version.
+# Lattice cells are counted across the long flat axis or one cube-face edge.
+RELIEF = {
+    "octave_gain": 0.6,
+    "value_scale": 1.6,
+    "open": {"amplitude": 0.25, "lattice_cells": (2, 4, 8, 16, 32), "base_above_datum": 0.02},
+    "shaped": {"amplitude": 0.18, "lattice_cells": (4, 8, 16, 32)},
+    # The six-wave peninsula is mostly sea and too narrow for a river, so enabled worlds widen
+    # it: flat falloff across and along the tongue, spherical mainland cap and tongue half-width.
+    "peninsula": {
+        "amplitude": 0.12,
+        "lattice_cells": (4, 8, 16, 32),
+        "flat_falloff": (1.2, 0.75),
+        "sphere_extent_rad": (1.0, 0.4),
+    },
+    # Relief fades to nothing where the landform signal falls to this value, the highest it
+    # reaches on a flat edge that stays sea (island: any edge; peninsula: all but the west).
+    "sea_signal": {"island": -0.45, "peninsula": -0.11},
+}
+# Depression depths scale with the relief, so small height ranges get a lower lake threshold.
+BACKBONE_LAKE_DEPTH_RANGE_FRACTION = 0.02
+
+
 @dataclass(frozen=True)
 class HydrologyDefinition:
     model: str = "none"
@@ -44,7 +67,11 @@ class HydrologyDefinition:
     min_river_area_m2: float = 1_000_000.0
     min_lake_area_m2: float = 4096.0
     min_lake_depth_m: float = 0.5
-    major_river_area_m2: float = 1_000_000_000.0
+    min_backbone_lake_depth_m: float = 8.0
+    min_sea_share: float = 0.005
+    major_river_cells: float = 8.0
+    major_system_cells: float = 24.0
+    main_stem_cells: float = 48.0
     major_lake_area_m2: float = 1_000_000.0
     max_channel_width_m: float = 64.0
 
@@ -68,8 +95,11 @@ class HydrologyDefinition:
             object.__setattr__(self, item.name, float(value))
         if not 1 <= self.max_channel_width_m <= 64:
             raise ValueError("max_channel_width_m must be in [1, 64] metres")
-        if self.major_river_area_m2 < self.min_river_area_m2:
-            raise ValueError("major_river_area_m2 must not be below min_river_area_m2")
+        if self.min_sea_share > 1:
+            raise ValueError("min_sea_share must be a fraction of the world in (0, 1]")
+        for name in ("major_system_cells", "main_stem_cells"):
+            if getattr(self, name) < self.major_river_cells:
+                raise ValueError(f"{name} must not be below major_river_cells")
         if self.major_lake_area_m2 < self.min_lake_area_m2:
             raise ValueError("major_lake_area_m2 must not be below min_lake_area_m2")
 
@@ -82,6 +112,15 @@ class HydrologyDefinition:
             "anchor_clearance_m": 1,
             "lake_bank_fraction": 0.0625,
             "width_area_scale_m2": 1_000_000,
+            "backbone_lake_depth_range_fraction": BACKBONE_LAKE_DEPTH_RANGE_FRACTION,
+            "relief": {
+                name: (
+                    {k: list(v) if isinstance(v, tuple) else v for k, v in value.items()}
+                    if isinstance(value, dict)
+                    else value
+                )
+                for name, value in RELIEF.items()
+            },
             "limits": dict(LIMITS),
         }
 
