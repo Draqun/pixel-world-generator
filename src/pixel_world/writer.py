@@ -134,13 +134,14 @@ def _project_readme(world: WorldDefinition) -> str:
         ),
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
-    absent = "World-linked water, biomes" if world.hydrology.model == "none" else "Biomes"
+    absent = "World-linked water, biomes, settlements"
     if world.hydrology.model != "none":
         absent = (
             "The optional `overview-major/` directory holds the same terrain with a generalised\n"
             "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
             "unless exported with --water none.\n"
-            f"{absent}"
+            "Exports with --biomes add biome layers; `overview-biomes-spring/` covers the world.\n"
+            "Settlements"
         )
     return f"""# World project
 
@@ -155,7 +156,7 @@ may not exist yet. Consult coverage.json for what has actually been generated.
 Each export belongs to this saved definition, regardless of export order.
 Area guides are generated, hash-indexed artifacts: editing one invalidates its
 coverage hash. Older projects without guides remain readable and are not retrofitted.
-{absent}, settlements, roads and borders are absent.
+{absent}, roads and borders are absent.
 """
 
 
