@@ -174,7 +174,14 @@ the world definition, so `world.json`, world identity and model identity do not 
 - `world-overview --biomes` publishes `overview-biomes-<season>/` (heightmap, moisture, biome,
   preview, metadata, guide) and rewrites no other variant. Combining it with `--water major` is rejected.
   `biome.png` holds the category of each sample centre. Most rivers are far narrower than a pixel, so
-  only the preview draws the major-water symbols on top.
+  only the preview draws the major-water symbols on top. Above 128 m per pixel the preview also
+  shows the 3 x 3 majority of grassland against forest and wetland, and hides single water samples:
+  one sample stands for kilometres there and forest edges looked like speckle. `biome.png` keeps
+  every sample. The hillshade of the overview is per pixel, not per metre.
+- An overview sample equals the region pixel whose centre lies exactly on the anchor. The nearest
+  pixel of a default flat world is up to 0.7 m away; there heights differ by at most 0.134 m, moisture
+  by at most 64 of 255 (finer water counts as zero only at the anchor) and the biome in 2 of 60
+  sampled places on an Earth-sized world, none on smaller ones.
 - The overview has no `slope.png`: a one-metre slope at samples kilometres apart says nothing about
   the pixel.
 
@@ -188,7 +195,7 @@ the world definition, so `world.json`, world identity and model identity do not 
 - [Thresholds are first guesses] Tune them on the reference maps in the moisture and biome slices.
 - [Dryness constants were picked from four worlds] Review the before and after world maps in that
   slice.
-- [Seasonal shift of 10 degrees and 6 degree edge are guesses] Review them on the season maps.
+- [Seasonal shift of 10 degrees and 10 degree edge are guesses] Review them on the season maps.
 - [Cost] Natural slope needs terrain samples again. Measure and report time and memory per slice.
 - [Not measured] Distance to water on spheres, the noise-based climate field, the snow edge and the
   combined moisture and biome maps have no prototype.
