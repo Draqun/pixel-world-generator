@@ -8,6 +8,7 @@ import pytest
 from pixel_world import regional
 from pixel_world.conditioning import water_model
 from pixel_world.overview import generate_overview, geography_field, overview_shape
+from pixel_world.region_water import generate_region_water
 from pixel_world.regional import Region, generate_region
 from pixel_world.seeds import step_rng
 from pixel_world.world import HydrologyDefinition, WorldDefinition
@@ -89,6 +90,99 @@ def test_detail_is_exactly_zero_at_every_anchor(world):
     if world.width_m != 100:  # no octave fits between anchors 1.6 m apart
         field, coarse = ground(world, first, second + (90 / 512 if world.radius_m else 3.0))
         assert np.any(field != coarse)
+
+
+@pytest.mark.parametrize(
+    "world",
+    [make(16_000, boundary="wrap_x"), make(256_000), ball(10_000, resolution=64), ball(6_371_000)],
+    ids=["small-wrap", "middle", "small-sphere", "earth"],
+)
+def test_detail_fades_into_the_anchors_and_joins_round_the_world(world):
+    first, second = np.broadcast_arrays(*anchors(world))
+    some = np.random.default_rng(0).choice(first.size, 1000, replace=False)
+    first, second = first.ravel()[some], second.ravel()[some]
+    along = across = 0.01  # metres
+    if world.geometry == "sphere":
+        along = np.rad2deg(0.01 / world.radius_m)
+        across = along / np.cos(np.deg2rad(second))
+    for east, south in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        field, coarse = ground(world, first + east * across, second + south * along)
+        assert abs(field - coarse).max() < 0.01
+    if world.geometry == "sphere":
+        ends = -180 + 1e-10, 180 - 1e-10
+    elif world.boundary == "wrap_x":
+        ends = 1e-6, world.width_m - 1e-6
+    else:
+        return
+    west, east = (ground(world, end, np.unique(anchors(world)[1]) + along)[0] for end in ends)
+    assert abs(west - east).max() < 0.001
+
+
+@pytest.mark.parametrize(
+    ("world", "spacings"),
+    [
+        (make(2000, boundary="wrap_x", resolution=64, cells=4), (32, 8)),
+        (ball(1000, resolution=64), (32, 8)),
+        (ball(10_000, resolution=64), (512, 128, 32, 8)),
+    ],
+    ids=["wrap", "small-sphere", "sphere"],
+)
+def test_detail_matches_a_sum_over_all_anchors(world, spacings):
+    rows, columns = overview_shape(world)
+    rng = np.random.default_rng(0)
+    column, row = np.arange(columns), np.arange(rows)[:, None]
+    u, v = rng.uniform(0, columns, 1000), rng.uniform(0, rows, 1000)
+    pole = np.minimum(row, rows - 1 - row) + 0.5
+    if world.geometry == "sphere":
+        first, second = -180 + 360 * u / columns, 90 - 180 * v / rows
+        down = np.pi * world.radius_m / rows
+        across = down * np.sin(np.pi * pole / rows)
+        least = np.ceil(2 / pole)
+    else:
+        first, second = u / columns * world.width_m, v / rows * world.height_m
+        across = down = world.width_m / columns
+        least = 1
+
+    def cubic(t):
+        t = abs(t)
+        near, far = 1.5 * t**3 - 2.5 * t**2 + 1, -0.5 * t**3 + 2.5 * t**2 - 4 * t + 2
+        return np.where(t < 1, near, np.where(t < 2, far, 0))
+
+    def octaves(first, second):
+        moved = water_model(world)[0].displacement
+        return regional._detail(world, *moved.positions(moved.carrier_and_detail(first, second)[1]))
+
+    du = u[:, None, None] - column - 0.5
+    du -= columns * np.rint(du / columns)
+    dv = v[:, None, None] - row - 0.5
+    x, y = np.broadcast_arrays(*anchors(world))
+    expected = np.zeros(len(u))
+    for spacing, here, there in zip(spacings, octaves(first, second), octaves(x, y), strict=True):
+        weight = cubic(du * np.maximum(np.rint(across / spacing), 1))
+        weight = weight * cubic(dv * np.maximum(np.rint(down / spacing), least))
+        expected += here - (weight * there.reshape(rows, columns)).sum(axis=(1, 2))
+    field, coarse = ground(world, first, second)
+    expected = np.clip(coarse + expected * 8 / 1.875 / 2, 0, world.height_range_m)
+    assert np.allclose(field, expected, rtol=0, atol=1e-6)
+
+
+def test_water_is_routed_on_the_ground_that_regions_show(monkeypatch):
+    world, routed = make(256_000), []
+    samples = regional.terrain_samples
+
+    def spy(world, first, second, at, detail_at):
+        pixels = samples(world, first, second, at, detail_at)
+        routed.append((*at, pixels / 65535 * world.height_range_m))
+        return pixels
+
+    monkeypatch.setattr(regional, "terrain_samples", spy)
+    for x, y in ((99_251, 133_433), (59_372, 205_365)):
+        generate_region_water(world, Region(x, y, 2, 2))
+    first, second, seen = (np.concatenate(values) for values in zip(*routed, strict=True))
+    moved = water_model(world)[0].displacement
+    shown, _ = ground(world, *moved.positions(moved.real(moved.points(first, second))))
+    # Reading the detail at the carrier position instead gives 1.0 m.
+    assert np.sqrt(np.mean((seen - shown) ** 2)) < 0.2
 
 
 def test_small_worlds_show_no_anchor_lattice():

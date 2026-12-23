@@ -85,8 +85,12 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
   apart. Seen at 1 m, a course also has ruled stretches and some sharp corners.
 - Small lakes made of a few child cells often look like rounded rectangles at 1 m.
-- Strong regional erosion on small worlds (strength 0.2 and more on 16 km) still prints the overview
-  anchors as a faint dot pattern. Without erosion, or at its default strength, none shows.
+- Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
+  anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
+  strength of 0.02, none shows.
+- A 16 km world has little fine relief since the anchor pattern was removed, because most of it was
+  that pattern: the detail has a standard deviation of 0.16 m (1.07 m before) and the median dry slope
+  is 2.6 degrees (5.2 before).
 - At high latitudes of an Earth-sized equirectangular overview, river courses look zigzagged and
   stretched east to west: the projection widens them.
 - Lake shores come from the coarse cells, so large lakes are smooth blobs without small bays or

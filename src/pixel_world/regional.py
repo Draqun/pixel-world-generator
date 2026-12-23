@@ -21,7 +21,7 @@ from pixel_world.world_water import WorldBackbone
 MAX_REGION_SAMPLES = 1_048_576
 MAX_COORDINATE_M = 2**50
 DETAIL_SPACING_M = (512, 128, 32, 8)
-# Of the detail amplitude, in worlds with hydrology: the mean of the gate that other worlds use.
+# Of the detail amplitude, in worlds with hydrology: the mean of the gate of other flat worlds.
 DETAIL_SHARE = 0.5
 DEFAULT_CONTROLS = {
     "detail_amplitude_m": 8.0,
@@ -110,16 +110,20 @@ def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDA
     return gate
 
 
+def anchor_span_m(world: WorldDefinition) -> float:
+    """Metres between overview anchors, on a sphere along a meridian."""
+    rows, cols = overview_shape(world)
+    if world.geometry == "sphere":
+        return math.pi * world.radius_m / rows
+    return max(world.width_m / cols, world.height_m / rows)
+
+
 def _detail_spacings(world: WorldDefinition) -> tuple[int, ...]:
     """The detail octaves a world has, coarsest first."""
     if world.hydrology.model == "none":
         return DETAIL_SPACING_M
-    rows, cols = overview_shape(world)
-    if world.geometry == "sphere":
-        span = math.pi * world.radius_m / rows
-    else:
-        span = max(world.width_m / cols, world.height_m / rows)
     # Anchors this close fix a longer octave everywhere, so nothing would be left of it.
+    span = anchor_span_m(world)
     return tuple(spacing for spacing in DETAIL_SPACING_M if spacing < 2 * span)
 
 
@@ -176,7 +180,6 @@ def _free_detail(
     first: NDArray,
     second: NDArray,
     detail_at: tuple,
-    moved: Displacement,
 ) -> NDArray[np.float64]:
     """Detail, before scaling, minus a cubic interpolation of its values at the overview anchors.
 
@@ -214,6 +217,7 @@ def _free_detail(
         x, y = -180 + 360 * x, 90 - 180 * y
     else:
         x, y = x * world.width_m, y * world.height_m
+    moved = water_model(world)[0].displacement
     octaves = _detail(world, *moved.positions(moved.carrier_and_detail(x, y)[1]))
     for octave, (across, down), at in zip(octaves, factors, held, strict=True):
         values = np.zeros(inside.shape)
@@ -258,22 +262,24 @@ def _terrain_field(
     if world.hydrology.model == "none":
         detail = sum(_detail(world, *relief_at), np.zeros_like(coarse)) * scale
         return np.clip(coarse + _anchor_gate(world, first, second) * detail, 0, 1)
-    moved = water_model(world)[0].displacement
-    detail = _free_detail(world, first, second, relief_at, moved) * (DETAIL_SHARE * scale)
+    detail = _free_detail(world, first, second, relief_at) * (DETAIL_SHARE * scale)
     return np.clip(coarse + detail, 0, 1)
 
 
 def terrain_samples(
-    world: WorldDefinition, first: NDArray, second: NDArray, detail_at: tuple | None = None
+    world: WorldDefinition,
+    first: NDArray,
+    second: NDArray,
+    at: tuple | None = None,
+    detail_at: tuple | None = None,
 ) -> NDArray[np.uint16]:
     """Raw uint16 terrain at metres (flat) or longitude/latitude degrees (sphere).
 
     Never eroded or water-conditioned, even for hydrology-enabled worlds: refinement routes
     water over this field, so conditioning it would define the water in terms of itself. For
-    those worlds the positions are carrier positions, which exports reach by displacement, and
-    `detail_at` gives the matching detail positions.
+    those worlds `at` and `detail_at` give the carrier and detail positions of the real ones.
     """
-    field = _terrain_field(world, first, second, detail_at=detail_at)
+    field = _terrain_field(world, first, second, at, detail_at)
     return np.rint(field * 65535).astype(np.uint16)
 
 

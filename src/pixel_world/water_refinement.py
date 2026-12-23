@@ -1889,7 +1889,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
 
 def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
     """Sample coordinate-keyed terrain for one canonical patch; no neighbouring fine work."""
-    from pixel_world.regional import terrain_samples
+    from pixel_world.regional import anchor_span_m, terrain_samples
 
     _validate_parent(base, parent)
     addresses, _ = _children_geometry(base, parent)
@@ -1901,10 +1901,14 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
     else:
         first, second = points[:, 0], points[:, 1]
     moved = base.displacement
-    detail_at = moved.positions(moved.detail(moved.points(first, second)))
-    ground = base.world.height_min_m + terrain_samples(base.world, first, second, detail_at) * (
-        base.world.height_range_m / 65535
+    detail = moved.detail(moved.points(first, second))
+    # Detail is fixed at the overview anchors, so route on the ground where regions show it. A
+    # closer inverse costs time and changes that ground by centimetres.
+    shown = moved.real_of_detail(detail, anchor_span_m(base.world) / 4)
+    ground = terrain_samples(
+        base.world, *moved.positions(shown), (first, second), moved.positions(detail)
     )
+    ground = base.world.height_min_m + ground * (base.world.height_range_m / 65535)
     return refine_patch(base, parent, ground)
 
 
