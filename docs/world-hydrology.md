@@ -138,8 +138,8 @@ It lists the features whose footprint, channel or dry connection meets the regio
   canonical cell that owns refined water, else null);
 - rivers: the whole `line` with `node_surface_m` interpolated along it, the `banks` that meet the
   region, `width_m` (the modelled width, before displacement) and `drainage_area_m2`;
-- seas and lakes: the `polygons` that meet the region, `surface_m` and `area_m2` (the model's
-  area, not that of the drawn outline, which can differ by 10% or more).
+- seas and lakes: the `polygons` that meet the region, `surface_m` and `area_m2` (as in the
+  overview: for a lake the area of its saved outline, not of the drawn, displaced one).
   Lakes add `outlet_id` and `drainage_area_m2`, which is null for a fine lake whose outlet is
   below the river threshold;
 - `dry_connection`: a lake outlet below `min_river_area_m2`. It is not water;

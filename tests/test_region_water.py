@@ -22,7 +22,8 @@ from pixel_world.region_water import (
 )
 from pixel_world.regional import Region
 from pixel_world.water_refinement import MIN_HALF_M
-from pixel_world.world import HydrologyDefinition
+from pixel_world.world import HydrologyDefinition, WorldDefinition
+from pixel_world.world_overview_water import major_water
 from pixel_world.writer import create_project, load_project, write_region
 from test_output_readmes import assert_file_table
 from test_regional import hashes
@@ -331,6 +332,29 @@ def test_records_repeat_the_model(tmp_path, name):
         assert np.isclose(surface[:, None], feature.surface_m).any(axis=0).all()
         sloped += surface[0] > surface[-1]
     assert sloped
+
+
+def test_a_major_lake_has_the_same_area_as_in_the_overview(tmp_path):
+    world = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="continent",
+        width_m=16000,
+        height_m=16000,
+        hydrology=HydrologyDefinition(model="hierarchical-v1"),
+    )
+    base, cells = water_model(world)
+    lake = max(
+        (f for f in major_water(world).features if f.kind == "lake"), key=lambda f: f.area_m2
+    )
+    shape = next(s for cell in cells for s in cell.footprints if s.feature_id == lake.feature_id)
+    x, y = Displacement(base).real(np.mean(shape.vertices, axis=0)[None, :2])[0]
+    region = Region(int(x) - 32, int(y) - 32, 64, 64)
+    _, features = layers(export(tmp_path / "world", world, region))
+    cells_area = next(
+        f.area_m2 for cell in cells for f in cell.inherited if f.feature_id == lake.feature_id
+    )
+    assert features[lake.feature_id]["area_m2"] == lake.area_m2 != cells_area
 
 
 def test_a_lake_with_an_outlet_names_it(tmp_path):

@@ -16,7 +16,13 @@ from pixel_world.displacement import Displacement
 from pixel_world.regional import Region, _positions, generate_region
 from pixel_world.water_refinement import MIN_HALF_M, RefinedWater
 from pixel_world.world import WorldDefinition
-from pixel_world.world_overview_water import COLOURS, LEGEND, _exported
+from pixel_world.world_overview_water import (
+    COLOURS,
+    LEGEND,
+    _exported,
+    _wrap_rule,
+    physical_features,
+)
 from pixel_world.world_water import LIMITS, WaterFeature, backbone_layout
 
 GEOMETRY_TOLERANCE_M = 1.0  # how far water.json outlines may lie from the water of water.png
@@ -298,18 +304,10 @@ def _meets(
     return bool(np.count_nonzero(at > x) % 2)
 
 
-def _wrap_rule(world: WorldDefinition) -> str:
-    if world.geometry == "sphere":
-        return "longitude stays in [-180, 180) and jumps at the antimeridian; take the short arc"
-    if world.boundary == "wrap_x":
-        return "x is continuous along a ring or line and may leave the world; wrap it"
-    return "no coordinate wraps"
-
-
 def region_water_document(world: WorldDefinition, region: Region, water: RefinedWater) -> dict:
     """The water.json payload: intersecting canonical features in world coordinates and SI units."""
     base, cells = water_model(world)
-    backbone = {f.feature_id: f for cell in cells for f in cell.inherited}
+    backbone = physical_features(base, cells)
     catalogue: dict[str, WaterFeature] = {f.feature_id: f for f in base.features}
     catalogue |= backbone | {f.feature_id: f for f in water.features}
     moved = Displacement(base)
@@ -389,7 +387,7 @@ def region_water_document(world: WorldDefinition, region: Region, water: Refined
         if feature.kind in ("sea", "lake"):
             record["polygons"] = polygons.get(key, [])
             record["surface_m"] = feature.surface_m[0]
-            record["area_m2"] = feature.area_m2
+            record["area_m2"] = backbone.get(key, feature).area_m2
             meets = key in polygons
             if feature.kind == "lake":
                 outlet = getattr(feature, "outlet_feature_id", None)

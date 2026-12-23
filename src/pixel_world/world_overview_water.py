@@ -91,27 +91,30 @@ def _mouth_areas(base: WorldBackbone) -> dict[str, float]:
     return dict(zip(base.mesh.cell_ids, mouth.tolist(), strict=True))
 
 
-def major_water(world: WorldDefinition) -> MajorWater:
-    """Select the sea, large lakes and the rivers of large river systems by saved thresholds."""
-    check_overview_water(world, "major")
-    base, cells = water_model(world)
-    settings = world.hydrology
-    physical = {f.feature_id: f for cell in cells for f in cell.inherited}
-    limits, mouths = river_thresholds(base), _mouth_areas(base)
-    river_area = limits["major_river_drainage_area_m2"]
-    system_area = limits["major_system_drainage_area_m2"]
-    # A lake counts, and is recorded, with the area of its saved outline, as a finer lake does,
-    # not with that of the backbone cells that drain into it.
+def physical_features(base: WorldBackbone, cells: tuple) -> dict[str, WaterFeature]:
+    """Backbone water by ID; a lake has the area of its saved outline, as a finer lake does."""
     outlines = {}
     for cell in cells:
         for shape in cell.footprints:
             if shape.kind == "lake":
                 area = polygon_area(base, shape.vertices)
                 outlines[shape.feature_id] = outlines.get(shape.feature_id, 0.0) + area
-    physical = {
-        key: replace(f, area_m2=outlines.get(key, 0.0)) if f.kind == "lake" else f
-        for key, f in physical.items()
+    return {
+        f.feature_id: replace(f, area_m2=outlines.get(f.feature_id, 0.0)) if f.kind == "lake" else f
+        for cell in cells
+        for f in cell.inherited
     }
+
+
+def major_water(world: WorldDefinition) -> MajorWater:
+    """Select the sea, large lakes and the rivers of large river systems by saved thresholds."""
+    check_overview_water(world, "major")
+    base, cells = water_model(world)
+    settings = world.hydrology
+    physical = physical_features(base, cells)
+    limits, mouths = river_thresholds(base), _mouth_areas(base)
+    river_area = limits["major_river_drainage_area_m2"]
+    system_area = limits["major_system_drainage_area_m2"]
     chosen, omitted = set(), {"lake": 0, "river": 0}
     for key, feature in sorted(physical.items()):
         if feature.kind == "sea":
