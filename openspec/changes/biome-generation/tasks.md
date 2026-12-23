@@ -46,8 +46,8 @@ world.
 
 Owner sees: the four season world maps side by side.
 
-- [ ] 6.1 Add `--season` to `region-export` and `world-overview` with `--biomes`, recorded in metadata, with `overview-biomes-<season>/`; verify summer and winter shifts, identical spring and autumn rasters, rejection on flat worlds and without `--biomes`, coexistence and unchanged other files.
-- [ ] 6.2 Extend the reference target with the season maps and document the limits.
+- [x] 6.1 Add `--season` to `region-export` and `world-overview` with `--biomes`, recorded in metadata, with `overview-biomes-<season>/`; verify summer and winter shifts, identical spring and autumn rasters, rejection on flat worlds and without `--biomes`, coexistence and unchanged other files.
+- [x] 6.2 Extend the reference target with the season maps and document the limits.
 
 ## Workflow follow-up
 

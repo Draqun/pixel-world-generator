@@ -492,7 +492,7 @@ land before water carving is 15 degrees or steeper; snow, on spheres only, polew
 line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
 damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; forest
 where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is rare.
-There is no season switch yet.
+`--season` changes where the snow lies, see [seasons](#seasons).
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
@@ -529,7 +529,8 @@ Limits of this stage:
 
 #### Biome overview
 
-`world-overview --biomes`, for worlds with hydrology, writes `overview-biomes-spring/` with
+`world-overview --biomes`, for worlds with hydrology, writes `overview-biomes-<season>/`
+(`overview-biomes-spring/` by default) with
 `heightmap.png`, `moisture.png`, `biome.png` and `biome-preview.png`; other overviews keep their
 bytes. It cannot be combined with `--water major`. Every pixel is the sample at its centre under the
 rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
@@ -539,6 +540,29 @@ edges and hides lone samples.
 
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--biomes"
+```
+
+#### Seasons
+
+`--season spring|summer|autumn|winter`, with `--biomes` on `region-export` or `world-overview`,
+moves the snow lines of a spherical world. Names are northern-hemisphere ones; spring is the
+default.
+
+| Season | North snow line | South snow line |
+| --- | --- | --- |
+| spring, autumn | 66.5 | 66.5 |
+| summer | 76.5 | 56.5 |
+| winter | 56.5 | 76.5 |
+
+Only snow and what it covers change: terrain, water, slope and moisture stay. The edge keeps its
+shape and moves with the line. Autumn rasters equal spring rasters. Flat worlds have no latitude and
+reject any season but spring, as does a command without `--biomes`. Seasons of one world live side
+by side in one project: each overview has its own directory and each region its own area. Metadata
+and guides name the season.
+
+```sh
+make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
+make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -139.101 --anchor-lat 66.5149 --biomes --season winter"
 ```
 
 ### World commands and location selection

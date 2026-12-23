@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -1041,3 +1042,118 @@ def test_dryness_joins_the_cube_edges_and_the_poles(harsh):
     for pole in (1, -1):
         near = np.array([(a * 1e-9, b * 1e-9, pole) for a in (1, -1) for b in (1, -1)])
         assert np.ptp(biomes.dryness_at(base, near)) < 1e-6
+
+
+# A sphere gentle enough for no rock, with overview samples on both sides of both snow lines.
+SEASONAL = replace(make("sphere", seed=4), radius_m=200_000.0, overview_resolution=48)
+BOTH_CAPS = replace(SEASONAL, seed=2)  # with land under both snow lines
+SNOWY = Region(-48, -40, 96, 80, -180.0, 61.0)  # snow in northern winter only
+
+
+def test_snow_lines_of_the_seasons():
+    assert [biomes.snow_lines(s) for s in ("spring", "summer", "autumn", "winter")] == [
+        (66.5, 66.5),
+        (76.5, 56.5),
+        (66.5, 66.5),
+        (56.5, 76.5),
+    ]
+
+
+def test_seasons_of_the_overview_move_snow_only_and_coexist_in_any_order(tmp_path):
+    seasons = ("spring", "summer", "autumn", "winter")
+    for name, order in (("first", seasons), ("second", seasons[::-1])):
+        create_project(tmp_path / name, BOTH_CAPS)
+        for season in order:
+            before = hashes(tmp_path / name)
+            write_biome_overview(tmp_path / name, BOTH_CAPS, season)
+            after = hashes(tmp_path / name)
+            assert all(after[k] == v for k, v in before.items() if k != "coverage.json")
+    assert hashes(tmp_path / "first") == hashes(tmp_path / "second")
+
+    found = {}
+    for season in seasons:
+        directory = tmp_path / "first" / f"overview-biomes-{season}"
+        files = {n: read_png(directory / n)[0] for n in ("heightmap.png", "moisture.png")}
+        found[season] = files | {"biome": read_png(directory / "biome.png")[0]}
+        meta = json.loads((directory / "metadata.json").read_bytes())
+        guide = assert_file_table(directory)
+        north, south = biomes.snow_lines(season)
+        assert meta["biome"]["snow"]["north_line_degrees"] == north
+        assert meta["biome"]["snow"]["south_line_degrees"] == south
+        assert meta["season"] == season and f"Season: {season}" in guide
+    spring = found["spring"]
+    rows = spring["biome"].shape[0]
+    north, south = slice(0, rows // 2), slice(rows // 2, rows)
+    counts = {
+        s: [int((v["biome"][half] == SNOW).sum()) for half in (north, south)]
+        for s, v in found.items()
+    }
+    assert counts["summer"][0] < counts["spring"][0] < counts["winter"][0]
+    assert counts["winter"][1] < counts["spring"][1] < counts["summer"][1]
+    for season, layer in found.items():
+        for name in ("heightmap.png", "moisture.png"):
+            assert np.array_equal(layer[name], spring[name]), (season, name)
+        changed = layer["biome"] != spring["biome"]
+        assert ((layer["biome"] == SNOW) | (spring["biome"] == SNOW))[changed].all()
+    assert np.array_equal(found["autumn"]["biome"], spring["biome"])
+
+
+def test_seasons_of_a_region_move_snow_only_and_spring_is_the_default(tmp_path):
+    path = tmp_path / "world"
+    create_project(path, SEASONAL)
+    default = write_region(path, SEASONAL, SNOWY, biomes=True)
+    made = {
+        s: write_region(path, SEASONAL, SNOWY, biomes=True, season=s)
+        for s in ("summer", "autumn", "winter")
+    }
+    with pytest.raises(FileExistsError):  # spring keeps the area of a request without a season
+        write_region(path, SEASONAL, SNOWY, biomes=True, season="spring")
+    assert len({default, *made.values()}) == 4
+    assert json.loads((default / "metadata.json").read_bytes())["season"] == "spring"
+    same = ("heightmap.png", "heightmap.r16", "water.png", "water.json", "water-preview.png")
+    for season, directory in made.items():
+        for name in (*same, "slope.png", "moisture.png"):
+            assert (directory / name).read_bytes() == (default / name).read_bytes(), (season, name)
+        assert json.loads((directory / "metadata.json").read_bytes())["season"] == season
+        assert f"Season: {season}" in (directory / "README.md").read_text()
+    for name in ("biome.png", "biome-preview.png"):
+        assert (made["autumn"] / name).read_bytes() == (default / name).read_bytes()
+    snow = {s: int((read_png(d / "biome.png")[0] == SNOW).sum()) for s, d in made.items()}
+    assert snow["winter"] > snow["summer"] == 0
+
+
+@pytest.mark.parametrize(
+    "kind, options, message",
+    [
+        ("flat", ["--biomes", "--season", "summer"], "latitude"),
+        ("flat", ["--biomes", "--season", "autumn"], "latitude"),
+        ("sphere", ["--season", "winter"], "--biomes"),
+        ("sphere", ["--biomes", "--season", "summr"], "unknown season"),
+    ],
+)
+@pytest.mark.parametrize("command", ["world-overview", "region-export"])
+def test_cli_rejects_a_season_before_any_write(tmp_path, capsys, command, kind, options, message):
+    path = tmp_path / "world"
+    create_project(path, make(kind))
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    grid = [] if command == "world-overview" else ["--x", "0", "--y", "0"]
+    if grid and kind == "sphere":
+        grid += ["--anchor-lon", "0", "--anchor-lat", "0"]
+    with pytest.raises(SystemExit) as error:
+        main([command, "--project", str(path), *grid, *options])
+    assert error.value.code == 2 and message in capsys.readouterr().err
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+def test_cli_publishes_a_season(tmp_path, capsys):
+    path = tmp_path / "world"
+    create_project(path, make("sphere"))
+    command = ["world-overview", "--project", str(path), "--biomes", "--season", "winter"]
+    assert main(command) == 0
+    assert "overview-biomes-winter" in capsys.readouterr().out
+    command = ["region-export", "--project", str(path), "--x", "0", "--y", "0", "--width", "16"]
+    command += ["--height", "16", "--anchor-lon", "0", "--anchor-lat", "0", "--biomes"]
+    assert main([*command, "--season", "winter"]) == 0
+    directory = json.loads(capsys.readouterr().out)["directory"]
+    assert json.loads(Path(directory, "metadata.json").read_bytes())["season"] == "winter"
+    assert "overview-biomes-<season>/" in (path / "README.md").read_text()

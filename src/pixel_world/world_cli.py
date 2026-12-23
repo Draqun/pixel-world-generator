@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 import typer
 
+from pixel_world.biomes import check_region_biomes
 from pixel_world.coordinates import lonlat_to_local
 from pixel_world.overview import (
     generate_overview,
@@ -28,6 +29,7 @@ from pixel_world.writer import (
 
 PROJECT_OPTION = typer.Option(..., "--project")
 HYDROLOGY_MODELS = {"none": "none", "hierarchical": "hierarchical-v1"}
+SEASON_HELP = "spring, summer, autumn or winter, by northern names; spheres with --biomes only"
 
 
 def world_create(
@@ -128,18 +130,20 @@ def world_overview(
     biomes: bool = typer.Option(
         False, "--biomes", help="Publish the biome map of the whole world (hydrology worlds only)"
     ),
+    season: str = typer.Option("spring", "--season", help=SEASON_HELP),
 ) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
         world = load_project(project).definition
         check_overview_water(world, water)
+        check_region_biomes(world, biomes, season)
         if biomes and water != "none":
             raise ValueError(
                 "--biomes cannot be combined with --water major: the biome preview already draws "
                 "major water"
             )
         if biomes:
-            directory = write_biome_overview(project, world)
+            directory = write_biome_overview(project, world, season)
         else:
             write_overview(project, world, generate_overview(world), water=water)
             directory = project / ("overview" if water == "none" else "overview-major")
@@ -218,12 +222,13 @@ def region_export(
         "--biomes",
         help="Add slope, moisture and biome layers (hydrology worlds only)",
     ),
+    season: str = typer.Option("spring", "--season", help=SEASON_HELP),
 ) -> None:
     """Export terrain, optional water and optional biome layers on a saved world's fixed grid."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
-        directory = write_region(project, world, grid, water=water, biomes=biomes)
+        directory = write_region(project, world, grid, water=water, biomes=biomes, season=season)
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
     typer.echo(

@@ -68,6 +68,10 @@ _OVERVIEW_RELIEF = 60.0
 
 SNOW_STREAM = "world.biomes.snow"
 SNOW_LINE_DEG = 66.5
+SEASON_SHIFT_DEG = 10.0
+# Northern-hemisphere names: how far the north snow line lies poleward of SNOW_LINE_DEG. The south
+# one lies as far the other way. A season changes snow only.
+SEASONS = {"spring": 0.0, "summer": SEASON_SHIFT_DEG, "autumn": 0.0, "winter": -SEASON_SHIFT_DEG}
 # The snow edge is moved by fractal noise on the unit direction: each octave has a quarter of
 # the height and of the lattice spacing of the one before, so the edge is ragged at every scale.
 # The sum of all heights stays within SNOW_OFFSET_DEG.
@@ -99,8 +103,20 @@ _ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the an
 _TURN = np.array(((6, 2, 3), (2, 3, -6), (-3, 6, 2))) / 7
 
 
-def check_region_biomes(world: WorldDefinition, biomes: bool) -> None:
+def snow_lines(season: str) -> tuple[float, float]:
+    """The north and south snow lines of a season, in degrees from the equator."""
+    return SNOW_LINE_DEG + SEASONS[season], SNOW_LINE_DEG - SEASONS[season]
+
+
+def check_region_biomes(world: WorldDefinition, biomes: bool, season: str = "spring") -> None:
     """Reject an unsupported request before any generation or write."""
+    if season not in SEASONS:
+        raise ValueError(f"unknown season {season!r}; use {', '.join(SEASONS)}")
+    if season != "spring":
+        if not biomes:
+            raise ValueError("--season changes biome layers only; add --biomes")
+        if world.geometry != "sphere":
+            raise ValueError("a flat world has no latitude and no seasons; drop --season")
     if biomes and world.hydrology.model == "none":
         raise ValueError(
             "biome layers are unavailable for a world without hydrology; "
@@ -610,6 +626,7 @@ def region_layers(
     category: NDArray[np.uint8],
     water: RefinedWater,
     kept: dict,
+    season: str = "spring",
 ) -> dict[str, NDArray[np.uint8]]:
     """Every biome layer of a region, from what its terrain and water were made of.
 
@@ -635,7 +652,7 @@ def region_layers(
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
         value = _moisture(dampness, near, noise, _drying(base, points))
-        snow = snow_at(base, first.ravel(), second.ravel(), points)
+        snow = snow_at(base, first.ravel(), second.ravel(), points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
@@ -716,6 +733,7 @@ def overview_layers(
     pixels: NDArray[np.uint16],
     kept: dict,
     symbols: NDArray[np.bool_],
+    season: str = "spring",
 ) -> dict[str, NDArray[np.uint8]]:
     """Every biome layer of the whole-world overview: the region rules at its sample centres.
 
@@ -740,7 +758,7 @@ def overview_layers(
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
         value = _moisture(dampness, near, noise, _drying(base, points))
-        snow = snow_at(base, first, second, points)
+        snow = snow_at(base, first, second, points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural, snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
@@ -759,9 +777,9 @@ def overview_layers(
     }
 
 
-def region_biome_metadata(metadata: dict) -> dict:
+def region_biome_metadata(metadata: dict, season: str = "spring") -> dict:
     """Add the biome layers to the metadata of a region export."""
-    return _biome_metadata(metadata) | {
+    return _biome_metadata(metadata, season) | {
         "slope": {
             "layer": SLOPE_LAYER,
             "encoding": "uint8; degrees = value / 255 * 90",
@@ -773,9 +791,9 @@ def region_biome_metadata(metadata: dict) -> dict:
     }
 
 
-def overview_biome_metadata(metadata: dict) -> dict:
+def overview_biome_metadata(metadata: dict, season: str = "spring") -> dict:
     """Add the biome layers to the metadata of an overview export."""
-    result = _biome_metadata(metadata)
+    result = _biome_metadata(metadata, season)
     result["biome"] |= {
         "rule": "the region rules at each sample centre, with backbone water only",
         "preview_water_symbols": "major overview water, drawn on the preview only",
@@ -787,9 +805,11 @@ def overview_biome_metadata(metadata: dict) -> dict:
     return result
 
 
-def _biome_metadata(metadata: dict) -> dict:
+def _biome_metadata(metadata: dict, season: str) -> dict:
     omitted = [layer for layer in metadata["omitted_layers"] if layer != "biomes"]
+    north, south = snow_lines(season)
     return metadata | {
+        "season": season,
         "omitted_layers": omitted,
         "biome": {
             "layer": BIOME_LAYER,
@@ -821,8 +841,8 @@ def _biome_metadata(metadata: dict) -> dict:
             "snow": {
                 "geometry": "spherical worlds only",
                 "rule": "abs(latitude) >= line + offset",
-                "north_line_degrees": SNOW_LINE_DEG,
-                "south_line_degrees": SNOW_LINE_DEG,
+                "north_line_degrees": north,
+                "south_line_degrees": south,
                 "stream": SNOW_STREAM,
                 "offset_bound_degrees": SNOW_OFFSET_DEG,
                 "offset": (

@@ -6,7 +6,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | Order | Change | Scope | Status / next step |
 | --- | --- | --- | --- |
 | 1 | [globally-consistent-water](../openspec/changes/globally-consistent-water/tasks.md) | Shared hierarchical water, optional major-water overview and smaller regional waterways | 🚧 In progress; 25/25 listed tasks; natural small lakes are being prototyped and still need tasks here; enabled worlds have believable relief, natural water shapes, rivers that no longer follow the routing grid and join at natural angles, conditioned terrain, a major-water overview and detailed regional water; awaiting owner acceptance, then spec sync and archive |
-| 2 | [biome-generation](../openspec/changes/biome-generation/tasks.md) | Physical slope, moisture, biome and seasonal snow layers of saved worlds | 🚧 In progress; 11/13 tasks; 1 slice remaining; regions and the world map have biomes with drier interiors; next, seasons |
+| 2 | [biome-generation](../openspec/changes/biome-generation/tasks.md) | Physical slope, moisture, biome and seasonal snow layers of saved worlds | ✅ Complete; 13/13 tasks; 0 slices remaining; awaiting the owner's acceptance |
 | 3 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | ⏸️ 0/4 tasks; 2 slices; awaits biomes and a world-linked placement contract |
 | 4 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | ⏸️ 0/6 tasks; 3 slices; awaits settlements and a cross-region network contract |
 | 5 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | ⏸️ 0/4 tasks; 2 slices; awaits transport and a cross-region territory contract |

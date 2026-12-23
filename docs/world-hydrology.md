@@ -162,7 +162,7 @@ climate simulation, and depends on the world and the position only.
 | --- | --- | --- |
 | 0 | water | the physical water category of `water.png` is not dry, exported or not |
 | 4 | rock | natural slope of 15 degrees or more |
-| 5 | snow | spheres only: absolute latitude of at least 66.5 degrees plus the offset |
+| 5 | snow | spheres only: absolute latitude of at least the season's snow line plus the offset |
 | 3 | wetland | moisture 0.6 or more, within the wetland width of lake or river water, natural slope 10 or less |
 | 2 | forest | moisture 0.6 or more |
 | 1 | grassland | everything else |
@@ -173,6 +173,10 @@ climate simulation, and depends on the world and the position only.
   are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
   an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
   line.
+- The snow lines are 66.5 degrees north and south in spring and autumn, 76.5 north and 56.5 south in
+  summer, 56.5 north and 76.5 south in winter (`--season`, northern names, spring by default). The
+  offset is read where the edge lies in spring, so a season moves the same edge. A season changes
+  snow only. It is recorded as `season` in metadata.
 - `biome-preview.png` colours the IDs under a light hillshade fixed in metres, so neighbouring
   regions match. Water is not shaded.
 
@@ -186,7 +190,8 @@ almost nothing of a 16 km world and was not found on samples of 4000 km and Eart
 
 ## Biome overview
 
-`make world-overview PROJECT=path ARGS="--biomes"` publishes `overview-biomes-spring/`: the rules of
+`make world-overview PROJECT=path ARGS="--biomes"` publishes `overview-biomes-spring/`, or with
+`--season` `overview-biomes-<season>/`: the rules of
 [regional biome layers](#regional-biome-layers) at the pixel centres of the overview. It rewrites no
 other export and cannot be combined with `--water major`. It reads the carrier points and water
 categories of the overview's own heights, so no water is sampled twice for the data.
@@ -207,7 +212,8 @@ and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mos
 kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
 fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
 the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within
-10 degrees of 66.5.
+10 degrees of its season's line. Seasons are a fixed shift of 10 degrees: nothing melts gradually,
+water never freezes, the sea is never white and vegetation does not change.
 
 ## Regional water
 
