@@ -296,13 +296,19 @@ On a whole-world overview one backbone cell is only a few pixels, so displacemen
 not hide the grid. Two further steps do, to a large degree:
 
 - Receivers: a cell drains to one of its strictly lower neighbours that the flood reached earlier,
-  drawn from the `world.water.routing` stream in proportion to the drop. Paths stay acyclic and
-  surfaces, lakes and sills do not depend on the draw. Equal levels flood in random order.
+  drawn from the `world.water.routing` stream in proportion to the drop times the square root of the
+  area that neighbour has gathered so far, highest-flooded cells first. Paths stay acyclic and surfaces, lakes and
+  sills do not depend on the draw. Equal levels flood in random order. Without the area, even slopes
+  carried parallel rivers one cell apart; the full area instead of its root gave more T-shaped joins
+  and more stretch.
 - Course smoothing: channels draining at least four cells are averaged along their path over
   several cells and get a small random bend from the `world.water.smoothing` stream. The result is an
   offset per half-cell vertex, interpolated by a quadratic B-spline. The difference between
   neighbouring offsets is limited so that the warp's Lipschitz constant is below 1 (0.88 flat, 0.90
   on a sphere), which makes it invertible. World edges and cube corners stay in place.
+- Joins: cells meet only across edges, so inflows arrive at 90 or 180 degrees. A larger side river is
+  smoothed towards the stem above the join, and where the stem runs straight the cell centre moves downstream as far as in a bend. The bend share is 0.75 instead of
+  0.8, which pays for the extra stretch.
 
 The two only work together: receivers alone leave steps on the grid (axis share 50% on an
 Earth-sized world), smoothing alone leaves parallel combs. Stronger smoothing lowers the axis share
@@ -310,11 +316,31 @@ by one more point but stretches lakes and banks beyond what 0.10.0 did, so the n
 weakened to make room for it. Fine terrain detail is read before smoothing and bend cuts; reading it
 after them showed as streaks in close-ups.
 
+Terrain detail used to be multiplied by a gate that is zero at every overview anchor. Where the 512 m
+and 128 m octaves are far from zero, the gate itself became visible: a regular field of dots 31 m
+apart on a 16 km world. Enabled worlds now subtract, per octave, a Catmull-Rom interpolation of the
+octave's values at the anchors. An anchor acts about two octave lengths far, at most to the
+second anchor and never across a pole. Octaves of at least twice the anchor spacing are dropped,
+because anchors that close cancel them. The detail is scaled by 0.5, the mean of the old gate on flat
+worlds; on spheres that gate also faded towards the poles and its mean was 1/3. At full strength the
+ground beside rivers lay about twice as far below the water. Correcting all octaves together drew
+rings around the poles of small spheres. Worlds without hydrology keep the gate and their bytes.
+Erosion still uses the gate, which shows on small worlds from an erosion strength of about 0.1.
+
+A 16 km world loses most of its detail height this way (standard deviation 1.07 m before, 0.16 m now;
+median dry slope 5.2 before, 2.6 degrees now), because most of it was the pattern. Larger worlds keep
+more: their anchors are further apart than the octaves are long.
+
+Refinement routes water at carrier positions, so it reads the detail at the real position where a
+region shows that ground. Correcting at the carrier position instead left the routed ground 1.0 m
+(root mean square) off the shown ground at 256 km; now it is 0.04 m. The inverse displacement stops
+at a quarter of the anchor spacing: a closer one costs several times as much for centimetres.
+
 Two other cures for straight courses were rejected. A finer backbone at 128 cells per axis took 2.5
 times as long for the 4000 km overview (5.8 s against 2.3 s) with a `water.json` 4 times as large,
 and the Earth sphere exceeded the ocean vertex budget. Diagonal (8-way) routing would need corner
 ports shared by four cells and a rule against crossing diagonals in the refinement, so the 4-way
-backbone stays; some parallel rivers one cell apart on even slopes and right-angle joins remain a
+backbone stays; some parallel rivers a few cells apart on even slopes and T-shaped joins remain a
 known limit.
 
 ### 6. Export interfaces and products

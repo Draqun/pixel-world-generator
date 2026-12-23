@@ -21,6 +21,8 @@ from pixel_world.world_water import WorldBackbone
 MAX_REGION_SAMPLES = 1_048_576
 MAX_COORDINATE_M = 2**50
 DETAIL_SPACING_M = (512, 128, 32, 8)
+# Of the detail amplitude, in worlds with hydrology: the mean of the gate of other flat worlds.
+DETAIL_SHARE = 0.5
 DEFAULT_CONTROLS = {
     "detail_amplitude_m": 8.0,
     "erosion_iterations": 0,
@@ -84,7 +86,8 @@ def regional_controls(world: WorldDefinition) -> dict:
     return controls
 
 
-def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray:
+def _anchor_offsets(world: WorldDefinition, first: NDArray, second: NDArray) -> tuple:
+    """Nearest overview column and row, and the signed distance to them in overview samples."""
     rows, cols = overview_shape(world)
     if world.geometry == "flat":
         first = first % world.width_m if world.boundary == "wrap_x" else first
@@ -92,13 +95,149 @@ def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDA
     else:
         u = ((first + 180) % 360) / 360 * cols - 0.5
         v = (90 - second) / 180 * rows - 0.5
-    # Reduce before sin so every reference centre is exactly zero, including roundoff.
-    du, dv = u - np.rint(u), v - np.rint(v)
+    column, row = np.rint(u), np.rint(v)
+    # Every reference centre is exactly zero, including roundoff.
+    du, dv = u - column, v - row
     du, dv = np.where(abs(du) < 1e-10, 0, du), np.where(abs(dv) < 1e-10, 0, dv)
+    return column.astype(np.int64), row.astype(np.int64), du, dv
+
+
+def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray:
+    _, _, du, dv = _anchor_offsets(world, first, second)
     gate = (np.sin(np.pi * du) ** 2 + np.sin(np.pi * dv) ** 2) / 2
     if world.geometry == "sphere":
         gate *= np.where(abs(second) == 90, 0, np.cos(np.deg2rad(second)) ** 2)
     return gate
+
+
+def anchor_span_m(world: WorldDefinition) -> float:
+    """Metres between overview anchors, on a sphere along a meridian."""
+    rows, cols = overview_shape(world)
+    if world.geometry == "sphere":
+        return math.pi * world.radius_m / rows
+    return max(world.width_m / cols, world.height_m / rows)
+
+
+def _detail_spacings(world: WorldDefinition) -> tuple[int, ...]:
+    """The detail octaves a world has, coarsest first."""
+    if world.hydrology.model == "none":
+        return DETAIL_SPACING_M
+    # Anchors this close fix a longer octave everywhere, so nothing would be left of it.
+    span = anchor_span_m(world)
+    return tuple(spacing for spacing in DETAIL_SPACING_M if spacing < 2 * span)
+
+
+def _detail(world: WorldDefinition, first: NDArray, second: NDArray) -> list[NDArray[np.float64]]:
+    """The world's octaves of detail, before scaling."""
+    salts = step_rng(world.seed, "world.detail").integers(0, 2**64, size=4, dtype=np.uint64)
+    if world.geometry == "flat":
+        first = first % world.width_m if world.boundary == "wrap_x" else first
+    else:
+        lon, lat = np.deg2rad((first + 180) % 360 - 180), np.deg2rad(second)
+        cosine = np.where(abs(second) == 90, 0, np.cos(lat))
+        direction = (cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat))
+    octaves, kept = [], _detail_spacings(world)
+    for level, (spacing, salt) in enumerate(zip(DETAIL_SPACING_M, salts, strict=True)):
+        if spacing not in kept:
+            continue
+        period = None
+        if world.geometry == "flat":
+            period = max(1, math.ceil(world.width_m / spacing))
+            coordinates = (first / world.width_m * period, second / spacing)
+        else:
+            coordinates = tuple(d * (world.radius_m / spacing) for d in direction)
+        octaves.append(0.5**level * value_noise(coordinates, salt, period))
+    return octaves
+
+
+def _cubic(t: NDArray) -> NDArray:
+    """Catmull-Rom weight at distance t: 1 at 0 and 0 at every other whole number."""
+    t = np.minimum(abs(t), 2)
+    return np.where(t < 1, (1.5 * t - 2.5) * t * t + 1, ((2.5 - 0.5 * t) * t - 4) * t + 2)
+
+
+def _anchor_factors(world: WorldDefinition, spacing: float) -> tuple[NDArray, NDArray]:
+    """Per overview row, how many times less far than the next anchor an octave is corrected.
+
+    Along columns and along rows. An anchor acts about as far as the octave is long, so detail
+    keeps its strength where anchors are far apart. Whole factors keep it at zero at every other
+    anchor.
+    """
+    rows, cols = overview_shape(world)
+    if world.geometry == "flat":
+        across, down = np.full(rows, world.width_m / cols), np.full(rows, world.height_m / rows)
+        return np.maximum(np.rint(across / spacing), 1), np.maximum(np.rint(down / spacing), 1)
+    pole = np.minimum(np.arange(rows), np.arange(rows)[::-1]) + 0.5  # rows to the nearest pole
+    down = math.pi * world.radius_m / rows
+    across = 2 * math.pi * world.radius_m / cols * np.sin(np.pi * pole / rows)
+    # The influence ends before the pole, where every longitude meets.
+    down = np.maximum(np.rint(down / spacing), np.ceil(2 / pole))
+    return np.maximum(np.rint(across / spacing), 1), down
+
+
+def _free_detail(
+    world: WorldDefinition,
+    first: NDArray,
+    second: NDArray,
+    detail_at: tuple,
+) -> NDArray[np.float64]:
+    """Detail, before scaling, minus a cubic interpolation of its values at the overview anchors.
+
+    It is zero at the anchors and depends on the real position `first`, `second` only. A gate
+    that multiplies the detail would print the anchor lattice wherever the detail is far from zero.
+    """
+    rows, cols = overview_shape(world)
+    detail = sum(_detail(world, *detail_at), np.zeros(first.shape)).ravel()
+    column, row, du, dv = (np.ravel(v) for v in _anchor_offsets(world, first, second))
+    factors = [_anchor_factors(world, spacing) for spacing in _detail_spacings(world)]
+    nearest = np.clip(row, 0, rows - 1)
+    held = [
+        np.flatnonzero((abs(du) * across[nearest] <= 2) & (abs(dv) * down[nearest] <= 2))
+        for across, down in factors
+    ]
+    if not held or not held[0].size:  # the coarsest octave is corrected furthest from anchors
+        return detail.reshape(first.shape)
+    exact = (du == 0) & (dv == 0)
+    # The 4 x 4 anchors around a position are shared by its whole cell between anchors.
+    column, row = column - (du < 0), row - (dv < 0)
+    du, dv = du + (du < 0), dv + (dv < 0)
+    cell = np.zeros(du.size, dtype=np.int64)
+    keys = (row * (cols + 1) + column)[held[0]]
+    cells, cell[held[0]] = np.unique(keys + cols + 2, return_inverse=True)
+    near = np.arange(-1, 3)
+    down = (cells // (cols + 1) - 1)[:, None, None] + near[:, None]
+    across = (cells % (cols + 1) - 1)[:, None, None] + near
+    if world.geometry == "sphere" or world.boundary == "wrap_x":
+        across = across % cols
+    down, across = np.broadcast_arrays(down, across)
+    inside = (down >= 0) & (down < rows) & (across >= 0) & (across < cols)
+    anchors, index = np.unique(down[inside] * cols + across[inside], return_inverse=True)
+    x, y = (anchors % cols + 0.5) / cols, (anchors // cols + 0.5) / rows
+    if world.geometry == "sphere":
+        x, y = -180 + 360 * x, 90 - 180 * y
+    else:
+        x, y = x * world.width_m, y * world.height_m
+    moved = water_model(world)[0].displacement
+    octaves = _detail(world, *moved.positions(moved.carrier_and_detail(x, y)[1]))
+    for octave, (across, down), at in zip(octaves, factors, held, strict=True):
+        values = np.zeros(inside.shape)
+        values[inside] = octave[index]
+        own, x, y, factor = cell[at], du[at], dv[at], None
+        total = np.zeros(at.size)
+        for j, below in enumerate(near):
+            anchor_row = np.clip(row[at] + below, 0, rows - 1)
+            weight = _cubic((y - below) * down[anchor_row])
+            if not weight.any():
+                continue
+            if factor is None or not np.array_equal(factor, across[anchor_row]):
+                factor = across[anchor_row]
+                sides = [_cubic((x - right) * factor) for right in near]
+            for i, side in enumerate(sides):
+                if side.any():
+                    total += weight * side * values[:, j, i].take(own)
+        detail[at] -= total
+    detail[exact] = 0
+    return detail.reshape(first.shape)
 
 
 def _terrain_field(
@@ -113,43 +252,34 @@ def _terrain_field(
     first, second = np.broadcast_arrays(
         np.asarray(first, dtype=float), np.asarray(second, dtype=float)
     )
-    gate = _anchor_gate(world, first, second)
+    relief_at = first, second
     if at is not None:
-        first, second = (np.asarray(value).reshape(first.shape) for value in at)
-    coarse = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
+        relief_at = tuple(np.asarray(value).reshape(first.shape) for value in at)
+    coarse = geography_field(world, *relief_at, step_rng(world.seed, "world.geography"))
     if detail_at is not None:
-        first, second = (np.asarray(value).reshape(coarse.shape) for value in detail_at)
-    salts = step_rng(world.seed, "world.detail").integers(0, 2**64, size=4, dtype=np.uint64)
-    detail = np.zeros_like(coarse)
-    if world.geometry == "flat":
-        first = first % world.width_m if world.boundary == "wrap_x" else first
-    else:
-        lon, lat = np.deg2rad((first + 180) % 360 - 180), np.deg2rad(second)
-        cosine = np.where(abs(second) == 90, 0, np.cos(lat))
-        direction = (cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat))
-    for level, (spacing, salt) in enumerate(zip(DETAIL_SPACING_M, salts, strict=True)):
-        period = None
-        if world.geometry == "flat":
-            period = max(1, math.ceil(world.width_m / spacing))
-            coordinates = (first / world.width_m * period, second / spacing)
-        else:
-            coordinates = tuple(d * (world.radius_m / spacing) for d in direction)
-        detail += 0.5**level * value_noise(coordinates, salt, period)
-    detail *= controls["detail_amplitude_m"] / world.height_range_m / 1.875
-    return np.clip(coarse + gate * detail, 0, 1)
+        relief_at = tuple(np.asarray(value).reshape(first.shape) for value in detail_at)
+    scale = controls["detail_amplitude_m"] / world.height_range_m / 1.875
+    if world.hydrology.model == "none":
+        detail = sum(_detail(world, *relief_at), np.zeros_like(coarse)) * scale
+        return np.clip(coarse + _anchor_gate(world, first, second) * detail, 0, 1)
+    detail = _free_detail(world, first, second, relief_at) * (DETAIL_SHARE * scale)
+    return np.clip(coarse + detail, 0, 1)
 
 
 def terrain_samples(
-    world: WorldDefinition, first: NDArray, second: NDArray, detail_at: tuple | None = None
+    world: WorldDefinition,
+    first: NDArray,
+    second: NDArray,
+    at: tuple | None = None,
+    detail_at: tuple | None = None,
 ) -> NDArray[np.uint16]:
     """Raw uint16 terrain at metres (flat) or longitude/latitude degrees (sphere).
 
     Never eroded or water-conditioned, even for hydrology-enabled worlds: refinement routes
     water over this field, so conditioning it would define the water in terms of itself. For
-    those worlds the positions are carrier positions, which exports reach by displacement, and
-    `detail_at` gives the matching detail positions.
+    those worlds `at` and `detail_at` give the carrier and detail positions of the real ones.
     """
-    field = _terrain_field(world, first, second, detail_at=detail_at)
+    field = _terrain_field(world, first, second, at, detail_at)
     return np.rint(field * 65535).astype(np.uint16)
 
 
@@ -440,8 +570,12 @@ def region_metadata(world: WorldDefinition, region: Region) -> dict:
             "unresolved_detail": "overview coastlines between anchors are unresolved",
         },
         "terrain": {
-            "field": "anchored-hierarchical-value-noise-v1",
-            "spacing_m": DETAIL_SPACING_M,
+            "field": (
+                "anchored-hierarchical-value-noise-v1"
+                if world.hydrology.model == "none"
+                else "anchor-interpolated-hierarchical-value-noise-v1"
+            ),
+            "spacing_m": _detail_spacings(world),
             "step": "world.detail",
         },
         "erosion": {
