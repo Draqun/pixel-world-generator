@@ -462,7 +462,7 @@ hydrology fail before generation or any write. In Python, `write_region(..., wat
 same values. `make water-world-reference` exports reference overviews and crops into
 `out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements.
 
-#### Slope layer
+#### Biome layers
 
 `region-export --biomes`, for worlds with hydrology, adds `slope.png` to the region: the steepness
 of `heightmap.png` from central differences of samples one metre apart, with
@@ -471,7 +471,11 @@ adjacent regions agree along their shared edge and the largest region still fits
 differences are one-sided only at real world edges. Carved river banks show as steep lines. On a
 sphere the slope is measured along the projected grid, within the scale error. All other rasters and
 `water.json` are identical with and without the switch; the metadata and guide differ, so the export
-gets its own directory. Moisture and biomes come in later versions under the same switch.
+gets its own directory.
+
+The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
+simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
+The sea adds nothing. Biome categories come in later versions.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
@@ -584,5 +588,5 @@ make test ARGS="tests/test_world_cli.py tests/test_regional.py"
 Worlds without hydrology have no world-linked water: their metadata reports `water.status=omitted`,
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
-[regional water](#regional-water) and the [slope layer](#slope-layer). No export runs local-edge
+[regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
 ocean flooding, and biomes, settlements, roads and borders are not offered for this workflow yet.

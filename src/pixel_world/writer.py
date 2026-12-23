@@ -13,9 +13,11 @@ from numpy.typing import NDArray
 
 from pixel_world import __version__
 from pixel_world.biomes import (
+    MOISTURE_LAYER,
     SLOPE_LAYER,
     check_region_biomes,
     region_biome_metadata,
+    region_moisture,
     region_slope,
 )
 from pixel_world.conditioning import WaterConditioner, water_model
@@ -175,6 +177,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         )
     if "slope" in meta:
         files[SLOPE_LAYER] = "Uint8 slope of heightmap.png, aligned with it."
+        files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -287,12 +290,20 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "samples one metre apart: degrees = value / 255 * 90, so black is level ground.\n"
             "It takes one sample beyond the region, so neighbouring regions agree along their\n"
             "shared edge; differences are one-sided only at real world edges. Carved river banks\n"
-            "are included. Moisture and biome layers come in later versions."
+            "are included."
         )
         if world.geometry == "sphere":
             shading += (
                 "\nOn a sphere it is measured along the projected grid, within the scale error."
             )
+    if "moisture" in meta:
+        shading += (
+            "\n\n## Moisture\n\n"
+            "moisture.png = value / 255 is an artistic moisture proxy, not a climate simulation:\n"
+            "a climate field fixed to the world, wetter within "
+            f"{meta['moisture']['water_reach_m']:.0f} m of lake and river water\n"
+            "(not the sea). Biome layers come in later versions."
+        )
     return f"""# {kind}
 
 {_world_description(world)}{
@@ -561,7 +572,7 @@ def write_region(
         "region already exists; select another area or use a fresh project",
     )
     margin = int(biomes)  # slope needs one sample beyond the region
-    if water == "detailed":
+    if water == "detailed" or biomes:  # moisture measures from the region's water query
         ringed, category, found = generate_region_water(definition, region, margin=margin)
     else:
         ringed = generate_region(definition, region, margin=margin)
@@ -576,6 +587,7 @@ def write_region(
         layers = {}
     if biomes:
         layers[SLOPE_LAYER] = encode_png(region_slope(definition, region, ringed))
+        layers[MOISTURE_LAYER] = encode_png(region_moisture(definition, region, found))
     files = {
         "heightmap.png": encode_png(pixels),
         "heightmap.r16": pixels.astype("<u2").tobytes(),

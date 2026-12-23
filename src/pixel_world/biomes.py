@@ -1,15 +1,47 @@
-"""Biome layers of a saved world's region, so far its slope; no I/O.
+"""Biome layers of a saved world's region, so far slope and moisture; no I/O.
 
-Moisture and biome categories come with later slices.
+Biome categories come with later slices. Moisture is an artistic proxy, not a climate model.
 """
+
+import math
 
 import numpy as np
 from numpy.typing import NDArray
 
-from pixel_world.regional import Region
+from pixel_world.conditioning import (
+    _BATCH,
+    _TOLERANCE_M,
+    _closest,
+    _directions,
+    _dot,
+    _Index,
+    _listed,
+    _unit,
+    water_model,
+)
+from pixel_world.noise import value_noise_channels
+from pixel_world.overview import ROW_BATCH, anchor_distance_m
+from pixel_world.regional import Region, _carrier, _positions
+from pixel_world.seeds import step_rng
+from pixel_world.water_refinement import CellState, RefinedWater
 from pixel_world.world import WorldDefinition
+from pixel_world.world_water import WorldBackbone
 
 SLOPE_LAYER = "slope.png"
+MOISTURE_LAYER = "moisture.png"
+
+CLIMATE_STREAM = "world.biomes.moisture"
+# Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
+# number of cells, or a fixed length in metres; then the weight of its noise in [-1, 1].
+CLIMATE_CELLS = ((4, 0.40), (16, 0.30))
+CLIMATE_LENGTHS_M = ((4096.0, 0.16), (512.0, 0.12), (128.0, 0.06))
+WATER_REACH_M = 128.0  # the context query_water adds around its windows
+WATER_WEIGHT = 0.4
+_NOISE_BATCH = 16_384
+_ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the anchor itself
+# A turn by 73 degrees about a skew axis. Its powers never bring a lattice plane back onto a
+# map axis, so no octave of the climate shows straight edges or axis-aligned blobs.
+_TURN = np.array(((6, 2, 3), (2, 3, -6), (-3, 6, 2))) / 7
 
 
 def check_region_biomes(world: WorldDefinition, biomes: bool) -> None:
@@ -62,6 +94,269 @@ def region_slope(
     return encode_slope(slope_degrees(height))
 
 
+def climate(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Climate moisture in [0, 1] at carrier points (N x 2 metres, or N x 3 unit directions).
+
+    3D value noise: on the sphere's surface, on a cylinder as long around as a wrapped world, or
+    on a plane, each octave turned out of the map's axes.
+    """
+    world = base.world
+    if len(points) > _NOISE_BATCH:  # same values, but the corner arrays stay in the cache
+        starts = range(0, len(points), _NOISE_BATCH)
+        return np.concatenate([climate(base, points[i : i + _NOISE_BATCH]) for i in starts])
+    if world.geometry == "sphere":
+        where = points.T * world.radius_m
+        long_m = world.radius_m * math.pi / 2  # a cube-face edge
+    else:
+        x, y = points[:, 0], points[:, 1]
+        long_m = max(world.width_m, world.height_m)
+        if world.boundary == "wrap_x":
+            around = world.width_m / (2 * math.pi)
+            where = np.stack((around * np.cos(x / around), around * np.sin(x / around), y))
+        else:
+            where = np.stack((x, y, np.zeros_like(x)))
+    octaves = [(long_m / cells, weight) for cells, weight in CLIMATE_CELLS]
+    octaves += CLIMATE_LENGTHS_M
+    salts = step_rng(world.seed, CLIMATE_STREAM).integers(0, 2**64, len(octaves), np.uint64)
+    total = np.full(len(points), 0.5)
+    turn = np.eye(3)
+    for (spacing, weight), salt in zip(octaves, salts, strict=True):
+        turn = _TURN @ turn
+        at = tuple((row[0] * where[0] + row[1] * where[1] + row[2] * where[2]) for row in turn)
+        noise = value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
+        total += weight * noise
+    return np.clip(total, 0, 1)
+
+
+class _Areas:
+    """Convex carrier polygons, as fans of triangles: which points lie inside one of them."""
+
+    def __init__(self, world: WorldDefinition, footprints: list) -> None:
+        self._radius = world.radius_m if world.geometry == "sphere" else None
+        self._period = world.width_m if world.boundary == "wrap_x" else None
+        dimensions = 3 if self._radius else 2
+        sizes = {}
+        for shape in footprints:
+            sizes.setdefault(len(shape.vertices), []).append(shape.vertices)
+        self.rings = []  # one array per vertex count: an ocean has a hundred thousand polygons
+        for size in sorted(sizes):
+            rings = np.asarray(sizes[size], dtype=float)[..., :dimensions]
+            self.rings.append(rings if self._radius else _near(rings, self._period))
+        fans = [r[:, (0, k, k + 1)] for r in self.rings for k in range(1, r.shape[1] - 1)]
+        triangles = np.concatenate(fans) if fans else np.empty((0, 3, dimensions))
+        triangles = _copies(triangles, self._period)
+        following = np.roll(triangles, -1, axis=1)
+        centre = triangles.mean(axis=1, keepdims=True)
+        if self._radius:
+            normals = _unit(np.cross(triangles, following))
+            offsets = np.zeros(triangles.shape[:2])
+            self._centres = centre[:, 0]
+        else:
+            step = following - triangles
+            normals = _unit(np.stack((-step[..., 1], step[..., 0]), axis=-1))
+            offsets = _dot(normals, triangles)
+        sign = np.where((_dot(normals, centre) - offsets).sum(axis=1) < 0, -1.0, 1.0)
+        self._normals, self._offsets = normals * sign[:, None, None], offsets * sign[:, None]
+        self._index = _box(self._radius, triangles, np.full(len(triangles), _TOLERANCE_M))
+
+    def contain(self, points: NDArray[np.float64]) -> NDArray[np.bool_]:
+        if self._period:
+            points = np.stack((points[:, 0] % self._period, points[:, 1]), axis=1)
+        result = np.zeros(len(points), dtype=bool)
+        scale = self._radius or 1.0
+        for sample, item in self._index.pairs(points * scale):
+            p = points[sample]
+            side = _dot(self._normals[item], p[:, None]) - self._offsets[item]
+            inside = (side * scale >= -_TOLERANCE_M).all(axis=1)
+            if self._radius:
+                inside &= _dot(p, self._centres[item]) > 0
+            result[sample[inside]] = True
+        return result
+
+
+def _near(lines: NDArray, period: float | None) -> NDArray:
+    """Flat (..., n, 2) lines made continuous across the wrap join, each starting in the world."""
+    lines = lines[..., :2].copy()
+    if period:
+        x = np.unwrap(lines[..., 0], period=period)
+        lines[..., 0] = x - np.floor(x[..., :1] / period) * period
+    return lines
+
+
+def _outlines(rings: NDArray, radius: float | None) -> tuple[NDArray, NDArray]:
+    """Edges of N convex rings, all turned one way so that shared edges oppose, and which of
+    them belong to a ring that is not collapsed to a line or point."""
+    a, b = rings, np.roll(rings, -1, axis=1)
+    if radius:
+        area = (np.cross(a, b) * rings.mean(axis=1, keepdims=True)).sum(axis=(1, 2)) * radius**2
+    else:
+        a0, b0 = a - rings[:, :1], b - rings[:, :1]
+        area = (a0[..., 0] * b0[..., 1] - a0[..., 1] * b0[..., 0]).sum(axis=1)
+    edges = np.stack((a, b), axis=2)
+    edges[area < -1e-3] = edges[area < -1e-3][:, :, ::-1]
+    solid = np.repeat(np.abs(area) > 1e-3, rings.shape[1])
+    return edges.reshape(-1, 2, rings.shape[2]), solid
+
+
+def _copies(corners: NDArray, period: float | None) -> NDArray:
+    """Geometry of a wrapped world, repeated one period either side."""
+    if not period:
+        return corners
+    return np.concatenate([corners + (shift, 0.0) for shift in (-period, 0.0, period)])
+
+
+def _box(radius: float | None, corners: NDArray, pad: NDArray) -> _Index:
+    scale = radius or 1.0
+    if radius and len(corners):  # a great-circle arc bulges beyond its chord
+        chord = np.linalg.norm(corners - np.roll(corners, -1, axis=1), axis=-1).max(axis=1)
+        pad = pad + radius * (1 - np.sqrt(np.maximum(1 - (chord / 2) ** 2, 0)))
+    low = corners.min(axis=1) * scale - pad[:, None]
+    high = corners.max(axis=1) * scale + pad[:, None]
+    return _Index(low, high, 2 * WATER_REACH_M)
+
+
+def _above_sea(segments: NDArray, sea: _Areas, sphere: bool) -> tuple[NDArray, NDArray]:
+    """Which course segments are not wholly under the sea, and those cut at its shore.
+
+    A course runs on beneath the sea to the node it drains to; that part is no fresh water.
+    """
+    wet = sea.contain(segments.reshape(-1, segments.shape[-1])).reshape(-1, 2)
+    keep = ~wet.all(axis=1)
+    segments, wet = segments[keep].copy(), wet[keep]
+    row = np.flatnonzero(wet.any(axis=1))
+    end = wet[row, 1].astype(int)  # which end is under the sea
+    dry, under = segments[row, 1 - end], segments[row, end]
+    for _ in range(32):
+        middle = _unit(dry + under) if sphere else (dry + under) / 2
+        inside = sea.contain(middle)[:, None]
+        dry, under = np.where(inside, dry, middle), np.where(inside, middle, under)
+    segments[row, end] = under
+    return keep, segments
+
+
+class FreshWater:
+    """River courses and lake polygons in carrier space, for distances up to WATER_REACH_M.
+
+    `sea` cuts the courses off at the shore.
+    """
+
+    def __init__(
+        self, world: WorldDefinition, features: list, footprints: list, sea: _Areas
+    ) -> None:
+        self._radius = world.radius_m if world.geometry == "sphere" else None
+        self._period = world.width_m if world.boundary == "wrap_x" else None
+        dimensions = 3 if self._radius else 2
+        segments, half = [], []
+        for feature in features:
+            if feature.kind in ("river", "world-outlet") and feature.width_m > 0:
+                line = np.asarray(feature.geometry, dtype=float)
+                if self._radius:
+                    line = _directions(line[:, 0], line[:, 1])
+                else:
+                    line = _near(line, self._period)
+                for k in range(len(line) - 1):
+                    segments.append(line[k : k + 2])
+                    half.append(feature.width_m / 2)
+        segments = np.asarray(segments, dtype=float).reshape(-1, 2, dimensions)
+        keep, segments = _above_sea(segments, sea, self._radius is not None)
+        half = np.asarray(half, dtype=float)[keep]
+
+        self._lakes = _Areas(world, [s for s in footprints if s.kind == "lake"])
+        outlines = [_outlines(rings, self._radius) for rings in self._lakes.rings]
+        none = np.empty((0, 2, dimensions)), np.empty(0, dtype=bool)
+        edges, solid = (np.concatenate(part) for part in zip(none, *outlines, strict=True))
+        # An edge between two polygons of one lake surface is never the nearest point from
+        # outside, and facets share most of their edges.
+        rows = edges.reshape(len(edges), 2 * dimensions)
+        reverse = edges[:, ::-1].reshape(rows.shape)
+        edges = edges[~(solid & _listed(rows, reverse[solid]))]
+        segments = _copies(np.concatenate((segments, edges)), self._period)
+        half = np.concatenate((half, np.zeros(len(edges))))
+        self._segments = segments
+        self._half = np.tile(half, len(segments) // max(len(half), 1))
+        self._index = _box(self._radius, segments, WATER_REACH_M + self._half)
+
+    def distance_m(self, points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Carrier metres from N carrier points to lake or river water, at most WATER_REACH_M."""
+        if self._period:
+            points = np.stack((points[:, 0] % self._period, points[:, 1]), axis=1)
+        result = np.full(len(points), WATER_REACH_M)
+        scale = self._radius or 1.0
+        for start in range(0, len(points), _BATCH):
+            part, out = points[start : start + _BATCH], result[start : start + _BATCH]
+            out[self._lakes.contain(part)] = 0
+            dry = np.flatnonzero(out > 0)
+            for sample, item in self._index.pairs(part[dry] * scale):
+                a, b = self._segments[item, 0], self._segments[item, 1]
+                gap = _closest(part[dry[sample]], a, b, self._radius)[0] - self._half[item]
+                np.minimum.at(out, dry[sample], np.maximum(gap, 0))
+        return result
+
+
+def water_proximity(distance_m: NDArray[np.float64]) -> NDArray[np.float64]:
+    """1 at the water, 0 from WATER_REACH_M on."""
+    return np.maximum(1 - distance_m / WATER_REACH_M, 0) ** 2
+
+
+def fresh_water(
+    world: WorldDefinition, cells: tuple[CellState, ...], water: RefinedWater | None
+) -> tuple[FreshWater, FreshWater | None]:
+    """Backbone water, which the overview knows too, and the finer water of a regional query."""
+    # The sea is inherited from the backbone alone, so it cuts every course the same way.
+    sea = _Areas(world, [s for c in cells for s in c.footprints if s.kind == "sea"])
+    features = {f.feature_id: f for c in cells for f in c.inherited}
+    shapes = {(s.feature_id, s.parent_id, s.vertices): s for c in cells for s in c.footprints}
+    backbone = FreshWater(world, list(features.values()), list(shapes.values()), sea)
+    if water is None:
+        return backbone, None
+    finer = FreshWater(
+        world,
+        [f for f in water.features if f.feature_id not in features],
+        [s for s in water.footprints if (s.feature_id, s.parent_id, s.vertices) not in shapes],
+        sea,
+    )
+    return backbone, finer
+
+
+def moisture_at(
+    base: WorldBackbone,
+    sources: tuple[FreshWater, FreshWater | None],
+    first: NDArray[np.float64],
+    second: NDArray[np.float64],
+    points: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Moisture in [0, 1] at N positions; `points` are their carrier points.
+
+    Finer water fades out within a metre of an overview anchor, so it agrees with the overview."""
+    backbone, finer = sources
+    near = water_proximity(backbone.distance_m(points))
+    if finer is not None:
+        fine = water_proximity(finer.distance_m(points))
+        more = np.flatnonzero(fine > near)
+        gap = anchor_distance_m(base.world, first[more], second[more])
+        taper = np.where(gap < _ANCHOR_M, 0.0, np.minimum(gap, 1))
+        near[more] = np.maximum(near[more], fine[more] * taper)
+    return np.clip(climate(base, points) + WATER_WEIGHT * near, 0, 1)
+
+
+def region_moisture(
+    world: WorldDefinition, region: Region, water: RefinedWater
+) -> NDArray[np.uint8]:
+    """moisture.png of a region; `water` is the query its terrain and water layers came from."""
+    base, cells = water_model(world)
+    sources = fresh_water(world, cells, water)
+    carrier = _carrier(base.displacement, world, region)[0]
+    x = region.x_m + np.arange(region.width, dtype=float) + 0.5
+    result = np.empty((region.height, region.width), dtype=np.uint8)
+    for start in range(0, region.height, ROW_BATCH):
+        y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
+        first, second = np.broadcast_arrays(*_positions(world, region, x[None, :], y[:, None]))
+        points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
+        value = moisture_at(base, sources, first.ravel(), second.ravel(), points)
+        result[start : start + len(y)] = np.rint(value * 255).reshape(len(y), region.width)
+    return result
+
+
 def region_biome_metadata(metadata: dict) -> dict:
     """Add the biome layers to the metadata of a region export."""
     return metadata | {
@@ -72,5 +367,22 @@ def region_biome_metadata(metadata: dict) -> dict:
                 "central differences of the heightmap samples one metre apart, with one sample "
                 "beyond the region; one-sided only at real world edges"
             ),
-        }
+        },
+        "moisture": {
+            "layer": MOISTURE_LAYER,
+            "encoding": "uint8; moisture = value / 255",
+            "method": (
+                "climate + water_weight * max(0, 1 - d / water_reach_m) ** 2, clipped to [0, 1]; "
+                "d is the carrier distance to lake or river water; water finer than the backbone "
+                "fades out within 1 m of an overview anchor; river courses are cut at the sea"
+            ),
+            "water_reach_m": WATER_REACH_M,
+            "water_weight": WATER_WEIGHT,
+            "climate": {
+                "stream": CLIMATE_STREAM,
+                "method": "0.5 + weighted, turned 3D value noise at carrier points, within [0, 1]",
+                "octaves_cells_of_long_axis_and_weight": [list(o) for o in CLIMATE_CELLS],
+                "octaves_metres_and_weight": [list(o) for o in CLIMATE_LENGTHS_M],
+            },
+        },
     }

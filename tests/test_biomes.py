@@ -1,19 +1,35 @@
-"""region-export --biomes: the slope layer, one pixel of context beyond the region."""
+"""region-export --biomes: slope with one pixel of context, and moisture."""
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from pixel_world.biomes import encode_slope, region_slope, slope_degrees
+from pixel_world import biomes
+from pixel_world.biomes import (
+    WATER_REACH_M,
+    FreshWater,
+    climate,
+    encode_slope,
+    fresh_water,
+    moisture_at,
+    region_moisture,
+    region_slope,
+    slope_degrees,
+    water_proximity,
+)
 from pixel_world.cli import main
+from pixel_world.conditioning import _closest, _directions, water_model
 from pixel_world.png import read_png
-from pixel_world.regional import Region, generate_region
+from pixel_world.region_water import generate_region_water
+from pixel_world.regional import Region, _carrier, generate_region
+from pixel_world.water_refinement import WaterFootprint, query_water
 from pixel_world.writer import create_project, write_region
 from test_output_readmes import assert_file_table
 from test_regional import hashes
-from test_world_terrain_water import NORTH, SEAM, disabled, make
+from test_world_terrain_water import NORTH, SEAM, disabled, make, positions, whole_world
 
 WORLDS = {
     "flat": (make("flat", seed=7), Region(2656, 1424, 48, 40)),
@@ -117,14 +133,17 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     added = export(tmp_path / "world", world, region, water=water, biomes=True)
     assert added != plain and hashes(plain) == before
     after = hashes(added)
-    assert set(after) - set(before) == {"slope.png"}
+    assert set(after) - set(before) == {"slope.png", "moisture.png"}
     for file in set(before) - {"metadata.json", "README.md"}:
         assert after[file] == before[file], file
     assert np.array_equal(read_png(added / "slope.png")[0], slope(world, region))
+    assert np.array_equal(read_png(added / "moisture.png")[0], moisture(world, region))
     meta = json.loads((added / "metadata.json").read_bytes())
     assert meta.pop("slope")["layer"] == "slope.png"
+    assert meta.pop("moisture")["layer"] == "moisture.png"
     assert meta == json.loads((plain / "metadata.json").read_bytes())
     assert "degrees = value / 255 * 90" in assert_file_table(added)
+    assert "moisture.png" in assert_file_table(added)
     assert "slope.png" not in assert_file_table(plain)
 
 
@@ -147,10 +166,249 @@ def test_world_without_hydrology_fails_before_writing(capsys, tmp_path):
     assert hashes(path) == before and not (path / "regions").exists()
 
 
-def test_command_exports_slope(capsys, tmp_path):
+def test_command_exports_biome_layers(capsys, tmp_path):
     path = tmp_path / "world"
     create_project(path, make("flat", seed=7))
     args = ["region-export", "--project", str(path), "--x", "0", "--y", "0"]
     assert main([*args, "--width", "16", "--height", "16", "--biomes"]) == 0
     directory = json.loads(capsys.readouterr().out)["directory"]
     assert read_png(f"{directory}/slope.png")[0].shape == (16, 16)
+    assert read_png(f"{directory}/moisture.png")[0].shape == (16, 16)
+
+
+def moisture(world, region):
+    return region_moisture(world, region, generate_region_water(world, region)[2])
+
+
+# Regions with lake and river water; the last two cross the wrap join and a cube edge.
+WET = {
+    "flat": (make("flat", seed=7), Region(2656, 1424, 96, 80)),
+    "wrap": (make("wrap", seed=4), Region(2720, 2848, 96, 80)),
+    "sphere": (make("sphere", seed=4), Region(30, -110, 96, 80, -30.6, 34.8)),
+    "wrap join": (make("wrap", seed=7), Region(4004 - 48, 1680, 96, 80)),
+    "cube edge": (make("sphere", seed=4), Region(-48, -40, 96, 80, 45.0, 10.5708)),
+}
+
+
+def brute_distance(world, points, features, footprints):
+    """Every river segment and lake edge against every point, without index, copies or fans.
+
+    Courses are cut at the sea: an end under it moves to the shore, found by halving.
+    """
+    sphere = world.geometry == "sphere"
+    radius = world.radius_m if sphere else None
+    period = world.width_m if world.boundary == "wrap_x" else None
+    shifts = (-period, 0.0, period) if period else (0.0,)
+
+    def carried(geometry, river):
+        line = np.asarray(geometry, dtype=float)
+        if sphere:
+            return _directions(line[:, 0], line[:, 1]) if river else line[:, :3]
+        line = line[:, :2].copy()
+        if period:
+            line[:, 0] = np.unwrap(line[:, 0], period=period)
+        return line
+
+    def inside(at, ring):
+        sides = []
+        for a, b in zip(ring, np.roll(ring, -1, axis=0), strict=True):
+            if sphere:
+                sides.append(at @ np.cross(a, b))
+            else:
+                step, away = b - a, at - a
+                sides.append(step[0] * away[:, 1] - step[1] * away[:, 0])
+        sides = np.asarray(sides)
+        within = (sides >= -1e-12).all(axis=0) | (sides <= 1e-12).all(axis=0)
+        return within & (at @ ring.mean(axis=0) > 0) if sphere else within
+
+    seas = [carried(s.vertices, False) for s in footprints if s.kind == "sea"]
+
+    def under_sea(at):
+        wet = np.zeros(len(at), dtype=bool)
+        for ring in seas:
+            low, high = ring.min(axis=0), ring.max(axis=0)
+            for shift in shifts:
+                moved = at + (shift, 0.0) if period else at
+                pad = 0.01 if sphere else 0.0  # an arc bulges beyond the box of its corners
+                near = np.flatnonzero(((moved >= low - pad) & (moved <= high + pad)).all(axis=1))
+                wet[near[inside(moved[near], ring)]] = True
+        return wet
+
+    courses = [
+        (line[k], line[k + 1], f.width_m / 2)
+        for f in features
+        if f.kind in ("river", "world-outlet") and f.width_m > 0
+        for line in [carried(f.geometry, True)]
+        for k in range(len(line) - 1)
+    ]
+    ends = np.array([(a, b) for a, b, _ in courses])
+    half = np.array([h for _, _, h in courses])
+    wet = under_sea(ends.reshape(-1, ends.shape[-1])).reshape(-1, 2)
+    row = np.flatnonzero(wet.sum(axis=1) == 1)
+    end = wet[row, 1].astype(int)
+    dry, under = ends[row, 1 - end], ends[row, end]
+    for _ in range(32):
+        middle = dry + under
+        middle /= np.linalg.norm(middle, axis=1, keepdims=True) if sphere else 2
+        sunk = under_sea(middle)[:, None]
+        dry, under = np.where(sunk, dry, middle), np.where(sunk, middle, under)
+    ends[row, end] = under
+    kept = ~wet.all(axis=1)
+    courses = list(zip(ends[kept, 0], ends[kept, 1], half[kept], strict=True))
+
+    best = np.full(len(points), WATER_REACH_M)
+    for shift in shifts:
+        moved = points + (shift, 0.0) if period else points
+        for a, b, half in courses:
+            gap = _closest(moved, a, b, radius)[0] - half
+            best = np.minimum(best, np.maximum(gap, 0))
+        for shape in footprints:
+            if shape.kind == "lake":
+                ring = carried(shape.vertices, False)
+                for a, b in zip(ring, np.roll(ring, -1, axis=0), strict=True):
+                    best = np.minimum(best, _closest(moved, a, b, radius)[0])
+                best[inside(moved, ring)] = 0
+    return best
+
+
+@pytest.mark.parametrize("name", WET)
+def test_water_distance_matches_brute_force_over_a_wider_query(name):
+    world, region = WET[name]
+    base, cells = water_model(world)
+    water = generate_region_water(world, region)[2]
+    carrier = _carrier(base.displacement, world, region)[0]
+    points = carrier.reshape(-1, carrier.shape[-1])
+    backbone, finer = fresh_water(world, cells, water)
+    found = np.minimum(backbone.distance_m(points), finer.distance_m(points))
+
+    everything = query_water(base, whole_world(world, base), cells)
+    features = {f.feature_id: f for c in cells for f in c.inherited}
+    features |= {f.feature_id: f for f in everything.features}
+    shapes = [s for c in cells for s in c.footprints] + list(everything.footprints)
+    expected = brute_distance(world, points, features.values(), shapes)
+    assert np.allclose(found, expected, rtol=0, atol=1e-6)
+    assert (found == 0).any() and ((found > 0) & (found < WATER_REACH_M)).any()
+
+
+def stream(*points, width=4.0, kind="river"):
+    return SimpleNamespace(kind=kind, geometry=points, width_m=width)
+
+
+def test_sea_and_dry_connections_are_not_fresh_water():
+    world = make("flat", seed=7)
+    ring = ((100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 200.0))
+    sea = WaterFootprint("sea", "sea", ring, 80.0, "a")
+    dry = stream((100.0, 100.0), (200.0, 200.0), width=0.0)
+    points = np.array([(150.0, 150.0), (210.0, 150.0)])
+    assert (fresh(world, [dry], [sea]).distance_m(points) == WATER_REACH_M).all()
+    lake = replace(sea, kind="lake")
+    assert fresh(world, footprints=[lake]).distance_m(points).tolist() == [0, 10]
+
+
+def fresh(world, features=(), footprints=(), sea=()):
+    return FreshWater(world, list(features), list(footprints), biomes._Areas(world, list(sea)))
+
+
+def test_a_course_ends_at_the_shore():
+    world = make("flat", seed=7)
+    ring = ((100.0, 0.0), (400.0, 0.0), (400.0, 200.0), (100.0, 200.0))
+    sea = WaterFootprint("sea", "sea", ring, 80.0, "a")
+    river = stream((0.0, 100.0), (150.0, 100.0), (300.0, 100.0))
+    points = np.array([(50.0, 110.0), (130.0, 100.0), (260.0, 100.0)])
+    found = fresh(world, [river], sea=[sea]).distance_m(points)
+    assert found == pytest.approx([8, 28, WATER_REACH_M])
+
+
+def test_water_reaches_across_the_wrap_join():
+    world = make("wrap", seed=4)
+    river = stream((3990.0, 50.0), (10.0, 50.0))
+    ring = ((3994.0, 200.0), (14.0, 200.0), (14.0, 220.0), (3994.0, 220.0))
+    lake = WaterFootprint("lake", "lake", ring, 100.0, "a")
+    water = fresh(world, [river], [lake])
+    points = np.array([(0.0, 80.0), (4000.0, 80.0), (4004.0, 80.0), (4003.0, 210.0), (1.0, 210.0)])
+    assert water.distance_m(points) == pytest.approx([28, 28, 28, 0, 0])
+    assert water.distance_m(np.array([(30.0, 210.0), (3980.0, 210.0)])) == pytest.approx([16, 14])
+
+
+def test_nearness_falls_from_one_at_the_water_to_nothing_at_the_reach():
+    assert water_proximity(np.array([0.0, 64.0, 128.0])).tolist() == [1, 0.25, 0]
+
+
+def test_finer_water_fades_out_at_an_overview_anchor(monkeypatch):
+    world = make("flat", seed=7)
+    base, _ = water_model(world)
+    monkeypatch.setattr(biomes, "climate", lambda base, points: np.zeros(len(points)))
+    anchor = 1501.5  # the centre of overview cell (1, 1): 1001 m apart
+    x = anchor + np.array([0.0, 0.25, 1.0, 40.0])
+    y = np.full(4, anchor)
+    points = np.stack((x, y), axis=1)
+    none = fresh(world)
+    river = stream((anchor - 100, anchor + 10), (anchor + 100, anchor + 10))
+    finer = fresh(world, [river])
+    near = water_proximity(np.array([8.0]))[0] * biomes.WATER_WEIGHT
+    assert moisture_at(base, (none, finer), x, y, points) == pytest.approx(
+        [0, near / 4, near, near]
+    )
+    assert moisture_at(base, (finer, none), x, y, points) == pytest.approx([near] * 4)
+
+
+@pytest.mark.parametrize("world", [make("flat", seed=7), make("wrap", seed=4), make("flat")])
+def test_moisture_at_overview_anchors_needs_backbone_water_only(world):
+    base, cells = water_model(world)
+    backbone = fresh_water(world, cells, None)
+    finer_near = 0
+    for column in range(4):
+        for row in range(4):
+            region = Region(column * 1001 + 498, row * 1001 + 498, 5, 5)
+            water = generate_region_water(world, region)[2]
+            x = np.array([region.x_m + 2.5])
+            y = np.array([region.y_m + 2.5])
+            points = base.displacement.carrier(x, y)
+            expected = np.rint(moisture_at(base, backbone, x, y, points) * 255)
+            assert region_moisture(world, region, water)[2, 2] == expected[0]
+            both = fresh_water(world, cells, water)
+            finer_near += both[1].distance_m(points)[0] < both[0].distance_m(points)[0]
+    assert finer_near
+
+
+POLE = (make("sphere", seed=4), Region(-48, -40, 96, 80, *NORTH))
+
+
+@pytest.mark.parametrize("world, region", [*WET.values(), POLE], ids=[*WET, "pole"])
+def test_moisture_does_not_depend_on_the_requested_rectangle(world, region):
+    whole = moisture(world, region)
+    for top in (40, 0):  # reverse request order
+        for left in (48, 0):
+            tile = replace(region, x_m=region.x_m + left, y_m=region.y_m + top, width=48, height=40)
+            assert np.array_equal(moisture(world, tile), whole[top : top + 40, left : left + 48])
+    shifted = replace(region, x_m=region.x_m + 7, y_m=region.y_m + 5, width=64, height=64)
+    assert np.array_equal(moisture(world, shifted), whole[5:69, 7:71])
+
+
+def test_both_sides_of_the_wrap_join_agree():
+    world, region = WET["wrap join"]
+    west = replace(region, x_m=0, width=48)
+    assert np.array_equal(moisture(world, west), moisture(world, region)[:, 48:])
+
+
+@pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
+def test_climate_joins_itself_and_is_coordinate_keyed(kind):
+    world = make(kind, seed=4)
+    base, _ = water_model(world)
+    x, y = positions(world, Region(0, 0, 40, 40, *(SEAM if kind == "sphere" else ())))
+    points = base.displacement.points(*(np.ravel(v) for v in np.broadcast_arrays(x, y)))
+    values = climate(base, points)
+    assert ((values >= 0) & (values <= 1)).all()
+    assert np.array_equal(values[::-1], climate(base, points[::-1]))
+    if kind == "wrap":
+        assert climate(base, points + (world.width_m, 0.0)) == pytest.approx(values, abs=1e-9)
+
+
+def test_climate_has_its_own_stream(tmp_path, monkeypatch):
+    world, region = WORLDS["flat"]
+    first = export(tmp_path / "first", world, region, biomes=True)
+    monkeypatch.setattr(biomes, "CLIMATE_STREAM", "world.biomes.other")
+    second = export(tmp_path / "second", world, region, biomes=True)
+    changed = {name for name, value in hashes(first).items() if hashes(second)[name] != value}
+    assert "moisture.png" in changed
+    assert changed <= {"moisture.png", "metadata.json", "README.md"}

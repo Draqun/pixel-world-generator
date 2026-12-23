@@ -16,8 +16,8 @@ Owner sees: `slope.png` of a hilly region with river banks.
 
 Owner sees: `moisture.png` with climate patches and wet bands along lakes and rivers.
 
-- [ ] 2.1 Add distance to fresh water from canonical geometry, with the anchor taper for finer water, in flat, wrapped and spherical worlds; verify against brute force, split, shifted and seam-crossing windows.
-- [ ] 2.2 Add the climate field from `world.biomes.moisture` and export `moisture.png`; verify stream isolation and repeat hashes, and report time and memory.
+- [x] 2.1 Add distance to fresh water from canonical geometry, with the anchor taper for finer water, in flat, wrapped and spherical worlds; verify against brute force, split, shifted and seam-crossing windows.
+- [x] 2.2 Add the climate field from `world.biomes.moisture` and export `moisture.png`; verify stream isolation and repeat hashes, and report time and memory.
 
 ## 3. Biome layer on regions
 

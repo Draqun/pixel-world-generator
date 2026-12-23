@@ -105,14 +105,29 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
 - For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
 
-## Regional slope
+## Regional slope and moisture
 
 `make region-export PROJECT=path ARGS="--x 0 --y 0 --biomes"`, or `write_region(..., biomes=True)`,
 adds `slope.png` to a region of an enabled world (worlds without hydrology are rejected before any
 write). It is `round(degrees / 90 * 255)` of the exported heightmap, from central differences one
 metre apart. The ring of samples around the region is evaluated in the same pass as the region, from
 the same water query, and counts against no sample budget; it changes no other raster and not
-`water.json`. Moisture and biome layers come in later slices.
+`water.json`. Biome categories come in later slices.
+
+`moisture.png` is `round(moisture * 255)`, with
+`moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2, 0, 1)`. It is an artistic proxy, not a
+climate simulation, and depends on the world and the position only.
+
+- `climate` is 0.5 plus five octaves of 3D value noise from the stream `world.biomes.moisture`,
+  sampled at carrier points: lattice spacings of 1/4 and 1/16 of the world's long axis (or cube-face
+  edge), then 4096, 512 and 128 m, with weights 0.40, 0.30, 0.16, 0.12 and 0.06. Flat worlds lie on
+  a plane, wrapped worlds on a cylinder and spheres on their surface; each octave is turned out of
+  the map's axes. Overview samples kilometres apart see the three short octaves as grain.
+- `d` is the carrier distance to the nearest lake polygon or river course, less half the modelled
+  width. The sea is not fresh water: a course ends at the shore, although its geometry runs on
+  beneath the sea to the node it drains to. Water finer than the backbone counts with
+  `min(anchor_distance_m, 1)`, so overview anchors depend on backbone water alone. The 128 m reach
+  is the context the regional water query already has.
 
 ## Regional water
 
