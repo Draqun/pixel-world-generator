@@ -533,14 +533,14 @@ def test_the_ground_widens_and_breaks_the_wetland_strip():
     base, _ = water_model(make("flat", seed=7))
     x = np.arange(0.0, 4000.0, 4.0)
     points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
-    damp = np.full(x.size, 0.6)
 
-    def wet_at(distance_m):
+    def wet_at(distance_m, damp=0.6):
         near = water_proximity(np.full(x.size, distance_m))
-        return wetland_shore(base, points, near, damp)
+        return wetland_shore(base, points, near, np.full(x.size, damp))
 
     assert 0 < wet_at(1.0).mean() < 1  # breaks off
     assert wet_at(48.0).any()  # and passes its width without noise
+    assert 0 < wet_at(100.0, damp=1.0).mean() < 0.3  # the noise, not a limit, ends the widest strip
 
 
 def test_wetland_has_its_own_stream(monkeypatch):
@@ -628,7 +628,7 @@ def snow_edge(base, north=True, **lines):
     longitude = np.arange(-180.0, 180.0)
     latitude = np.arange(50.0, 90.0, 0.05) * (1 if north else -1)
     first, second = (v.ravel() for v in np.meshgrid(longitude, latitude))
-    snow = snow_at(base, second, base.displacement.carrier(first, second), **lines)
+    snow = snow_at(base, first, second, base.displacement.carrier(first, second), **lines)
     snow = snow.reshape(latitude.size, longitude.size)
     assert snow[-1].all() and not snow[0].any()
     return np.abs(latitude)[snow.argmax(axis=0)]
@@ -649,12 +649,12 @@ def test_a_season_can_move_the_snow_lines():
     longitude = np.tile(np.arange(-180.0, 180.0), 700)
     latitude = np.repeat(np.arange(55.0, 90.0, 0.05), 360)
     points = base.displacement.carrier(longitude, latitude)
-    spring = snow_at(base, latitude, points)
-    summer = snow_at(base, latitude, points, north_line=76.5, south_line=56.5)
+    spring = snow_at(base, longitude, latitude, points)
+    summer = snow_at(base, longitude, latitude, points, north_line=76.5, south_line=56.5)
     assert summer.any() and not (summer & ~spring).any() and summer.sum() < spring.sum()
     south = base.displacement.carrier(longitude, -latitude)
-    winter_south = snow_at(base, -latitude, south, north_line=76.5, south_line=56.5)
-    assert winter_south.sum() > snow_at(base, -latitude, south).sum()
+    winter_south = snow_at(base, longitude, -latitude, south, north_line=76.5, south_line=56.5)
+    assert winter_south.sum() > snow_at(base, longitude, -latitude, south).sum()
 
 
 def test_a_season_keeps_the_shape_of_the_edge():
@@ -664,10 +664,9 @@ def test_a_season_keeps_the_shape_of_the_edge():
 
     def cap(line, north):
         latitude = (line + offset) * (1 if north else -1)
-        at = np.radians(np.stack((longitude, latitude)))
-        level = np.cos(at[1])
-        points = np.stack((level * np.cos(at[0]), level * np.sin(at[0]), np.sin(at[1])), axis=1)
-        return snow_at(base, latitude, points, line if north else 0.0, 0.0 if north else line)
+        points = base.displacement.carrier(longitude, latitude)
+        lines = (line, 0.0) if north else (0.0, line)
+        return snow_at(base, longitude, latitude, points, *lines)
 
     for north in (True, False):
         for line in (56.5, 76.5):
@@ -678,7 +677,7 @@ def test_flat_worlds_have_no_snow():
     world = make("flat", seed=7)
     base, _ = water_model(world)
     points = np.array([(10.0, 10.0), (20.0, 4000.0)])
-    assert not snow_at(base, points[:, 1], points).any()
+    assert not snow_at(base, *points.T, points).any()
 
 
 def test_snow_and_climate_have_their_own_streams(tmp_path, monkeypatch):

@@ -314,8 +314,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         shading += (
             "\n\n## Biomes\n\n"
             f"biome.png labels: {legend}.\n"
-            "The first matching rule wins: water (any water of this world, also when water.png\n"
-            f"was not requested); rock, natural slope of {limits['rock_slope_degrees']:.0f} "
+            "The first matching rule wins: water (any water of this world, exported or not);\n"
+            f"rock, natural slope of {limits['rock_slope_degrees']:.0f} "
             "degrees or more; snow,\n"
             "spheres only, poleward of an irregular line near "
             f"{meta['biome']['snow']['north_line_degrees']} degrees;\n"

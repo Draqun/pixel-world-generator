@@ -117,8 +117,8 @@ hemisphere's snow line plus an offset:
 - offset: coordinate-keyed value noise on the unit direction from the stream `world.biomes.snow`,
   within 10 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
   kilometres down to tens of metres make it ragged in 1 m regions. The edge is therefore never a
-  line of latitude. The offset is read at the latitude minus the shift of the line, so in every
-  season the edge has the same shape at another latitude.
+  line of latitude. The offset is read where the edge lies in spring (the latitude minus the
+  shift of the line), so in every season the edge has the same shape at another latitude.
 
 `--season spring|summer|autumn|winter` uses northern-hemisphere names; spring is the default. It
 works only with `--biomes`. Flat worlds have no latitude and reject any other season. A season is a

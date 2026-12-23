@@ -435,6 +435,7 @@ def wetland_shore(
 
 def snow_at(
     base: WorldBackbone,
+    longitude: NDArray[np.float64],
     latitude: NDArray[np.float64],
     points: NDArray[np.float64],
     north_line: float = SNOW_LINE_DEG,
@@ -459,14 +460,11 @@ def snow_at(
     octaves = [(math.radians(h) * _SNOW_SPACING, h) for h in heights]
     for start in range(0, edge.size, _NOISE_BATCH):
         part = edge[start : start + _NOISE_BATCH]
-        x, y, z = points[part].T
-        # Read the noise where the edge lies in spring: turn the point along its meridian.
         moved = np.where(latitude[part] < 0, SNOW_LINE_DEG - south_line, north_line - SNOW_LINE_DEG)
-        level = np.maximum(np.hypot(x, y), 1e-300)
-        southwards = np.stack((x * z / level, y * z / level, -level))
-        turn = np.radians(moved)
-        where = points[part].T * np.cos(turn) + southwards * np.sin(turn)
-        offset = _octaves(world, SNOW_STREAM, where, octaves, np.zeros(part.size))
+        where = points[part]
+        if moved.any():  # read the noise where the edge lies in spring
+            where = base.displacement.carrier(longitude[part], latitude[part] - moved)
+        offset = _octaves(world, SNOW_STREAM, where.T, octaves, np.zeros(part.size))
         snow[part] = beyond[part] >= offset
     return snow
 
@@ -535,7 +533,7 @@ def region_layers(
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
         value = _moisture(dampness, near)
-        snow = snow_at(base, second.ravel(), points)
+        snow = snow_at(base, first.ravel(), second.ravel(), points)
         shore = wetland_shore(base, points, near, dampness)
         ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
@@ -560,7 +558,7 @@ def region_biome_metadata(metadata: dict) -> dict:
             "legend": {str(code): name for code, name in enumerate(BIOMES)},
             "precedence": ["water", "rock", "snow", "wetland", "forest", "grassland"],
             "natural_slope": (
-                "as slope, on relief and detail before erosion and water carving, not quantized"
+                "slope of relief and detail before erosion and water carving, not quantized"
             ),
             "thresholds": {
                 "rock_slope_degrees": ROCK_SLOPE_DEG,
@@ -569,8 +567,9 @@ def region_biome_metadata(metadata: dict) -> dict:
             },
             "wetland_width": {
                 "rule": (
-                    "distance to fresh water below max(0, width_m + gain_m * (climate - "
-                    "wetland_and_forest_min_moisture)) * (1 + noise), at most water_reach_m"
+                    "distance to fresh water below clamp(width_m + gain_m * (climate - "
+                    "wetland_and_forest_min_moisture), 0, most_m) * (1 + noise), at most "
+                    "water_reach_m"
                 ),
                 "width_m": WETLAND_WIDTH_M,
                 "gain_m": WETLAND_GAIN_M,
@@ -586,8 +585,8 @@ def region_biome_metadata(metadata: dict) -> dict:
                 "stream": SNOW_STREAM,
                 "offset_bound_degrees": SNOW_OFFSET_DEG,
                 "offset": (
-                    "3D value noise at carrier directions; octaves a quarter apart in height "
-                    "and spacing, spacing 4 times the height as an arc, down to 7 m"
+                    "3D value noise at carrier directions; octaves a quarter apart in height and "
+                    f"spacing, spacing {_SNOW_SPACING} times the height as an arc, down to 7 m"
                 ),
             },
         },
