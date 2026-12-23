@@ -388,13 +388,25 @@ def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
 def _outlines(rings: list, sphere: bool) -> list[NDArray]:
     """The boundary rings of convex facets that meet along whole edges; shared edges cancel."""
     edges: Counter = Counter()
-    for ring in rings:
-        following = np.roll(ring, -1, axis=0)
+    sizes: dict = {}
+    for i, ring in enumerate(rings):
+        sizes.setdefault(len(ring), []).append(i)
+    turns, rounded = [None] * len(rings), [None] * len(rings)
+    for same in sizes.values():  # rings of one size at once: per-ring numpy calls are slow
+        stack = np.stack([rings[i] for i in same])
+        following = np.roll(stack, -1, axis=1)
         if sphere:
-            turn = np.cross(ring, following).sum(axis=0) @ ring.sum(axis=0)
+            normals = np.cross(stack, following).sum(axis=1)
+            turn = [a @ b for a, b in zip(normals, stack.sum(axis=1), strict=True)]
         else:  # twice the signed area
-            turn = (ring[:, 0] * following[:, 1] - following[:, 0] * ring[:, 1]).sum()
-        keys = [tuple(vertex) for vertex in np.round(ring, 12 if sphere else 6).tolist()]
+            turn = stack[..., 0] * following[..., 1] - following[..., 0] * stack[..., 1]
+            turn = turn.sum(axis=1)
+        for i, t, ring in zip(
+            same, turn, np.round(stack, 12 if sphere else 6).tolist(), strict=True
+        ):
+            turns[i], rounded[i] = t, ring
+    for turn, ring in zip(turns, rounded, strict=True):
+        keys = [tuple(vertex) for vertex in ring]
         if turn < 0:
             keys.reverse()
         for a, b in zip(keys, keys[1:] + keys[:1], strict=True):
