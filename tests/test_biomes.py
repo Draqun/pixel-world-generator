@@ -37,6 +37,7 @@ from pixel_world.png import read_png
 from pixel_world.region_water import generate_region_water
 from pixel_world.regional import Region, _carrier, _terrain_field, generate_region
 from pixel_world.water_refinement import WaterFootprint, query_water
+from pixel_world.world_overview_water import draw_major_water, major_water
 from pixel_world.writer import (
     create_project,
     load_project,
@@ -780,6 +781,23 @@ def test_spherical_anchors_agree_with_one_pixel_regions():
     assert len(seen) > 2
 
 
+@pytest.mark.parametrize("resolution, coarse", [(52, False), (26, True)])  # 77 m and 154 m
+def test_the_preview_draws_symbols_and_is_calm_only_when_coarse(resolution, coarse):
+    world = replace(make("wrap", seed=4), overview_resolution=resolution)
+    kept = {}
+    pixels = generate_overview(world, kept=kept)
+    symbols = np.zeros(pixels.shape, dtype=bool)
+    symbols[:, 5] = True
+    found = overview_layers(world, pixels, kept, symbols)
+    ids = found["biome.png"]
+    calm = biomes._calm(ids, True)
+    assert (calm != ids).any()
+    ring = np.pad(np.pad(pixels, ((1, 1), (0, 0)), "edge"), ((0, 0), (1, 1)), "wrap")
+    shown = np.where(symbols, WATER, calm if coarse else ids).astype(np.uint8)
+    expected = biomes.biome_preview(shown, ring * (biomes._OVERVIEW_RELIEF / 65535))
+    assert np.array_equal(found["biome-preview.png"], expected)
+
+
 def test_the_coarse_preview_has_no_lone_pixels():
     ids = np.full((5, 6), GRASSLAND, dtype=np.uint8)
     ids[1, 1], ids[3, 4] = FOREST, WATER
@@ -793,6 +811,9 @@ def test_the_coarse_preview_has_no_lone_pixels():
     lake[1, 1] = WATER
     assert np.flatnonzero(biomes._calm(lake, False) == WATER).tolist() == [28, 29]
     assert biomes._calm(lake, False)[1, 1] == SNOW
+    joined = np.full((5, 6), GRASSLAND, dtype=np.uint8)
+    joined[2, [0, -1]] = WATER  # neighbours across the join
+    assert (biomes._calm(joined, True) == WATER).sum() == 2
 
 
 BIOME_OVERVIEW = [
@@ -843,7 +864,12 @@ def test_biome_overview_coexists_with_other_exports_in_either_order(tmp_path, ki
     for name in ("moisture.png", "biome.png"):
         image, depth, colour = read_png(directory / name)
         assert (depth, colour) == (8, 0) and image.shape == generate_overview(world).shape
-    assert read_png(directory / "biome-preview.png")[0].shape[2] == 3
+    preview = read_png(directory / "biome-preview.png")[0]
+    drawn = np.zeros(preview.shape[:2], dtype=np.uint8)
+    draw_major_water(world, major_water(world), drawn)
+    if kind == "flat":
+        assert (drawn[read_png(directory / "biome.png")[0] != WATER] != 0).any()
+    assert (preview[drawn != 0] == biomes.COLOURS[WATER]).all()
     assert_file_table(directory)
 
     before = hashes(tmp_path)

@@ -187,8 +187,8 @@ categories of the overview's own heights, so no water is sampled twice for the d
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
 there. The share of forest follows the climate field of the seed: on overviews of seeds 42 and 7 it
 covers 27 to 48 percent of the land, the rest being mostly grassland. Rock does not appear on these
-overviews. The snow edge stays within 6 degrees of 66.5, usually within 2, so on an Earth-sized
-overview it reads as a gently waving line.
+overviews. The snow edge stays within 10 degrees of 66.5; on an Earth-sized world with seed 42 it
+runs from 7 degrees below to 6.5 above.
 
 ## Regional water
 

@@ -644,7 +644,7 @@ def overview_layers(
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
         value = _moisture(dampness, near)
-        snow = snow_at(base, second, points)
+        snow = snow_at(base, first, second, points)
         shore = wetland_shore(base, points, near, dampness)
         ids = classify(category[rows].ravel(), natural, snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
