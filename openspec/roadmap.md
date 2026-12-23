@@ -45,7 +45,8 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | --- | --- | --- |
 | [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 25/25 listed tasks; one refinement being prototyped, tasks still needed | Natural small lakes, then owner acceptance of the maps, spec sync and archive |
 | biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
-| climate-bands | 📝 0/4 tasks; 2 slices remaining | Await biome-generation and the owner's answers |
+| climate-bands | 📝 0/4 tasks; 2 slices remaining | Deliver tundra, the first slice |
+| globe-preview | 📝 0/3 tasks; 2 slices remaining | Deliver the globe picture, the first slice |
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
 | border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
