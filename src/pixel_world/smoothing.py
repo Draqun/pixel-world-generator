@@ -116,6 +116,7 @@ def smoothing_lattice(base: WorldBackbone) -> NDArray[np.float64]:
         key=lambda i: (-drainage.accumulation_m2[i], mesh.cell_ids[i]),
     )
     before, after = np.full(size, -1), np.full(size, -1)
+    sides = []
     for i in channels:
         port, target = int(drainage.outlet_ports[i]), int(drainage.targets[i])
         if port < 0 or drainage.accumulation_m2[i] < least:
@@ -125,6 +126,11 @@ def smoothing_lattice(base: WorldBackbone) -> NDArray[np.float64]:
             after[port] = centre[target]
             if before[centre[target]] < 0:
                 before[centre[target]] = port
+            else:
+                sides.append(port)
+    # A side river heads for the stem above their join, so it arrives pointing downstream.
+    joins = after[sides]
+    after[sides] = before[joins]
     move = np.flatnonzero((before >= 0) & (after >= 0))
 
     points = start.copy()
@@ -137,6 +143,7 @@ def smoothing_lattice(base: WorldBackbone) -> NDArray[np.float64]:
             points[move] /= np.sqrt((points[move] ** 2).sum(axis=1))[:, None]
     # Smoothing leaves a long straight leg straight; a random bend per vertex breaks it.
     draws = step_rng(world.seed, "world.water.smoothing").uniform(-1, 1, start.shape)
+    draws[sides] = draws[joins] = 0  # it would undo the slant of a join
     points[move] += settings["jitter"] * spacing[move, None] * draws[move]
     if sphere:
         points[move] /= np.sqrt((points[move] ** 2).sum(axis=1))[:, None]
