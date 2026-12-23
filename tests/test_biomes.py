@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -184,6 +185,7 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     assert meta.pop("omitted_layers") == [
         name for name in original.pop("omitted_layers") if name != "biomes"
     ]
+    assert meta.pop("season") == "spring"
     assert meta == original
     assert "degrees = value / 255 * 90" in assert_file_table(added)
     assert "moisture.png" in assert_file_table(added)
@@ -219,11 +221,11 @@ def test_command_exports_biome_layers(capsys, tmp_path):
     assert read_png(f"{directory}/moisture.png")[0].shape == (16, 16)
 
 
-def layers(world, region):
+def layers(world, region, season="spring"):
     kept = {}
     margin = biomes.ROCK_STEP_M
     ringed, category, water = generate_region_water(world, region, margin=margin, kept=kept)
-    return region_layers(world, region, ringed, category, water, kept)
+    return region_layers(world, region, ringed, category, water, kept, season)
 
 
 def moisture(world, region):
@@ -691,19 +693,6 @@ def test_both_caps_have_an_irregular_edge_within_the_bound():
     assert not np.array_equal(*edges)
 
 
-def test_a_season_can_move_the_snow_lines():
-    base, _ = water_model(make("sphere", seed=4))
-    longitude = np.tile(np.arange(-180.0, 180.0), 700)
-    latitude = np.repeat(np.arange(55.0, 90.0, 0.05), 360)
-    points = base.displacement.carrier(longitude, latitude)
-    spring = snow_at(base, longitude, latitude, points)
-    summer = snow_at(base, longitude, latitude, points, north_line=76.5, south_line=56.5)
-    assert summer.any() and not (summer & ~spring).any() and summer.sum() < spring.sum()
-    south = base.displacement.carrier(longitude, -latitude)
-    winter_south = snow_at(base, longitude, -latitude, south, north_line=76.5, south_line=56.5)
-    assert winter_south.sum() > snow_at(base, longitude, -latitude, south).sum()
-
-
 def test_a_season_keeps_the_shape_of_the_edge():
     base, _ = water_model(make("sphere", seed=4))
     longitude = np.tile(np.arange(-180.0, 180.0), 400)
@@ -746,11 +735,11 @@ ANCHORED = {
 }
 
 
-def overview_arrays(world):
+def overview_arrays(world, season="spring"):
     kept = {}
     pixels = generate_overview(world, kept=kept)
     symbols = np.zeros(pixels.shape, dtype=bool)
-    return pixels, overview_layers(world, pixels, kept, symbols)
+    return pixels, overview_layers(world, pixels, kept, symbols, season)
 
 
 def assert_agrees_at_anchors(world, region):
@@ -795,13 +784,14 @@ def test_a_wider_rock_step_leaves_slope_png_alone(monkeypatch):
     assert np.array_equal(before["moisture.png"], after["moisture.png"])
 
 
-def test_spherical_anchors_agree_with_one_pixel_regions():
+@pytest.mark.parametrize("season", ["spring", "winter"])
+def test_spherical_anchors_agree_with_one_pixel_regions(season):
     world = make("sphere", seed=4)
-    pixels, overview = overview_arrays(world)
+    pixels, overview = overview_arrays(world, season)
     seen = set()
     for row, column, position in overview_samples(world)[1::5]:
         region = region_on(world, position)
-        found = layers(world, region)
+        found = layers(world, region, season)
         assert generate_region_water(world, region)[0][0, 0] == pixels[row, column]
         for name in ("moisture.png", "biome.png"):
             assert found[name][0, 0] == overview[name][row, column], name
@@ -1041,3 +1031,125 @@ def test_dryness_joins_the_cube_edges_and_the_poles(harsh):
     for pole in (1, -1):
         near = np.array([(a * 1e-9, b * 1e-9, pole) for a in (1, -1) for b in (1, -1)])
         assert np.ptp(biomes.dryness_at(base, near)) < 1e-6
+
+
+# A sphere gentle enough for no rock, with overview samples on both sides of both snow lines.
+SEASONAL = replace(make("sphere", seed=4), radius_m=200_000.0, overview_resolution=48)
+BOTH_CAPS = replace(SEASONAL, seed=2)  # with land under both snow lines
+SNOWY = Region(-48, -40, 96, 80, -180.0, 61.0)  # snow in northern winter only
+
+
+def test_a_flat_world_overview_has_no_summer(tmp_path):
+    create_project(tmp_path / "world", make("flat"))
+    with pytest.raises(ValueError, match="latitude"):
+        write_biome_overview(tmp_path / "world", make("flat"), "summer")
+
+
+def test_snow_lines_of_the_seasons():
+    assert [biomes.snow_lines(s) for s in ("spring", "summer", "autumn", "winter")] == [
+        (66.5, 66.5),
+        (76.5, 56.5),
+        (66.5, 66.5),
+        (56.5, 76.5),
+    ]
+
+
+def test_seasons_of_the_overview_move_snow_only_and_coexist_in_any_order(tmp_path):
+    seasons = ("spring", "summer", "autumn", "winter")
+    for name, order in (("first", seasons), ("second", seasons[::-1])):
+        create_project(tmp_path / name, BOTH_CAPS)
+        for season in order:
+            before = hashes(tmp_path / name)
+            write_biome_overview(tmp_path / name, BOTH_CAPS, season)
+            after = hashes(tmp_path / name)
+            assert all(after[k] == v for k, v in before.items() if k != "coverage.json")
+    assert hashes(tmp_path / "first") == hashes(tmp_path / "second")
+
+    found = {}
+    for season in seasons:
+        directory = tmp_path / "first" / f"overview-biomes-{season}"
+        files = {n: read_png(directory / n)[0] for n in ("heightmap.png", "moisture.png")}
+        found[season] = files | {"biome": read_png(directory / "biome.png")[0]}
+        meta = json.loads((directory / "metadata.json").read_bytes())
+        guide = assert_file_table(directory)
+        north, south = biomes.snow_lines(season)
+        assert meta["biome"]["snow"]["north_line_degrees"] == north
+        assert meta["biome"]["snow"]["south_line_degrees"] == south
+        assert meta["season"] == season and f"Season: {season}" in guide
+        assert f"near {north} degrees north and {south} south" in guide.replace("\n", " ")
+    spring = found["spring"]
+    rows = spring["biome"].shape[0]
+    north, south = slice(0, rows // 2), slice(rows // 2, rows)
+    counts = {
+        s: [int((v["biome"][half] == SNOW).sum()) for half in (north, south)]
+        for s, v in found.items()
+    }
+    assert counts["summer"][0] < counts["spring"][0] < counts["winter"][0]
+    assert counts["winter"][1] < counts["spring"][1] < counts["summer"][1]
+    for season, layer in found.items():
+        for name in ("heightmap.png", "moisture.png"):
+            assert np.array_equal(layer[name], spring[name]), (season, name)
+        changed = layer["biome"] != spring["biome"]
+        assert ((layer["biome"] == SNOW) | (spring["biome"] == SNOW))[changed].all()
+    assert np.array_equal(found["autumn"]["biome"], spring["biome"])
+
+
+def test_seasons_of_a_region_move_snow_only_and_spring_is_the_default(tmp_path):
+    path = tmp_path / "world"
+    create_project(path, SEASONAL)
+    default = write_region(path, SEASONAL, SNOWY, biomes=True)
+    made = {
+        s: write_region(path, SEASONAL, SNOWY, biomes=True, season=s)
+        for s in ("summer", "autumn", "winter")
+    }
+    with pytest.raises(FileExistsError):  # spring keeps the area of a request without a season
+        write_region(path, SEASONAL, SNOWY, biomes=True, season="spring")
+    assert len({default, *made.values()}) == 4
+    assert json.loads((default / "metadata.json").read_bytes())["season"] == "spring"
+    same = ("heightmap.png", "heightmap.r16", "water.png", "water.json", "water-preview.png")
+    for season, directory in made.items():
+        for name in (*same, "slope.png", "moisture.png"):
+            assert (directory / name).read_bytes() == (default / name).read_bytes(), (season, name)
+        assert json.loads((directory / "metadata.json").read_bytes())["season"] == season
+        assert f"Season: {season}" in (directory / "README.md").read_text()
+    for name in ("biome.png", "biome-preview.png"):
+        assert (made["autumn"] / name).read_bytes() == (default / name).read_bytes()
+    snow = {s: int((read_png(d / "biome.png")[0] == SNOW).sum()) for s, d in made.items()}
+    assert snow["winter"] > snow["summer"] == 0
+
+
+@pytest.mark.parametrize(
+    "kind, options, message",
+    [
+        ("flat", ["--biomes", "--season", "summer"], "latitude"),
+        ("flat", ["--biomes", "--season", "autumn"], "latitude"),
+        ("sphere", ["--season", "winter"], "--biomes"),
+        ("sphere", ["--biomes", "--season", "summr"], "unknown season"),
+    ],
+)
+@pytest.mark.parametrize("command", ["world-overview", "region-export"])
+def test_cli_rejects_a_season_before_any_write(tmp_path, capsys, command, kind, options, message):
+    path = tmp_path / "world"
+    create_project(path, make(kind))
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    grid = [] if command == "world-overview" else ["--x", "0", "--y", "0"]
+    if grid and kind == "sphere":
+        grid += ["--anchor-lon", "0", "--anchor-lat", "0"]
+    with pytest.raises(SystemExit) as error:
+        main([command, "--project", str(path), *grid, *options])
+    assert error.value.code == 2 and message in capsys.readouterr().err
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+def test_cli_publishes_a_season(tmp_path, capsys):
+    path = tmp_path / "world"
+    create_project(path, make("sphere"))
+    command = ["world-overview", "--project", str(path), "--biomes", "--season", "winter"]
+    assert main(command) == 0
+    assert "overview-biomes-winter" in capsys.readouterr().out
+    command = ["region-export", "--project", str(path), "--x", "0", "--y", "0", "--width", "16"]
+    command += ["--height", "16", "--anchor-lon", "0", "--anchor-lat", "0", "--biomes"]
+    assert main([*command, "--season", "winter"]) == 0
+    directory = json.loads(capsys.readouterr().out)["directory"]
+    assert json.loads(Path(directory, "metadata.json").read_bytes())["season"] == "winter"
+    assert "overview-biomes-<season>/" in (path / "README.md").read_text()
