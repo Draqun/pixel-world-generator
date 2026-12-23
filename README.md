@@ -481,7 +481,8 @@ gets its own directory.
 
 The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
 simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
-The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
+How far that wet ground reaches varies from place to place, so a wood along a river in dry land
+widens, narrows and breaks off. The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
 the climate is raised by as much as this takes from the average land, so forests move to the coasts
 and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
 

@@ -16,8 +16,10 @@ from pixel_world.biomes import (
     SNOW,
     WATER,
     WATER_REACH_M,
+    WET_MOISTURE,
     WETLAND,
     FreshWater,
+    _moisture,
     classify,
     climate,
     encode_slope,
@@ -25,6 +27,7 @@ from pixel_world.biomes import (
     moisture_at,
     overview_layers,
     region_layers,
+    shore_noise,
     slope_degrees,
     snow_at,
     water_proximity,
@@ -426,6 +429,7 @@ def test_finer_water_fades_out_at_an_overview_anchor(monkeypatch):
     base, _ = water_model(world)
     monkeypatch.setattr(biomes, "climate", lambda base, points: np.zeros(len(points)))
     monkeypatch.setattr(biomes, "DRYNESS_WEIGHT", 0.0)
+    monkeypatch.setattr(biomes, "shore_noise", lambda base, points, near: np.zeros(len(points)))
     anchor = 1501.5  # the centre of overview cell (1, 1): 1001 m apart
     x = anchor + np.array([0.0, 0.25, 1.0, 40.0])
     y = np.full(4, anchor)
@@ -540,12 +544,10 @@ def test_preview_shades_land_alike_in_every_row_batch():
     assert (image == image[:1]).all() and (image[0, 1] != biomes.COLOURS[GRASSLAND]).any()
 
 
-def test_wetland_widens_with_the_climate_within_the_water_reach(monkeypatch):
-    base, _ = water_model(make("flat", seed=7))
-    monkeypatch.setattr(biomes, "WETLAND_OCTAVES", ((96.0, 0.0),))  # no noise
+def test_wetland_widens_with_the_climate_within_the_water_reach():
     near = water_proximity(np.array([31.9, 32.1, 51.9, 52.1, 0.0, 63.9, 64.1]))
     dampness = np.array([0.6, 0.6, 0.7, 0.7, 0.4, 1.0, 1.0])
-    found = wetland_shore(base, np.zeros((7, 2)), near, dampness)
+    found = wetland_shore(near, dampness, np.zeros(7))
     assert found.tolist() == [True, False, True, False, False, True, False]
 
 
@@ -554,22 +556,47 @@ def test_the_ground_widens_and_breaks_the_wetland_strip():
     x = np.arange(0.0, 4000.0, 4.0)
     points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
 
+    noise = shore_noise(base, points, np.ones(x.size))
+
     def wet_at(distance_m, damp=0.6):
         near = water_proximity(np.full(x.size, distance_m))
-        return wetland_shore(base, points, near, np.full(x.size, damp))
+        return wetland_shore(near, np.full(x.size, damp), noise)
 
     assert 0 < wet_at(1.0).mean() < 1  # breaks off
     assert wet_at(48.0).any()  # and passes its width without noise
     assert 0 < wet_at(100.0, damp=1.0).mean() < 0.3  # the noise, not a limit, ends the widest strip
 
 
+def test_the_ground_widens_and_breaks_the_wood_beside_water():
+    base, _ = water_model(make("flat", seed=7))
+    x = np.arange(0.0, 4000.0, 4.0)
+    points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
+    noise = shore_noise(base, points, np.ones(x.size))
+
+    def moisture_beside(distance_m):
+        near = water_proximity(np.full(x.size, distance_m))
+        return _moisture(np.full(x.size, 0.4), near, noise, 0.0)  # dry land
+
+    def forest_at(distance_m):
+        return moisture_beside(distance_m) >= WET_MOISTURE
+
+    assert 0 < forest_at(0.5).mean() < 1  # breaks off, even at the water's edge
+    assert forest_at(60.0).any()  # and reaches past the 37 m it has without noise
+    assert (moisture_beside(10.0) >= moisture_beside(11.0)).all()
+    assert (moisture_beside(WATER_REACH_M) == 0.4).all()
+    assert (moisture_beside(0.0) == 0.8).all()  # the water itself stays whole
+
+
 def test_wetland_has_its_own_stream(monkeypatch):
     world, region = WET["flat"]
     first = layers(world, region)
+    weight = biomes.WATER_WEIGHT
+    monkeypatch.setattr(biomes, "WATER_WEIGHT", 0.0)  # else the noise shapes moisture beside water
+    without_water = moisture(world, region)
     monkeypatch.setattr(biomes, "WETLAND_STREAM", "world.biomes.other")
-    second = layers(world, region)
-    assert not np.array_equal(first["biome.png"], second["biome.png"])
-    assert np.array_equal(first["moisture.png"], second["moisture.png"])
+    assert np.array_equal(moisture(world, region), without_water)
+    monkeypatch.setattr(biomes, "WATER_WEIGHT", weight)
+    assert not np.array_equal(layers(world, region)["biome.png"], first["biome.png"])
 
 
 @pytest.mark.parametrize("name", WET)

@@ -53,11 +53,11 @@ world edges.
 
 ### Requirement: Moisture is a recorded deterministic proxy
 Moisture SHALL lie in zero to one and SHALL combine a coordinate-keyed climate field, proximity to
-lake and river water within 128 metres, and the dryness of the interior. Sea SHALL NOT count as fresh water. `moisture.png` SHALL
+lake and river water within 128 metres, varied by the wetland noise, and the dryness of the interior. Sea SHALL NOT count as fresh water. `moisture.png` SHALL
 encode it into 0 to 255.
 
 #### Scenario: Freshwater proximity
-- **WHEN** two positions have equal climate and dryness values
+- **WHEN** two positions have equal climate, dryness and wetland-noise values
 - **THEN** the one closer to fresh water has moisture no lower than the other
 
 #### Scenario: Far from water

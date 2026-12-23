@@ -52,7 +52,11 @@ distance transform and no noise sampled over the output array.
 
 ### Moisture
 
-`moisture = clip(climate + 0.4 * proximity - 0.5 * (dryness - mean), 0, 1)`
+`moisture = clip(climate + 0.4 * w - 0.5 * (dryness - mean), 0, 1)`
+
+`w = min(1, max(0, 1 + n)) * max(0, 1 - d / 128 m) ** (2 ** (1 - n))` off the water and 1 on it, where
+`n` is the noise of the wetland width (see Classification). With `n = 0` it is `proximity`. Without the
+noise, dry land had an even strip of forest along every river.
 
 `dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
 the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,

@@ -323,8 +323,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "moisture.png = value / 255 is an artistic moisture proxy, not a climate simulation:\n"
             "a climate field fixed to the world, wetter within "
             f"{meta['moisture']['water_reach_m']:.0f} m of lake and river water\n"
-            "(not the sea) and drier where the way from the sea is long or climbs high ground.\n"
-            "Small worlds are hardly affected."
+            "(not the sea), unevenly, and drier where the way from the sea is long or climbs high\n"
+            "ground. Small worlds are hardly affected."
         )
     if "biome" in meta:
         legend = ", ".join(f"{code} = {name}" for code, name in enumerate(BIOMES))

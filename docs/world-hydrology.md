@@ -123,7 +123,8 @@ the same water query, and counts against no sample budget; it changes no other r
 `water.json`.
 
 `moisture.png` is `round(moisture * 255)`, with
-`moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2 - 0.5 * (dryness - mean), 0, 1)`, where
+`moisture = clip(climate + 0.4 * w - 0.5 * (dryness - mean), 0, 1)`, where
+`w = min(1, max(0, 1 + n)) * max(0, 1 - d / 128 m) ** (2 ** (1 - n))` off the water and 1 on it,
 `mean` is the world's area-weighted mean dryness over land. It is an artistic proxy, not a
 climate simulation, and depends on the world and the position only.
 
@@ -139,6 +140,10 @@ climate simulation, and depends on the world and the position only.
   beneath the sea to the node it drains to. Water finer than the backbone counts with
   `min(anchor_distance_m, 1)`, so overview anchors depend on backbone water alone. The 128 m reach
   is the context the regional water query already has.
+- `n` is the noise of the wetland width at the same position, see below. Below 0 it weakens what
+  water adds, down to nothing at -1; above 0 it lets it reach further. At `n = 0`, `w` is
+  `max(0, 1 - d / 128 m) ** 2`. So a riverside wood in dry land widens, narrows and breaks off, and
+  goes where the wetland goes. Beyond 128 m `w` is 0 and moisture is what it is without water.
 
 - `dryness` is one field per world on the water backbone, built from its sea cells and cell heights
   (heights below the sea count as sea level). A shortest way runs from the sea cells over land through
@@ -174,7 +179,7 @@ climate simulation, and depends on the world and the position only.
 - The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + noise)`, at most
   128 m: wetland is ground closer to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
-  it off in others.
+  it off in others. The same value shapes what water adds to moisture.
 
 Known limit: today's terrain is gentle, so ground of 15 degrees or more is very rare. Rock covers
 almost nothing of a 16 km world and was not found on samples of 4000 km and Earth-sized worlds.

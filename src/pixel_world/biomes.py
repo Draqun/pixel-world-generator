@@ -52,6 +52,8 @@ ROCK_STEP_M = 1
 # Wetland reaches this far from fresh water where the climate is as moist as WET_MOISTURE, and
 # further or less far by WETLAND_GAIN_M per unit of climate. Noise of the octaves (lattice spacing
 # in metres, weight) then widens the strip and breaks it off; it never passes WATER_REACH_M.
+# The same noise shapes the moisture that water adds, so forest beside water widens and breaks off
+# with the wetland.
 WETLAND_WIDTH_M = 32.0
 WETLAND_GAIN_M = 200.0
 WETLAND_MOST_M = 64.0  # before the noise; without it, wet zones showed the smooth outline of 128 m
@@ -494,30 +496,39 @@ def moisture_at(
 ) -> NDArray[np.float64]:
     """Moisture in [0, 1] at N positions, see `proximity_at`."""
     near = proximity_at(base, sources, first, second, points)
-    return _moisture(climate(base, points), near, _drying(base, points))
+    noise = shore_noise(base, points, near)
+    return _moisture(climate(base, points), near, noise, _drying(base, points))
 
 
-def _moisture(dampness: NDArray, near: NDArray, drying: NDArray) -> NDArray[np.float64]:
-    return np.clip(dampness + WATER_WEIGHT * near - drying, 0, 1)
+def shore_noise(
+    base: WorldBackbone, points: NDArray[np.float64], near: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Noise of WETLAND_OCTAVES where fresh water is within reach, 0 elsewhere."""
+    noise = np.zeros(len(points))
+    at = np.flatnonzero(near)
+    noise[at] = _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
+    return noise
+
+
+def _moisture(
+    dampness: NDArray, near: NDArray, noise: NDArray, drying: NDArray
+) -> NDArray[np.float64]:
+    # Noise below 0 weakens the water's share and pulls it in; above 0 lets it reach further.
+    # In the water itself (near is 1) it stays whole, or lakes would look blotchy.
+    wet = np.where(near < 1, np.clip(1 + noise, 0, 1) * near**0.5**noise, 1.0)
+    return np.clip(dampness + WATER_WEIGHT * wet - drying, 0, 1)
 
 
 def wetland_shore(
-    base: WorldBackbone,
-    points: NDArray[np.float64],
-    near: NDArray[np.float64],
-    dampness: NDArray[np.float64],
+    near: NDArray[np.float64], dampness: NDArray[np.float64], noise: NDArray[np.float64]
 ) -> NDArray[np.bool_]:
     """Which positions lie within the wetland width of fresh water, see WETLAND_WIDTH_M.
 
-    `near` and `dampness` are their nearness to water and their climate.
+    `near`, `dampness` and `noise` are their nearness to water, their climate and `shore_noise`.
     """
-    shore = near > 0
-    at = np.flatnonzero(shore)
-    width = WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness[at] - WET_MOISTURE)
+    width = WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness - WET_MOISTURE)
     width = np.clip(width, 0, WETLAND_MOST_M)
-    width *= 1 + _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
-    shore[at] = near[at] > water_proximity(width)
-    return shore
+    return near > water_proximity(width * (1 + noise))
 
 
 def snow_at(
@@ -622,9 +633,10 @@ def region_layers(
         points = kept["carrier"][rows].reshape(-1, kept["carrier"].shape[-1])
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near, _drying(base, points))
+        noise = shore_noise(base, points, near)
+        value = _moisture(dampness, near, noise, _drying(base, points))
         snow = snow_at(base, first.ravel(), second.ravel(), points)
-        shore = wetland_shore(base, points, near, dampness)
+        shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
@@ -726,9 +738,10 @@ def overview_layers(
         natural[dry] = _natural_slope_around(world, first[dry], second[dry])
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near, _drying(base, points))
+        noise = shore_noise(base, points, near)
+        value = _moisture(dampness, near, noise, _drying(base, points))
         snow = snow_at(base, first, second, points)
-        shore = wetland_shore(base, points, near, dampness)
+        shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural, snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
         biome[rows] = ids.reshape(category[rows].shape)
@@ -822,8 +835,10 @@ def _biome_metadata(metadata: dict) -> dict:
             "layer": MOISTURE_LAYER,
             "encoding": "uint8; moisture = value / 255",
             "method": (
-                "climate + water_weight * max(0, 1 - d / water_reach_m) ** 2 - dryness.weight * "
-                "(dryness - its world mean over land), clipped to [0, 1]; "
+                "climate + water_weight * w - dryness.weight * (dryness - its world mean over "
+                "land), clipped to [0, 1]; w = min(1, max(0, 1 + n)) * "
+                "max(0, 1 - d / water_reach_m) ** (2 ** (1 - n)), and 1 in water; "
+                "n is the noise of biome.wetland_width at the same point; "
                 "d is the carrier distance to lake or river water; water finer than the backbone "
                 "fades out within 1 m of an overview anchor; river courses are cut at the sea"
             ),
