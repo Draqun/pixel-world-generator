@@ -52,9 +52,13 @@ distance transform and no noise sampled over the output array.
 
 ### Moisture
 
-`moisture = clip(climate + 0.4 * proximity - 0.35 * dryness, 0, 1)`
+`moisture = clip(climate + 0.4 * proximity - 0.5 * (dryness - mean), 0, 1)`
 
-`dryness` arrives with its own slice and is zero before that.
+`dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
+the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,
+already at weight 0.35). With it, a world keeps about its share of forest, coasts get wetter and
+interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
+The wetland width follows the climate alone.
 
 - `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
   terrain detail: periodic on wrapped worlds, 3D on spheres. Two octaves span 4 and 16 cells of the
@@ -86,6 +90,7 @@ world's long axis or a cube-face edge), built from its sea cells and cell height
 - `dryness = min(1, cost / 3500 km) * min(1, longest / 4000 km)`, where `longest` is the longer side
   of a flat world or the circumference of a sphere. Without the second factor, 60 m hills on a 16 km
   world made deserts (18% of its land cells above 0.75 on seed 7).
+- Ground below the sea level counts as sea level when climbing.
 - A world without sea gets 0 everywhere. Lakes do not count as sea.
 - Cell values are averaged at shared corners and interpolated bilinearly inside the cell, at the
   carrier position, as relief is. Shared corners make the field continuous across the wrap join and

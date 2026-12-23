@@ -425,6 +425,7 @@ def test_finer_water_fades_out_at_an_overview_anchor(monkeypatch):
     world = make("flat", seed=7)
     base, _ = water_model(world)
     monkeypatch.setattr(biomes, "climate", lambda base, points: np.zeros(len(points)))
+    monkeypatch.setattr(biomes, "DRYNESS_WEIGHT", 0.0)
     anchor = 1501.5  # the centre of overview cell (1, 1): 1001 m apart
     x = anchor + np.array([0.0, 0.25, 1.0, 40.0])
     y = np.full(4, anchor)
@@ -893,3 +894,92 @@ def test_cli_rejects_biomes_with_major_water_or_without_hydrology(tmp_path, caps
         assert hashes(path) == before
     assert main(["world-overview", "--project", str(tmp_path / "wet"), "--biomes"]) == 0
     assert "overview-biomes-spring" in capsys.readouterr().out
+
+
+def plain(world, sea_columns=(0,), ridge=None):
+    """A backbone of flat ground 20 m above the sea, with the sea in whole columns."""
+    base, _ = water_model(world)
+    columns = base.mesh.layout.columns
+    column = np.arange(len(base.mesh.cell_ids)) % columns
+    sea = np.isin(column, sea_columns)
+    ground = np.where(sea, 0.0, 100.0)
+    if ridge is not None:
+        ground[column == ridge] = 300.0
+    return replace(base, drainage=replace(base.drainage, sea=sea, ground_m=ground))
+
+
+def continent(width_m=4_000_000.0):
+    world = replace(
+        make("flat", seed=7),
+        width_m=width_m,
+        height_m=width_m,
+        hydrology=replace(make("flat").hydrology, backbone_resolution=16),
+    )
+    return world
+
+
+def test_dryness_grows_with_the_way_from_the_sea():
+    dry = biomes.dryness_cells(plain(continent())).reshape(16, 16)
+    assert (dry[:, 0] == 0).all() and (np.diff(dry, axis=1) >= 0).all()  # capped at 1
+    assert (np.diff(dry[:, :8], axis=1) > 0).all()
+    assert np.array_equal(dry, biomes.dryness_cells(plain(continent())).reshape(16, 16))
+
+
+def test_land_behind_a_ridge_is_drier_than_as_far_from_the_sea_without_one():
+    dry = biomes.dryness_cells(plain(continent(), (0, 15), ridge=3)).reshape(16, 16)
+    assert (dry[:, 4:7] > dry[:, 11:8:-1] + 0.2).all()
+
+
+def test_a_world_without_sea_is_not_dry_and_a_small_one_hardly():
+    assert not biomes.dryness_cells(plain(continent(), ())).any()
+    small = biomes.dryness_cells(plain(continent(16_000.0), ridge=3))
+    assert 0 < small.max() <= 16 / 4000
+
+
+@pytest.fixture
+def harsh(monkeypatch):
+    """Make the 4 km test worlds as dry as continents."""
+    monkeypatch.setattr(biomes, "DRY_WORLD_M", 1000.0)
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 3000.0)
+    biomes._dryness.cache_clear()
+    yield
+    biomes._dryness.cache_clear()
+
+
+@pytest.mark.parametrize("kind", ANCHORED)
+def test_dry_regions_agree_with_the_overview_at_anchors(harsh, kind):
+    world, region = ANCHORED[kind]
+    base, _ = water_model(world)
+    x, y = np.meshgrid(np.linspace(1, 4000, 50), np.linspace(1, 4000, 50))
+    dry = biomes.dryness_at(base, base.displacement.carrier(x, y))
+    assert dry.max() - dry.min() > 0.3
+    assert_agrees_at_anchors(world, region)
+
+
+def test_dryness_joins_the_wrap_and_does_not_depend_on_order(harsh):
+    base, _ = water_model(make("wrap", seed=4))
+    y = np.linspace(1, 4000, 200)
+    east = np.stack((np.full(200, 4004 - 1e-7), y), axis=1)
+    west = np.stack((np.full(200, 1e-7), y), axis=1)
+    values = biomes.dryness_at(base, east)
+    assert values.max() > 0.3
+    assert values == pytest.approx(biomes.dryness_at(base, west), abs=1e-6)
+    assert np.array_equal(values[::-1], biomes.dryness_at(base, east[::-1]))
+
+
+def test_dryness_joins_the_cube_edges_and_the_poles(harsh):
+    base, _ = water_model(make("sphere", seed=4))
+    rng = np.random.default_rng(1)
+    points = rng.normal(size=(4000, 3))
+    # Onto the twelve cube edges: two coordinates of equal size.
+    points[:, 1] = np.sign(points[:, 1]) * np.abs(points[:, 0])
+    points[:, 2] *= np.abs(points[:, 0]) / np.abs(points[:, 2]).max()
+    points = np.concatenate((points, points[:, (2, 0, 1)], points[:, (1, 2, 0)]))
+    points /= np.linalg.norm(points, axis=1)[:, None]
+    values = biomes.dryness_at(base, points)
+    assert values.max() > 0.3
+    step = rng.normal(size=points.shape) * 1e-9
+    assert values == pytest.approx(biomes.dryness_at(base, points + step), abs=1e-6)
+    for pole in (1, -1):
+        near = np.array([(a * 1e-9, b * 1e-9, pole) for a in (1, -1) for b in (1, -1)])
+        assert np.ptp(biomes.dryness_at(base, near)) < 1e-6

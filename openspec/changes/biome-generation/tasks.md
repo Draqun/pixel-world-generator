@@ -39,8 +39,8 @@ Owner sees: a biome map of the whole world next to region crops of the same plac
 Owner sees: the world moisture and biome maps before and after, for an Earth-sized and a 4000 km
 world.
 
-- [ ] 5.1 Add the backbone dryness field with its interpolation; verify a ridge between sea and lowland, growing with distance, no sea, the small-world factor, wrap and cube-seam continuity and repeat hashes.
-- [ ] 5.2 Subtract it from moisture in regions and the overview; verify anchor agreement, unchanged terrain and water, and report biome shares, time and memory for seeds 42 and 7.
+- [x] 5.1 Add the backbone dryness field with its interpolation; verify a ridge between sea and lowland, growing with distance, no sea, the small-world factor, wrap and cube-seam continuity and repeat hashes.
+- [x] 5.2 Subtract it from moisture in regions and the overview; verify anchor agreement, unchanged terrain and water, and report biome shares, time and memory for seeds 42 and 7.
 
 ## 6. Seasons
 

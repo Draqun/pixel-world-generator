@@ -123,7 +123,8 @@ the same water query, and counts against no sample budget; it changes no other r
 `water.json`.
 
 `moisture.png` is `round(moisture * 255)`, with
-`moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2, 0, 1)`. It is an artistic proxy, not a
+`moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2 - 0.5 * (dryness - mean), 0, 1)`, where
+`mean` is the world's area-weighted mean dryness over land. It is an artistic proxy, not a
 climate simulation, and depends on the world and the position only.
 
 - `climate` is 0.5 plus seven octaves of 3D value noise from the stream `world.biomes.moisture`,
@@ -138,6 +139,17 @@ climate simulation, and depends on the world and the position only.
   beneath the sea to the node it drains to. Water finer than the backbone counts with
   `min(anchor_distance_m, 1)`, so overview anchors depend on backbone water alone. The 128 m reach
   is the context the regional water query already has.
+
+- `dryness` is one field per world on the water backbone, built from its sea cells and cell heights
+  (heights below the sea count as sea level). A shortest way runs from the sea cells over land through
+  the eight neighbours of each cell. A step costs the distance between cell centres plus 16,000 km
+  times the height climbed as a share of the height range; only climbing costs. Then
+  `dryness = min(1, cost / 3500 km) * min(1, longest / 4000 km)`, `longest` being the longer side of
+  a flat world or a sphere's circumference. Cell values are averaged at shared corners and read
+  bilinearly at the carrier position, so wrap joins and cube edges are continuous. A world without
+  sea has none. Lakes are not sea. It is not wind or rain: a mountain has no wet and no dry side.
+- Taking `dryness - mean` keeps a world's share of forest about the same: coasts get wetter than
+  without it and the interiors drier. The wetland width still follows `climate` alone.
 
 `biome.png` holds one ID per pixel, first match wins:
 
@@ -185,10 +197,12 @@ categories of the overview's own heights, so no water is sampled twice for the d
   the land around them.
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
-there. The share of forest follows the climate field of the seed: on overviews of seeds 42 and 7 it
-covers 27 to 48 percent of the land, the rest being mostly grassland. Rock does not appear on these
-overviews. The snow edge stays within 10 degrees of 66.5; on an Earth-sized world with seed 42 it
-runs from 7 degrees below to 6.5 above.
+there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land, the rest being
+mostly grassland. Rock does not appear on these overviews. Dryness is visible from about a thousand
+kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
+fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
+the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within
+10 degrees of 66.5.
 
 ## Regional water
 

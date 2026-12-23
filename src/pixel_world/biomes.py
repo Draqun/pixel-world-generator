@@ -3,7 +3,9 @@
 Moisture and snow are artistic proxies, not a climate model.
 """
 
+import heapq
 import math
+from functools import lru_cache
 
 import numpy as np
 from numpy.typing import NDArray
@@ -80,6 +82,14 @@ CLIMATE_CELLS = ((4, 0.50), (16, 0.40))
 CLIMATE_LENGTHS_M = ((4096.0, 0.04), (512.0, 0.07), (128.0, 0.04), (32.0, 0.015), (8.0, 0.005))
 WATER_REACH_M = 128.0  # the context query_water adds around its windows
 WATER_WEIGHT = 0.4
+
+# Dryness: the cost of the cheapest way over land from the sea, per backbone cell. A way costs
+# its length plus DRY_CLIMB_M for climbing the whole height range; DRY_FULL_M is fully dry.
+# Worlds smaller than DRY_WORLD_M are dry in proportion, or their hills would make deserts.
+DRYNESS_WEIGHT = 0.5  # 0.35 hardly showed beside the spread of the climate noise
+DRY_CLIMB_M = 16_000_000.0
+DRY_FULL_M = 3_500_000.0
+DRY_WORLD_M = 4_000_000.0
 _NOISE_BATCH = 16_384
 _ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the anchor itself
 # A turn by 73 degrees about a skew axis. Its powers never bring a lattice plane back onto a
@@ -402,6 +412,79 @@ def proximity_at(
     return near
 
 
+def dryness_cells(base: WorldBackbone) -> NDArray[np.float64]:
+    """Dryness in [0, 1] of every backbone cell, from its sea cells and cell heights."""
+    world, mesh, drainage = base.world, base.mesh, base.drainage
+    cells = len(mesh.cell_ids)
+    around = [set() for _ in range(cells)]  # cells that share a corner
+    for vertex in np.flatnonzero(mesh.vertex_is_corner):
+        for cell in mesh.vertex_sources[vertex]:
+            around[cell].update(mesh.vertex_sources[vertex])
+    places = mesh.positions
+    height = np.maximum(drainage.ground_m, world.sea_level_m) / world.height_range_m
+    cost = np.where(drainage.sea, 0.0, np.inf)
+    heap = [(0.0, int(cell)) for cell in np.flatnonzero(drainage.sea)]
+    while heap:
+        spent, cell = heapq.heappop(heap)
+        if spent > cost[cell]:
+            continue
+        for other in sorted(around[cell]):
+            if world.geometry == "sphere":
+                cosine = float(places[cell] @ places[other])
+                length = world.radius_m * math.acos(min(1.0, max(-1.0, cosine)))
+            else:
+                east, south = places[other, :2] - places[cell, :2]
+                if world.boundary == "wrap_x":
+                    east -= round(east / world.width_m) * world.width_m
+                length = math.hypot(east, south)
+            total = spent + length + DRY_CLIMB_M * max(0.0, height[other] - height[cell])
+            if total < cost[other]:
+                cost[other] = total
+                heapq.heappush(heap, (total, other))
+    if world.geometry == "sphere":
+        longest = 2 * math.pi * world.radius_m
+    else:
+        longest = max(world.width_m, world.height_m)
+    dry = np.minimum(cost / DRY_FULL_M, 1) * min(longest / DRY_WORLD_M, 1)
+    dry[np.isinf(cost)] = 0  # no sea, nothing to be cut off from
+    return dry
+
+
+@lru_cache(maxsize=1)
+def _dryness(world: WorldDefinition) -> tuple[NDArray[np.float64], float]:
+    """Dryness at the four corners of every backbone cell, and its mean over the land."""
+    base = water_model(world)[0]
+    mesh, dry = base.mesh, dryness_cells(base)
+    cells = len(mesh.cell_ids)
+    areas = np.where(base.drainage.sea, 0, mesh.areas_m2)
+    mean = float(dry @ areas / areas.sum()) if areas.any() else 0.0
+    # Every cell has eight triangles around its centre; every other one starts at a corner.
+    corners = mesh.triangles[:, 1].reshape(cells, 8)[:, ::2]
+    shared = np.zeros(len(mesh.vertex_ids))
+    for vertex in np.flatnonzero(mesh.vertex_is_corner):
+        sources = list(mesh.vertex_sources[vertex])
+        shared[vertex] = dry[sources].mean()
+    return shared[corners], mean
+
+
+def dryness_at(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Dryness in [0, 1] at carrier points, bilinear inside the backbone cell."""
+    corners = _dryness(base.world)[0]
+    if base.world.boundary == "wrap_x":
+        points = np.stack((points[:, 0] % base.world.width_m, points[:, 1]), axis=1)
+    _, cell, local = base.displacement._cells(points)
+    east, south = ((np.clip(local, -1, 1) + 1) / 2).T
+    q = corners[cell]  # north-west, north-east, south-east, south-west
+    north = q[:, 0] + (q[:, 1] - q[:, 0]) * east
+    return north + (q[:, 3] + (q[:, 2] - q[:, 3]) * east - north) * south
+
+
+def _drying(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """What dryness takes off the moisture. The climate is raised by what it takes off the
+    average land, so a world keeps its forests and they move towards its coasts."""
+    return DRYNESS_WEIGHT * (dryness_at(base, points) - _dryness(base.world)[1])
+
+
 def moisture_at(
     base: WorldBackbone,
     sources: tuple[FreshWater, FreshWater | None],
@@ -411,11 +494,11 @@ def moisture_at(
 ) -> NDArray[np.float64]:
     """Moisture in [0, 1] at N positions, see `proximity_at`."""
     near = proximity_at(base, sources, first, second, points)
-    return _moisture(climate(base, points), near)
+    return _moisture(climate(base, points), near, _drying(base, points))
 
 
-def _moisture(dampness: NDArray, near: NDArray) -> NDArray[np.float64]:
-    return np.clip(dampness + WATER_WEIGHT * near, 0, 1)
+def _moisture(dampness: NDArray, near: NDArray, drying: NDArray) -> NDArray[np.float64]:
+    return np.clip(dampness + WATER_WEIGHT * near - drying, 0, 1)
 
 
 def wetland_shore(
@@ -539,7 +622,7 @@ def region_layers(
         points = kept["carrier"][rows].reshape(-1, kept["carrier"].shape[-1])
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near)
+        value = _moisture(dampness, near, _drying(base, points))
         snow = snow_at(base, first.ravel(), second.ravel(), points)
         shore = wetland_shore(base, points, near, dampness)
         ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
@@ -643,7 +726,7 @@ def overview_layers(
         natural[dry] = _natural_slope_around(world, first[dry], second[dry])
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near)
+        value = _moisture(dampness, near, _drying(base, points))
         snow = snow_at(base, first, second, points)
         shore = wetland_shore(base, points, near, dampness)
         ids = classify(category[rows].ravel(), natural, snow, shore, value)
@@ -739,12 +822,24 @@ def _biome_metadata(metadata: dict) -> dict:
             "layer": MOISTURE_LAYER,
             "encoding": "uint8; moisture = value / 255",
             "method": (
-                "climate + water_weight * max(0, 1 - d / water_reach_m) ** 2, clipped to [0, 1]; "
+                "climate + water_weight * max(0, 1 - d / water_reach_m) ** 2 - dryness.weight * "
+                "(dryness - its world mean over land), clipped to [0, 1]; "
                 "d is the carrier distance to lake or river water; water finer than the backbone "
                 "fades out within 1 m of an overview anchor; river courses are cut at the sea"
             ),
             "water_reach_m": WATER_REACH_M,
             "water_weight": WATER_WEIGHT,
+            "dryness": {
+                "weight": DRYNESS_WEIGHT,
+                "method": (
+                    "cheapest way from the sea over the backbone cells and their eight neighbours; "
+                    "it costs its length plus climb_m for climbing the whole height range; "
+                    "min(1, cost / full_m) * min(1, world size / world_m), bilinear inside a cell"
+                ),
+                "climb_m": DRY_CLIMB_M,
+                "full_m": DRY_FULL_M,
+                "world_m": DRY_WORLD_M,
+            },
             "climate": {
                 "stream": CLIMATE_STREAM,
                 "method": "0.5 + weighted, turned 3D value noise at carrier points, within [0, 1]",
