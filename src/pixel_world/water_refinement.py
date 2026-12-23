@@ -793,6 +793,8 @@ def _anchor_conflicts(
     anchors, columns = _anchors_around(base, address, reach)
     scale = world.radius_m if world.geometry == "sphere" else 1.0
     near = np.zeros(len(starts), dtype=bool)
+    if not len(anchors):
+        return near
     for number, (a, b) in enumerate(zip(starts, ends, strict=True)):
         points = anchors
         if world.boundary == "wrap_x":
@@ -843,6 +845,8 @@ def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, shapes: tu
         vertices = list(shape.vertices)
         if _near_anchors(base, address, vertices, vertices[1:] + vertices[:1], 0.0).any():
             return False
+    if not len(anchors):
+        return True
     for part in (part for shape in shapes for part in shape.convex):
         corners = np.asarray(part, dtype=float)[:, : anchors.shape[1]]
         following = np.roll(corners, -1, axis=0)
@@ -1118,14 +1122,14 @@ def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
             total += (
                 2
                 * math.atan2(
-                    abs(float(np.dot(a, np.cross(q, r)))),
+                    float(np.dot(a, np.cross(q, r))),
                     1 + float(np.dot(a, q) + np.dot(q, r) + np.dot(r, a)),
                 )
                 * base.world.radius_m**2
             )
         else:
-            total += abs(float(np.cross(q - a, r - a)[2])) / 2
-    return total
+            total += float(np.cross(q - a, r - a)[2]) / 2
+    return abs(total)  # the signs make it right for an outline that is not convex, too
 
 
 def _new_lake_geometry(
@@ -1139,13 +1143,13 @@ def _new_lake_geometry(
     least = 1.05 * base.settings.min_lake_area_m2 / math.fsum(patch.local_areas_m2[list(group)])
     outline, parts = lake_shape(group, source, bank, least, rng)
 
-    def placed(points: list) -> tuple:
-        return tuple(flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position for u, v in points)
-
+    corners = {point for part in parts for point in part}
+    at = {(u, v): flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position for u, v in corners}
     level = float(patch.surfaces_m[source])
-    parts = tuple(placed(part) for part in parts)
-    shape = WaterFootprint(identity, "lake", placed(outline), level, parent.key, parts)
-    area = math.fsum(polygon_area(base, part) for part in parts)
+    rim = tuple(at[point] for point in outline)
+    parts = tuple(tuple(at[point] for point in part) for part in parts)
+    shape = WaterFootprint(identity, "lake", rim, level, parent.key, parts)
+    area = polygon_area(base, rim)
     # The outlet leaves from the last shore on the way from the source's centre to its port's side.
     address = patch.children[source].address
     u, v = _native(base, address, patch.children[source].outlet)

@@ -235,9 +235,9 @@ class WaterConditioner:
         high = vertices.max(axis=1) * self._scale + pad[:, None]
         cell = 1.0
         if len(low):
-            # Bins sized to the items: a fixed size would put a whole small world in one bin.
-            typical = float(np.median((high - low).max(axis=1)))
-            cell = max(cell, typical, float(max(abs(low).max(), abs(high).max())) / 2**19)
+            # Bins from the smallest item up: small lakes must not share the bins of a coarse sea.
+            smallest = float((high - low).max(axis=1).min())
+            cell = max(cell, smallest, float(max(abs(low).max(), abs(high).max())) / 2**19)
         return _Index(low, high, cell)
 
     def _build_rivers(self, rivers: list) -> None:
@@ -286,6 +286,7 @@ class WaterConditioner:
         # count. The diagonals are shared inside one water body, so they are no shore.
         pieces = []
         for shape, fine in shapes:
+            shore = set(shape.vertices)  # the parts of a fine lake also have corners inside it
             for part in shape.convex:
                 last = len(part) - 1
                 fan = [part]
@@ -294,16 +295,19 @@ class WaterConditioner:
                         [part[i] for i in (0, k, k + 1, min(k + 2, last))]
                         for k in range(1, last, 2)
                     ]
-                pieces += [(outline, shape, fine) for outline in fan]
-        corners = max((len(outline) for outline, _, _ in pieces), default=3)
+                pieces += [(outline, shape, fine, shore) for outline in fan]
+        corners = max((len(outline) for outline, *_ in pieces), default=3)
         vertices = np.zeros((len(pieces), corners, dimensions))
-        for i, (outline, _, _) in enumerate(pieces):
+        rim = np.zeros((len(pieces), corners), dtype=bool)
+        for i, (outline, _, _, shore) in enumerate(pieces):
             points = np.asarray(outline, dtype=float)[:, :dimensions].copy()
             if self._radius is None:
                 self._continuous(points[:, 0])
             vertices[i, : len(points)] = points
             vertices[i, len(points) :] = points[-1]
-        shapes = [(shape, fine) for _, shape, fine in pieces]
+            rim[i, : len(points)] = [corner in shore for corner in outline]
+            rim[i, len(points) :] = rim[i, len(points) - 1]
+        shapes = [(shape, fine) for _, shape, fine, _ in pieces]
         surface = np.asarray([s.surface_m for s, _ in shapes], dtype=float)
         if (self._bed(surface) < 0).any():
             raise ValueError("sea or lake surface is too low to encode a submerged bed")
@@ -333,10 +337,15 @@ class WaterConditioner:
         self._offsets = offsets * sign[:, None]
         self._centres = centre[:, 0]
         self._polygon_index = self._box_index(vertices, bulge + _SNUG_M)
-        self._build_shores(vertices, following, sign, centre)
+        self._build_shores(vertices, following, sign, centre, rim[items])
 
     def _build_shores(
-        self, vertices: NDArray, following: NDArray, sign: NDArray, centre: NDArray
+        self,
+        vertices: NDArray,
+        following: NDArray,
+        sign: NDArray,
+        centre: NDArray,
+        rim: NDArray,
     ) -> None:
         """Index the edges banks can be measured from: those not shared inside one water body.
 
@@ -347,7 +356,7 @@ class WaterConditioner:
         real = (vertices != following).any(axis=2)
         depth = (_dot(self._normals, centre) - self._offsets) * self._scale
         solid = real.any(axis=1) & _every((depth > _SNUG_M) | ~real)
-        keep = real.copy()
+        keep = real & rim & np.roll(rim, -1, axis=1)
         keep[:, 0] |= ~real.any(axis=1)  # a collapsed polygon still has a bank around its point
         forward = (sign > 0)[:, None, None]
         a = np.where(forward, vertices, following).reshape(count * corners, vertices.shape[2])

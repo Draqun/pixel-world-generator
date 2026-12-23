@@ -13,9 +13,11 @@ from pixel_world.noise import value_noise
 
 _FINE = 8  # lattice squares across a child cell
 _ROUNDS = 128  # of relaxation; enough to round a shore over the whole patch
-_SHARE, _SHARE_SMALL = 0.4, 0.12  # covered of the cells: the first, plus the second for one cell
-_WAVE = 0.7  # longest noise wave in square roots of the lake's cell count
+_SHARE, _SHARE_SMALL = 0.34, 0.06  # covered of the cells: the first, plus the second for one cell
+_WAVE = 0.65  # longest noise wave in square roots of the lake's cell count
+_WIGGLE = 1.1  # logarithm of the strongest change the longest wave makes to the depth
 _LIFT = 1.4  # depth at the outlet cell's centre against the likely shore
+_LAP = 1 / 64  # lattice squares; far less than the 0.3 a shore keeps from a wet point
 _GRID = 4096  # positions are fractions of a child over this, so they are exact on every level
 
 
@@ -74,11 +76,11 @@ def lake_shape(
         scale = 2**octave
         if wave / scale >= 0.4:
             noise += value_noise((x * scale / wave, y * scale / wave), salt, None) / scale
-    value = _bowl(inside) * np.exp(noise)
+    value = _bowl(inside) * np.exp(_WIGGLE * noise)
     share = max(_SHARE + _SHARE_SMALL / math.sqrt(len(group)), least)
     count = min(math.ceil(share * len(group) * _FINE**2), int(inside.sum()))
     middle = tuple(_FINE * (v + 1) + _FINE // 2 for v in divmod(source, 4))
-    # Deepen the outlet cell to a common depth, or a lake with its outlet in a corner fills every cell.
+    # Deepen the outlet cell, or a lake with its outlet in a corner would fill every cell.
     lift = _LIFT * float(np.sort(value[inside])[-count]) / value[middle]
     if lift > 1:
         away = np.hypot(y - y[middle], x - x[middle])
@@ -102,9 +104,6 @@ def lake_shape(
     for i, k in np.argwhere(corners.any(axis=-1)).tolist():
         ring = ((i, k), (i, k + 1), (i + 1, k + 1), (i + 1, k))
         if full[i, k]:
-            if not full[i, k - 1]:  # one part per run of whole squares
-                end = k + int(np.argmin(full[i, k:]))
-                parts.append([place(p) for p in ((i, k), (i, end), (i + 1, end), (i + 1, k))])
             continue
         # Start behind a dry corner; each stretch of wet corners is one convex part.
         first = next(n for n in range(4) if not corners[i, k, n])
@@ -119,6 +118,17 @@ def lake_shape(
                 following[part[-1]] = part[0]
                 parts.append(part)
                 part = []
+    # Whole squares join into the largest aligned blocks: few parts, none of them long and thin.
+    # A block laps over its neighbours, or rounding could open a slit at their corners along it.
+    size = 2 * _FINE
+    while size:
+        blocks = full.reshape(len(full) // size, size, -1, size).all(axis=(1, 3))
+        for i, k in (np.argwhere(blocks) * size).tolist():
+            full[i : i + size, k : k + size] = False
+            top, left, low, right = i - _LAP, k - _LAP, i + size + _LAP, k + size + _LAP
+            block = ((top, left), (top, right), (low, right), (low, left))
+            parts.append([place(p) for p in block])
+        size //= 2
     outline = [min(following)]
     while (point := following[outline[-1]]) != outline[0]:
         outline.append(point)
