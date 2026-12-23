@@ -36,7 +36,9 @@ with the same `heightmap.png` bytes, `water.png`, `water.json`, `water-preview.p
 generation. `world-select` needs no image and behaves the same with either variant.
 
 Selection uses the saved thresholds on backbone features only: every modelled sea and lakes by
-`major_lake_area_m2` (1 km²). Rivers and wide world outlets are selected relative to the world, in
+`major_lake_area_m2` (1 km²) with the area of their saved outline, which is also the `area_m2` they
+are recorded with; the drawn, displaced outline encloses a somewhat different area (0.83 to 1.08
+times it for 37 listed lakes). Rivers and wide world outlets are selected relative to the world, in
 mean backbone cell areas:
 
 - a river drains at least `major_river_cells` (8) cells and at least `min_river_area_m2`,
@@ -69,9 +71,11 @@ The geometry is the displaced geometry of [Natural shapes](#natural-shapes), so 
 regional rasters put the water. A sea or lake is a list of outline rings read with the even-odd
 rule: a ring inside another one bounds a hole. Lines and rings are densified until they are within
 `geometry_tolerance_m` (a quarter of an overview pixel, about 10 km on an Earth-sized world and
-8 m on a 16 km one) of the water they outline. On a wrapped world x is continuous along a ring or
-line and can leave the world; reduce it modulo the width. An export whose geometry would exceed
-1,048,576 vertices fails. The format name is `major-water-overview-v2`.
+8 m on a 16 km one) of the water they outline. `wrap_rule` says how coordinates wrap. On a wrapped
+flat world x is continuous along a ring or line and can leave the world; reduce it modulo the width.
+On a sphere longitude stays in [-180, 180) and jumps at the antimeridian; take the short arc. An
+export whose geometry would exceed 1,048,576 vertices fails. The format name is
+`major-water-overview-v2`.
 
 Known limits. The numbers were measured with default settings and seeds 42, 7, 1 and 2:
 
@@ -95,9 +99,11 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
 - In 1 m regions of the same worlds (seeds 42 and 7, ten random windows along shown rivers each)
   0.5–46% of the water pixels bordering dry ground stand more than 1 m above it, at most 9.4 m. In
   the windows around the worst backbone points the step reaches 10.2 m.
+- Where overview pixels are 3.5 m or less apart (worlds up to about 1.8 km at the default
+  resolution) there is no finer water at all, see [Overview anchors](#overview-anchors).
 - Small islands and peninsulas carry only a few short river systems (4–10 on a 16 or 256 km
   island).
-- For seeds 42 and 7 the Earth-sized `water.json` is 2 to 3 MB and the 4,000 km flat examples
+- For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
 
 ## Definition and publication boundary

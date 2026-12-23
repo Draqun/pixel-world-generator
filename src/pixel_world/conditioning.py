@@ -275,14 +275,27 @@ class WaterConditioner:
     def _build_polygons(self, shapes: list) -> None:
         """Convex sea and lake polygons: inside them is wet."""
         dimensions = 2 if self._radius is None else 3
-        corners = max((len(s.vertices) for s, _ in shapes), default=3)
-        vertices = np.zeros((len(shapes), corners, dimensions))
-        for i, (shape, _) in enumerate(shapes):
-            points = np.asarray(shape.vertices, dtype=float)[:, :dimensions].copy()
+        # A fan of quadrilaterals: one rounded lake must not pad every polygon to its corner
+        # count. The diagonals are shared inside one water body, so they are no shore.
+        pieces = []
+        for shape, fine in shapes:
+            last = len(shape.vertices) - 1
+            fan = [(shape.vertices, shape, fine)]
+            if last > 3:
+                fan = [
+                    ([shape.vertices[i] for i in (0, k, k + 1, min(k + 2, last))], shape, fine)
+                    for k in range(1, last, 2)
+                ]
+            pieces += fan
+        corners = max((len(outline) for outline, _, _ in pieces), default=3)
+        vertices = np.zeros((len(pieces), corners, dimensions))
+        for i, (outline, _, _) in enumerate(pieces):
+            points = np.asarray(outline, dtype=float)[:, :dimensions].copy()
             if self._radius is None:
                 self._continuous(points[:, 0])
             vertices[i, : len(points)] = points
             vertices[i, len(points) :] = points[-1]
+        shapes = [(shape, fine) for _, shape, fine in pieces]
         surface = np.asarray([s.surface_m for s, _ in shapes], dtype=float)
         if (self._bed(surface) < 0).any():
             raise ValueError("sea or lake surface is too low to encode a submerged bed")
@@ -362,18 +375,21 @@ class WaterConditioner:
         self,
         points: NDArray,
         ends: NDArray,
-        t: NDArray,
+        fraction: NDArray,
         distance: NDArray,
         half_width: NDArray,
         x: NDArray,
         y: NDArray,
     ) -> None:
-        """Count as on the course what lies within _MIN_HALF_M of it in the world."""
+        """Count as on the course what lies within _MIN_HALF_M of it in the world.
+
+        `fraction` places the nearest point along the chord from end to end.
+        """
         thin = np.flatnonzero((distance > half_width) & (distance < _MIN_HALF_M * _MAX_STRETCH))
         if not thin.size:
             return
         a, b = ends[thin, 0], ends[thin, 1]
-        nearest = a + t[thin, None] * (b - a)
+        nearest = a + fraction[thin, None] * (b - a)
         if self._radius is not None:
             nearest = _unit(nearest)
         away = _unit(points[thin] - nearest)
@@ -390,14 +406,14 @@ class WaterConditioner:
             a, b = self._ends[item, 0], self._ends[item, 1]
             distance, from_a, to_b = _closest(points[sample], a, b, self._radius)
             near = distance < self._reach[item]
-            sample, item = sample[near], item[near]
-            weight = from_a[near] * self._weights[item, 1]
-            t = weight / (weight + to_b[near] * self._weights[item, 0])
+            sample, item, from_a, to_b = sample[near], item[near], from_a[near], to_b[near]
+            weight = from_a * self._weights[item, 1]
+            t = weight / (weight + to_b * self._weights[item, 0])
             distance = distance[near]
             self._widen(
                 points[sample],
                 self._ends[item],
-                t,
+                from_a / (from_a + to_b),  # t is gnomonic: for the surface, not the nearest point
                 distance,
                 self._half_width[item],
                 x[sample],

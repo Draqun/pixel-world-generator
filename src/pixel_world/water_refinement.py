@@ -648,7 +648,9 @@ def _channel_preserves_inlets(
 
 MIN_HALF_M = 0.75  # in the world; above half a pixel diagonal, so a course wets an unbroken line
 _REACH_STRETCH = 8.0  # carrier metres per real metre around an anchor, at most
-_anchor_cache: list = [None, None, {}]  # the backbone, its displacement, anchors per cell
+_ANCHORS_ACROSS = 8  # overview spacings across the cell whose anchors its descendants share
+_ANCHORS_KEPT = 1 << 17  # positions held at once, some 10 MB
+_anchor_cache: list = [None, None, {}, 0]  # backbone, its displacement, anchors per cell, count
 
 
 def _anchors_too_dense(base: WorldBackbone) -> bool:
@@ -706,16 +708,35 @@ def _anchor_positions(base: WorldBackbone, boundary: NDArray, pad_m: float) -> t
     return x, y
 
 
+def _anchor_cell(base: WorldBackbone, address: CellAddress) -> CellAddress:
+    """The deepest ancestor, or the cell itself, about _ANCHORS_ACROSS overview spacings across."""
+    world = base.world
+    rows, columns = overview_shape(world)
+    if world.geometry == "sphere":
+        spacing = math.pi * world.radius_m / rows
+        size = math.pi / 2 * world.radius_m / base.mesh.layout.columns
+    else:
+        spacing = max(world.width_m / columns, world.height_m / rows)
+        size = max(world.width_m, world.height_m) / base.mesh.layout.columns
+    level = 0
+    while level < address.level and size / 4**level > _ANCHORS_ACROSS * spacing:
+        level += 1
+    shift = 4 ** (address.level - level)
+    return CellAddress(address.face, level, address.x // shift, address.y // shift)
+
+
 def _anchors_around(base: WorldBackbone, address: CellAddress, reach_m: float) -> tuple:
     """Overview anchors that can lie within reach_m of a cell: carrier points and their stretch.
 
     Anchors are fixed real positions, water lives on the carrier. The box of the cell's inverse
-    image picks the candidates, which are then carried forward, so distances are exact.
+    image picks the candidates, which are then carried forward, so distances are exact. Small
+    cells share the candidates of the ancestor that is a few overview spacings across.
     """
     if _anchor_cache[0] is not base:
-        _anchor_cache[:] = base, Displacement(base), {}
+        _anchor_cache[:] = base, Displacement(base), {}, 0
     moved, cache = _anchor_cache[1], _anchor_cache[2]
-    key = address, math.ceil(reach_m)
+    address = _anchor_cell(base, address)
+    key = address, 2 ** math.ceil(math.log2(max(reach_m, 16.0)))  # few reaches share an entry
     if key not in cache:
         steps = [i / 16 for i in range(16)]
         rim = [(t, 0.0) for t in steps] + [(1.0, t) for t in steps]
@@ -723,7 +744,7 @@ def _anchors_around(base: WorldBackbone, address: CellAddress, reach_m: float) -
         ring = np.asarray([flow_port(base, address, u, v, 0.0, 0.0).position for u, v in rim])
         if base.world.geometry == "flat":
             ring = ring[:, :2]
-        ring = moved.real(ring, 0.1)
+        ring = moved.real(ring, 1.0)  # far below the padding
         step = ring - np.roll(ring, 1, axis=0)
         if base.world.boundary == "wrap_x":
             step[:, 0] -= np.rint(step[:, 0] / base.world.width_m) * base.world.width_m
@@ -732,6 +753,10 @@ def _anchors_around(base: WorldBackbone, address: CellAddress, reach_m: float) -
         pad = float(np.linalg.norm(step, axis=1).max()) * scale / 2 + 4 * key[1]
         first, second = (v.ravel() for v in _anchor_positions(base, ring, pad))
         points = moved.carrier(first, second)
+        if _anchor_cache[3] + len(points) > _ANCHORS_KEPT:
+            cache.clear()
+            _anchor_cache[3] = 0
+        _anchor_cache[3] += len(points)
         cache[key] = points, moved.columns(first, second, points)
     return cache[key]
 
@@ -1075,7 +1100,7 @@ def _route_channel(
     return None
 
 
-def _polygon_area(base: WorldBackbone, vertices: tuple) -> float:
+def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
     a, *others = map(np.asarray, vertices)
     total = 0.0
     for q, r in zip(others[:-1], others[1:], strict=True):
@@ -1144,7 +1169,7 @@ def _new_lake_geometry(
             flow_port(base, address, u, v, 0.0, 0.0).position
             for u, v in _lake_outline(members, j, bank)
         )
-        area += _polygon_area(base, vertices)
+        area += polygon_area(base, vertices)
         shapes.append(
             WaterFootprint(
                 identity, "lake", vertices, float(patch.surfaces_m[j]), patch.parent.address.key

@@ -318,7 +318,8 @@ An absolute river threshold is not selective: one backbone cell of a large world
 1,000 km². A river is major when it drains at least 8 mean backbone cells and at least the minimum
 river area, and belongs to a system whose mouth drains at least 24 cells. Main stems of at least
 48 cells, or six times the river threshold where the minimum river area is larger, use a two-pixel
-symbol. These are presentation rules and never change terrain.
+symbol. A lake is shown from 1 km² of its saved outline, the measure finer lakes use, not of the
+cells that drain into it. These are presentation rules and never change terrain.
 
 Keep `overview/` and coverage ID `overview` for terrain-only output. Major presentation uses
 `overview-major/` and ID `overview-major`, with the same heightmap.png bytes and coordinate

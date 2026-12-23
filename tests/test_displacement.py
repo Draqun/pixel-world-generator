@@ -52,13 +52,14 @@ def gap_m(world, a, b):
 
 
 @pytest.mark.parametrize(
-    "kind,changes",
-    [(kind, {}) for kind in WORLDS]
+    "kind,changes,resolution",
+    [(kind, {}, 64) for kind in WORLDS]
     # So narrow that the lattice around it is far finer than the backbone cells.
-    + [("wrap_x", {"width_m": 4000.0, "height_m": 64_000.0})],
+    + [("wrap_x", {"width_m": 4000.0, "height_m": 64_000.0}, n) for n in (64, 2)],
 )
-def test_displacement_keeps_orientation_and_has_an_inverse(kind, changes):
-    world = make(kind, **changes)
+def test_displacement_keeps_orientation_and_has_an_inverse(kind, changes, resolution):
+    settings = replace(SETTINGS, backbone_resolution=resolution)
+    world = replace(make(kind, **changes), hydrology=settings)
     d = moved(world)
     first, second = samples(world)
     points = d.points(first, second)
@@ -222,6 +223,56 @@ def test_without_the_width_floor_thin_rivers_break_up(monkeypatch):
     assert components(conditioner.sample(x, y)[0] == 3) > 1
 
 
+def test_thin_rivers_on_a_sphere_are_wet_within_the_floor_of_their_course():
+    world = make("sphere", seed=3, radius_m=50_000.0)
+    base, cells = water_model(world)
+    d = Displacement(base)
+    region = Region(-96, -96, 192, 192, -135.59812311368898, -20.550375465956833)
+    water = query_water(base, water_windows(world, base, region), cells)
+    thin = [f for f in water.features if f.kind == "river" and 0 < f.width_m < 1.5]
+    assert thin
+    beside = []
+    for river in thin:
+        ends = conditioning._directions(*np.array(river.geometry).T)
+        t = np.linspace(0.05, 0.95, 200)[:, None]
+        for a, b in zip(ends[:-1], ends[1:], strict=True):
+            course = a + t * (b - a)
+            course = d.real(course / np.linalg.norm(course, axis=1)[:, None])
+            ahead = np.gradient(course, axis=0)
+            side = np.cross(course, ahead)
+            side /= np.linalg.norm(side, axis=1)[:, None]
+            step = 0.6 / world.radius_m * side
+            beside += [course + step, course - step]
+    lon, lat = d.positions(np.concatenate(beside))
+    conditioner = WaterConditioner(base, water, cells)
+    category, surface = conditioner.sample(lon, lat)
+    assert (category > 0).all()
+    # The terrain pass measures to the same nearest point: the bed there is under water.
+    bed = conditioner.apply(lon, lat, np.ones(category.shape)) * world.height_range_m
+    assert (world.height_min_m + bed < surface).all()
+
+
+def test_a_turning_river_is_bent_towards_its_chord(monkeypatch):
+    monkeypatch.setattr(Displacement, "_octave", lambda self, points, length, salt: points)
+    base = water_model(make("bounded"))[0]
+    d = Displacement(base)
+    rivers = [f for f in base.features if f.kind == "river" and f.width_m > 0]
+    turned = 0
+    for out in rivers:
+        centre, after = np.array(out.geometry)[:2, :2]
+        inflows = [f for f in rivers if np.allclose(f.geometry[-1][:2], centre)]
+        if not inflows:
+            continue
+        before = np.array(max(inflows, key=lambda f: f.area_m2).geometry[-2][:2])
+        if (before - centre) @ (after - centre) != 0:
+            continue  # straight
+        chord = (before + after) / 2
+        gap = np.linalg.norm(d.real(centre[None])[0] - chord)
+        assert gap < 0.7 * np.linalg.norm(centre - chord)
+        turned += 1
+    assert turned
+
+
 def test_region_and_overview_agree_at_anchors():
     world = make("bounded", width_m=15872.0, height_m=15872.0)  # anchors on 1 m pixel centres
     overview = generate_overview(world)
@@ -348,7 +399,7 @@ def test_fine_lakes_are_convex_outlines_that_meet_the_threshold_with_their_final
     lakes = [f for f in water.features if f.kind == "lake" and f.feature_id not in coarse]
     assert lakes
     for lake in lakes:
-        area, corners = 0.0, []
+        area, corners = 0.0, []  # distinct corners of each outline
         for shape in water.footprints:
             if shape.feature_id != lake.feature_id:
                 continue
@@ -356,7 +407,7 @@ def test_fine_lakes_are_convex_outlines_that_meet_the_threshold_with_their_final
             edges = np.stack((np.roll(x, -1) - x, np.roll(y, -1) - y))
             turns = edges[0] * np.roll(edges[1], -1) - edges[1] * np.roll(edges[0], -1)
             assert (turns >= -1e-6).all() or (turns <= 1e-6).all()
-            corners.append(len(x))
+            corners.append(len(np.unique(np.round(np.stack((x, y), axis=1), 6), axis=0)))
             area += abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
         assert area == pytest.approx(lake.area_m2) and area >= SETTINGS.min_lake_area_m2
         assert max(corners) > 4  # rounded, not the child rectangles

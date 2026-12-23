@@ -15,6 +15,7 @@ from pixel_world.displacement import Displacement
 from pixel_world.overview import generate_overview, overview_shape, world_to_overview
 from pixel_world.png import read_png
 from pixel_world.regional import Region
+from pixel_world.water_refinement import polygon_area
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_overview_water import (
     _line_pixels,
@@ -105,6 +106,30 @@ def pixel(world, position):
     return min(int(row), rows - 1), min(column, columns - 1)
 
 
+def test_lakes_are_thresholded_and_recorded_with_the_area_of_their_outline():
+    base, cells = water_model(make("bounded"))
+    areas = {}
+    for cell in cells:
+        for shape in cell.footprints:
+            if shape.kind == "lake":
+                x, y = np.asarray(shape.vertices)[:, :2].T
+                area = abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+                areas[shape.feature_id] = areas.get(shape.feature_id, 0.0) + area
+    lake, outline, drained = next(
+        (f.feature_id, areas[f.feature_id], f.area_m2)
+        for cell in cells
+        for f in cell.inherited
+        if f.kind == "lake" and areas.get(f.feature_id, f.area_m2) < 0.99 * f.area_m2
+    )
+    # A threshold between the two areas leaves the lake out; one below the outline keeps it.
+    for threshold, listed in (((outline + drained) / 2, False), (0.999 * outline, True)):
+        world = make("bounded", major_lake_area_m2=threshold)
+        document = overview_water_document(world, major_water(world))
+        records = {record["id"]: record for record in document["features"]}
+        assert (lake in records) == listed
+    assert records[lake]["area_m2"] == pytest.approx(outline)
+
+
 @pytest.mark.parametrize("topology", TOPOLOGIES)
 def test_thresholds_filter_presentation_and_never_leave_dangling_references(topology):
     world = make(topology)
@@ -121,7 +146,13 @@ def test_thresholds_filter_presentation_and_never_leave_dangling_references(topo
         if feature.kind == "sea":
             assert key in shown
         elif feature.kind == "lake":
-            assert (key in shown) == (feature.area_m2 >= settings.major_lake_area_m2)
+            outline = sum(
+                polygon_area(base, s.vertices)
+                for cell in cells
+                for s in cell.footprints
+                if s.feature_id == key
+            )
+            assert (key in shown) == (outline >= settings.major_lake_area_m2)
         elif feature.width_m > 0:
             assert (key in shown) == (feature.area_m2 >= river_area)
 

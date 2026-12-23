@@ -13,7 +13,7 @@ from numpy.typing import NDArray
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.displacement import Displacement
 from pixel_world.overview import overview_shape
-from pixel_world.water_refinement import WaterFootprint
+from pixel_world.water_refinement import WaterFootprint, polygon_area
 from pixel_world.world import WorldDefinition
 from pixel_world.world_water import LIMITS, WaterFeature, WorldBackbone
 
@@ -100,6 +100,18 @@ def major_water(world: WorldDefinition) -> MajorWater:
     limits, mouths = river_thresholds(base), _mouth_areas(base)
     river_area = limits["major_river_drainage_area_m2"]
     system_area = limits["major_system_drainage_area_m2"]
+    # A lake counts, and is recorded, with the area of its saved outline, as a finer lake does,
+    # not with that of the backbone cells that drain into it.
+    outlines = {}
+    for cell in cells:
+        for shape in cell.footprints:
+            if shape.kind == "lake":
+                area = polygon_area(base, shape.vertices)
+                outlines[shape.feature_id] = outlines.get(shape.feature_id, 0.0) + area
+    physical = {
+        key: replace(f, area_m2=outlines.get(key, 0.0)) if f.kind == "lake" else f
+        for key, f in physical.items()
+    }
     chosen, omitted = set(), {"lake": 0, "river": 0}
     for key, feature in sorted(physical.items()):
         if feature.kind == "sea":
@@ -487,6 +499,14 @@ def _exported(world: WorldDefinition, moved: Displacement, paths: list) -> list[
     return result
 
 
+def _wrap_rule(world: WorldDefinition) -> str:
+    if world.geometry == "sphere":
+        return "longitude stays in [-180, 180) and jumps at the antimeridian; take the short arc"
+    if world.boundary == "wrap_x":
+        return "x is continuous along a ring or line and may leave the world; wrap it"
+    return "no coordinate wraps"
+
+
 def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
     """The water.json payload: canonical features in world coordinates and SI units."""
     base, _ = water_model(world)
@@ -581,7 +601,7 @@ def overview_water_document(world: WorldDefinition, major: MajorWater) -> dict:
         },
         "edges": "great-circle arcs" if sphere else "straight",
         "polygons_rule": "outline rings, even-odd: a ring inside another one bounds a hole",
-        "wrap_rule": "x is continuous along a ring or line and may leave the world; wrap it",
+        "wrap_rule": _wrap_rule(world),
         "geometry_tolerance_m": geometry_tolerance_m(world),
         "drainage": "model-estimated areas, not exact metre-scale catchments",
         "status": "estimated and generalised major water",
