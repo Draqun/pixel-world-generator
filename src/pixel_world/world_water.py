@@ -235,10 +235,10 @@ def solve_backbone(
     """Route a whole bounded graph; only actual world outlets seed priority-flood.
 
     `draws` holds two uniform values per cell. With them a cell picks its receiver among all
-    lower neighbours in proportion to their drop, so on square cells a slope that runs at an
-    angle to the grid gives a path at that angle in the long run (near cube corners, where cells
-    are skewed, the path can be up to 29.5 degrees off), and equal levels flood in no preferred
-    direction.
+    lower neighbours in proportion to their drop times the square root of the area each has gathered
+    so far, from cells that flooded later. The drop makes a path follow a slope that runs at an
+    angle to the grid; the area makes it join a river beside it, or even slopes would carry parallel
+    rivers one cell apart. Equal levels flood in no preferred direction.
     """
     finite(sea_level_m, "sea_level_m")
     ground = np.asarray(ground_m)
@@ -295,12 +295,15 @@ def solve_backbone(
     rank = np.empty(size, dtype=np.int64)
     rank[order] = np.arange(size)
     if draws is not None:
-        for i in order:
+        gathered = mesh.areas_m2.copy()
+        for i in reversed(order):  # every source comes before its receiver
             # Flooded earlier and strictly lower: no cycle, and no surface or sill changes.
             lower = [j for j in mesh.neighbours[i] if rank[j] < rank[i] and surface[j] < surface[i]]
             if targets[i] >= 0 and lower:
-                drop = np.cumsum(surface[i] - surface[lower])
-                targets[i] = lower[int(np.searchsorted(drop, draws[0][i] * drop[-1], side="right"))]
+                pull = np.cumsum((surface[i] - surface[lower]) * np.sqrt(gathered[lower]))
+                targets[i] = lower[int(np.searchsorted(pull, draws[0][i] * pull[-1], side="right"))]
+            if targets[i] >= 0:
+                gathered[targets[i]] += gathered[i]
     lake = np.zeros(size, dtype=bool)
     lake_groups = []
     # Shallower depressions are crossed by rivers instead; fine lakes keep min_lake_depth_m.

@@ -24,7 +24,9 @@ from pixel_world.smoothing import smoothing_lattice
 from pixel_world.world import DISPLACEMENT
 from pixel_world.world_water import FACE_ORDER, WorldBackbone
 
-_ITERATIONS = 64  # fixed, so an inverse never depends on what else is in its batch
+# Fixed, so an inverse never depends on what else is in its batch. A step keeps up to 0.82 of the
+# error of a bend cut, which leaves under a millimetre on the largest worlds.
+_ITERATIONS = 128
 # Of an inverse that stops point by point. A step can keep up to 0.9 of the error (see world.py).
 _INVERSE_ITERATIONS = 200
 _BATCH = 16_384  # small enough for the noise temporaries to stay in cache
@@ -40,7 +42,8 @@ def _smooth(t: NDArray) -> NDArray:
 def _bend_shifts(base: WorldBackbone, share: float) -> NDArray[np.float64]:
     """Per cell, in half-cell units: how far a turning river's centre moves towards its chord.
 
-    The turn is the one between the outlet and the largest channel flowing in.
+    The turn is the one between the outlet and the largest channel flowing in. Where a larger side
+    river joins a straight reach, the centre moves as far downstream, so the two meet at a slant.
     """
     mesh, drainage = base.mesh, base.drainage
     index = {cell_id: i for i, cell_id in enumerate(mesh.cell_ids)}
@@ -52,17 +55,22 @@ def _bend_shifts(base: WorldBackbone, share: float) -> NDArray[np.float64]:
         ),
         key=lambda i: (-drainage.accumulation_m2[i], mesh.cell_ids[i]),
     )
-    inflow = {}
+    least = DISPLACEMENT["smoothing"]["min_cells"] * mesh.areas_m2.mean()
+    inflow, joined = {}, set()
     for i in channels:
-        inflow.setdefault(int(drainage.targets[i]), i)  # the first is the largest
+        target = int(drainage.targets[i])
+        if inflow.setdefault(target, i) != i and drainage.accumulation_m2[i] >= least:
+            joined.add(target)  # the first is the largest, the others are side rivers
     shifts = np.zeros((len(mesh.cell_ids), 2))
     for i in channels:
         if i not in inflow or drainage.outlet_ports[i] < 0:
             continue
         into = _EDGES[np.flatnonzero(mesh.edge_neighbours[i] == inflow[i])[0]]
         out = _EDGES[np.flatnonzero(mesh.edge_vertices[i] == drainage.outlet_ports[i])[0]]
-        if into @ out == 0:  # a straight reach has its ports opposite each other
+        if into @ out == 0:  # the reach turns
             shifts[i] = share * (into + out) / 2
+        elif i in joined:  # straight, with its ports opposite each other
+            shifts[i] = share * out / math.sqrt(2)
     return shifts
 
 
