@@ -15,8 +15,10 @@ Measured on seeds 42 and 7 with default settings (400 m height range, sea at 80 
 
 - The highest land on 16 world samples is 0.58 of the height range (152 m above sea), and 0.46 with
   hydrology. A snow rule at 0.8 never fires. A "below 0.35" wetland rule covers 57% to 100% of land.
-- Natural 1 m slopes reach about 26 degrees on 16 km worlds, 15 on a 4000 km world and 10 on an
-  Earth-sized one. Only carved river banks exceed 40 degrees (up to 71).
+- With generator 0.13.0 and seeds 42, 7 and 1, natural 1 m slopes reach at most 11.7 to 15.5 degrees
+  on 16 km worlds, 10.2 to 11.9 on 4000 km and 7.7 to 8.6 on Earth-sized ones; the 99.9th percentile
+  is 10.5, 8.4 and 6.1. Earlier maxima (26, 15 and 10) came from the anchor pattern of the old
+  terrain. Only carved river banks exceed 40 degrees (up to 71).
 - Moisture from water distance alone, `0.7 * exp(-d / 128 m) + 0.3 * noise`, makes 0.24% of dry
   land anchors of a 4000 km world forest.
 
@@ -50,16 +52,28 @@ distance transform and no noise sampled over the output array.
 
 ### Moisture
 
-`moisture = clip(climate + 0.4 * proximity - 0.35 * dryness, 0, 1)`
+`moisture = clip(climate + 0.4 * w - 0.5 * (dryness - mean), 0, 1)`
 
-`dryness` arrives with its own slice and is zero before that.
+`w = min(1, max(0, 1 + n)) * max(0, 1 - d / 128 m) ** (2 ** (1 - n))` off the water and 1 on it, where
+`n` is the noise of the wetland width (see Classification). With `n = 0` it is `proximity`. Without the
+noise, dry land had an even strip of forest along every river.
+
+`dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
+the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,
+already at weight 0.35). With it, the share of forest changes by 2 to 6 percent of the land, coasts get
+wetter and interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
+The wetland width follows the climate alone.
 
 - `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
   terrain detail: periodic on wrapped worlds, 3D on spheres. Two octaves span 4 and 16 cells of the
-  world's long axis (or cube-face edge), two more are 4096 m and 512 m. This gives climate regions
-  on the overview and forest patches in regions.
+  world's long axis (or cube-face edge), with weights 0.50 and 0.40. Five more are 4096, 512, 128, 32
+  and 8 m, with weights 0.04, 0.07, 0.04, 0.015 and 0.005. This gives climate regions on the overview
+  and patches with natural edges in regions. Each octave is turned out of the map's axes, so no
+  lattice shows. Overview samples are kilometres apart and see the short octaves as grain. With 0.34
+  for them, 13 to 17% of neighbouring overview pixels differed; hence only 0.17.
 - `proximity = max(0, 1 - d / 128 m) ** 2`, where `d` is the distance to the nearest lake or river
-  water. Sea is not fresh water. Dry lake outlet connections are not water.
+  water. Sea is not fresh water, and a river course ends at the shore although its
+  geometry runs on beneath the sea. Dry lake outlet connections are not water.
 - `d` is computed analytically from canonical geometry: river segments minus half the width, and
   lake polygons. Distances are carrier metres (great-circle on spheres), like bank widths, so they
   vary with the displacement. The reach of 128 m equals the context `query_water` already adds, so
@@ -80,6 +94,7 @@ world's long axis or a cube-face edge), built from its sea cells and cell height
 - `dryness = min(1, cost / 3500 km) * min(1, longest / 4000 km)`, where `longest` is the longer side
   of a flat world or the circumference of a sphere. Without the second factor, 60 m hills on a 16 km
   world made deserts (18% of its land cells above 0.75 on seed 7).
+- Ground below the sea level counts as sea level when climbing.
 - A world without sea gets 0 everywhere. Lakes do not count as sea.
 - Cell values are averaged at shared corners and interpolated bilinearly inside the cell, at the
   carrier position, as relief is. Shared corners make the field continuous across the wrap join and
@@ -109,9 +124,10 @@ hemisphere's snow line plus an offset:
 - line: 66.5 degrees, moved by 10 degrees with the season. Northern summer: north 76.5, south 56.5.
   Northern winter: north 56.5, south 76.5. Spring and autumn: 66.5 both;
 - offset: coordinate-keyed value noise on the unit direction from the stream `world.biomes.snow`,
-  within 6 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
+  within 10 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
   kilometres down to tens of metres make it ragged in 1 m regions. The edge is therefore never a
-  line of latitude. The offset does not depend on the season, so the edge keeps its shape and moves.
+  line of latitude. The offset is read where the edge lies in spring (the latitude minus the
+  shift of the line), so in every season the edge has the same shape at another latitude.
 
 `--season spring|summer|autumn|winter` uses northern-hemisphere names; spring is the default. It
 works only with `--biomes`. Flat worlds have no latitude and reject any other season. A season is a
@@ -139,10 +155,21 @@ IDs: 0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow. First match wins
 1. water: the physical water category of the position is not dry;
 2. rock: natural slope >= 15 degrees;
 3. snow: the seasonal snow rule above (spheres only);
-4. wetland: proximity >= 0.5625 (within 32 m of fresh water), moisture >= 0.6 and natural slope
-   <= 5 degrees;
+4. wetland: closer to fresh water than the local wetland width, moisture >= 0.6 and natural slope
+   <= 10 degrees (at 5 degrees the shore strip was speckled);
 5. forest: moisture >= 0.6;
 6. grassland.
+
+The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + n)`, at most 128 m, where `n`
+is value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
+`world.biomes.wetland`. A constant width looked like a tube around every river. Without the
+clamp to 64 m, up to 37% of the wettest places hit the limit of 128 m and showed its smooth outline;
+with it, about 1%.
+
+At 15 degrees rock covers at most 0.001% of the sampled dry land. The owner still has to choose
+between this and a lower limit. At the same area, a slope over 16 m gives connected patches where
+the 1 m slope gives scattered dashes; 7 degrees over 16 m covers up to 0.44% of 16 km worlds and
+nothing on large ones.
 
 The thresholds are versioned constants recorded in every biome metadata file. They are not part of
 the world definition, so `world.json`, world identity and model identity do not change.
@@ -156,21 +183,28 @@ the world definition, so `world.json`, world identity and model identity do not 
 - `world-overview --biomes` publishes `overview-biomes-<season>/` (heightmap, moisture, biome,
   preview, metadata, guide) and rewrites no other variant. Combining it with `--water major` is rejected.
   `biome.png` holds the category of each sample centre. Most rivers are far narrower than a pixel, so
-  only the preview draws the major-water symbols on top.
+  only the preview draws the major-water symbols on top. Above 128 m per pixel the preview also
+  shows the 3 x 3 majority of grassland against forest and wetland, and hides single water samples:
+  one sample stands for kilometres there and forest edges looked like speckle. `biome.png` keeps
+  every sample. The hillshade of the overview is per pixel, not per metre.
+- An overview sample equals the region pixel whose centre lies exactly on the anchor. The nearest
+  pixel of a default flat world is up to 0.7 m away; there heights differ by at most 0.134 m, moisture
+  by at most 64 of 255 (finer water counts as zero only at the anchor) and the biome in 2 of 60
+  sampled places on an Earth-sized world, none on smaller ones.
 - The overview has no `slope.png`: a one-metre slope at samples kilometres apart says nothing about
   the pixel.
 
 ## Risks / Trade-offs
 
-- [Rock is rare or absent on large worlds] Terrain there is smooth, and the detail fades to zero at
-  anchors, so a large-world overview shows no rock. Documented; terrain is not changed here.
+- [Rock is almost absent] Terrain is gentle, also on small worlds. Documented; terrain is not changed
+  here. See Classification for the open choice.
 - [Finer water has no moisture within 1 m of an anchor] A dot of at most 1 m radius can differ in
   category from its surroundings. Accepted, like the terrain taper.
 - [Moisture is an artistic proxy] Name it as such; claim no climate realism.
 - [Thresholds are first guesses] Tune them on the reference maps in the moisture and biome slices.
 - [Dryness constants were picked from four worlds] Review the before and after world maps in that
   slice.
-- [Seasonal shift of 10 degrees and 6 degree edge are guesses] Review them on the season maps.
+- [Seasonal shift of 10 degrees and 10 degree edge are guesses] Review them on the season maps.
 - [Cost] Natural slope needs terrain samples again. Measure and report time and memory per slice.
 - [Not measured] Distance to water on spheres, the noise-based climate field, the snow edge and the
   combined moisture and biome maps have no prototype.
