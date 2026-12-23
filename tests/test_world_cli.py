@@ -353,7 +353,14 @@ def test_readme_overview_water_examples_run(tmp_path):
 def test_world_help_lists_commands(capsys):
     assert main(["--help"]) == 0
     text = capsys.readouterr().out
-    for name in ("world-create", "world-info", "world-overview", "world-select", "region-export"):
+    for name in (
+        "world-create",
+        "world-info",
+        "world-overview",
+        "world-globe",
+        "world-select",
+        "region-export",
+    ):
         assert name in text
 
 

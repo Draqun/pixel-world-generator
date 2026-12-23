@@ -8,8 +8,8 @@ roadmaps. Show the listed files to the owner.
 
 Owner sees: `globe.png` of Earth 42 and Earth 7 with biomes.
 
-- [ ] 1.1 Add the pure orthographic drawing; verify the centre and pole samples against the source, the longitude wrap, continuity across a pole and repeat bytes.
-- [ ] 1.2 Add `world-globe` and `make world-globe` for the three overview kinds with metadata and guide; verify a missing or altered source, rejection of flat and wrapped worlds before any write, no changed existing file, and report time and memory.
+- [x] 1.1 Add the pure orthographic drawing; verify the centre and pole samples against the source, the longitude wrap, continuity across a pole and repeat bytes.
+- [x] 1.2 Add `world-globe` and `make world-globe` for the three overview kinds with metadata and guide; verify a missing or altered source, rejection of flat and wrapped worlds before any write, no changed existing file, and report time and memory.
 
 ## 2. Viewer (only if the owner allows HTML output)
 

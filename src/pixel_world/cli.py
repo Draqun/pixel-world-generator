@@ -71,6 +71,7 @@ app.command("generate")(generate_command)
 app.command()(world_cli.world_create)
 app.command()(world_cli.world_info)
 app.command()(world_cli.world_overview)
+app.command()(world_cli.world_globe)
 app.command()(world_cli.world_select)
 app.command()(world_cli.region_export)
 

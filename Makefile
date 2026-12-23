@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 export OPENSPEC_TELEMETRY := 0
 
-.PHONY: help setup generate interactive test lint fmt openspec status check changelog-check changelog-draft changelog-build release-check build water-benchmark overview-reference regional-reference water-world-reference world-create world-info world-overview world-select region-export
+.PHONY: help setup generate interactive test lint fmt openspec status check changelog-check changelog-draft changelog-build release-check build water-benchmark overview-reference regional-reference water-world-reference world-create world-info world-overview world-globe world-select region-export
 
 SIZE ?= 1024
 OUT ?= out
@@ -79,6 +79,10 @@ world-info: ## Resume and inspect project settings and coverage (PROJECT=path)
 world-overview: ## Export a project's optional overview (PROJECT=path)
 	$(if $(PROJECT),,$(error PROJECT is required))
 	uv run python -m pixel_world world-overview --project "$(PROJECT)" $(ARGS)
+
+world-globe: ## Draw a saved overview of a sphere as a globe (PROJECT=path ARGS="--biomes --lon 20")
+	$(if $(PROJECT),,$(error PROJECT is required))
+	uv run python -m pixel_world world-globe --project "$(PROJECT)" $(ARGS)
 
 world-select: ## Select an overview position (PROJECT=path ARGS="--overview-x 10.5 --overview-y 20.5")
 	$(if $(PROJECT),,$(error PROJECT is required))
