@@ -510,12 +510,33 @@ def test_default_planet_backbone_is_bounded_independently_of_physical_extent():
     )
 
 
+def test_rivers_on_an_even_slope_join_the_larger_one_beside_them():
+    settings = replace(enabled(), backbone_resolution=64)
+    mesh = water.backbone_mesh(replace(flat(), height_m=16000), settings)
+    x, y = (mesh.positions[:, :2] / 250).T
+    ground = 1000 - 10 * y - x  # one cell sideways falls a tenth of one cell down
+    size = len(ground)
+    stepped = {True: [], False: []}
+    for seed in range(4):
+        draws = np.random.default_rng(seed).random((2, size))
+        drainage = water.solve_backbone(mesh, ground, -1000.0, settings, draws=draws)
+        cells = drainage.accumulation_m2 / mesh.areas_m2
+        for i in np.flatnonzero(~mesh.boundary):
+            side, down = i + 1, i + mesh.layout.columns
+            sideways = drainage.targets[i] == side
+            rival = cells[side] - sideways * cells[i], cells[down] - (not sideways) * cells[i]
+            stepped[bool(rival[0] > 4 * rival[1])].append(sideways)
+    # In proportion to the drop alone both would be 1 in 11.
+    assert np.mean(stepped[True]) > 0.18
+    assert np.mean(stepped[False]) < 0.14
+
+
 @pytest.mark.parametrize("world", [flat(), flat(boundary="wrap_x"), sphere()])
 def test_receiver_draws_choose_the_way_down_and_nothing_else(world):
     settings = replace(enabled(), backbone_resolution=8)
     mesh = water.backbone_mesh(world, settings)
     size = len(mesh.cell_ids)
-    rng = np.random.default_rng(3)
+    rng = np.random.default_rng(4)
     ground = np.round(rng.uniform(0, 40, size))  # whole metres: slopes, pits and level ground
     draws = rng.random((2, size))
     plain = water.solve_backbone(mesh, ground, 2.0, settings)

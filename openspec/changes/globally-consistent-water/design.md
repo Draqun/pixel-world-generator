@@ -296,13 +296,20 @@ On a whole-world overview one backbone cell is only a few pixels, so displacemen
 not hide the grid. Two further steps do, to a large degree:
 
 - Receivers: a cell drains to one of its strictly lower neighbours that the flood reached earlier,
-  drawn from the `world.water.routing` stream in proportion to the drop. Paths stay acyclic and
-  surfaces, lakes and sills do not depend on the draw. Equal levels flood in random order.
+  drawn from the `world.water.routing` stream in proportion to the drop times the square root of the
+  area that neighbour already drains, sources first. Paths stay acyclic and surfaces, lakes and
+  sills do not depend on the draw. Equal levels flood in random order. Without the area, even slopes
+  carried parallel rivers one cell apart; the full area instead of its root gave more T-shaped joins
+  and more stretch.
 - Course smoothing: channels draining at least four cells are averaged along their path over
   several cells and get a small random bend from the `world.water.smoothing` stream. The result is an
   offset per half-cell vertex, interpolated by a quadratic B-spline. The difference between
   neighbouring offsets is limited so that the warp's Lipschitz constant is below 1 (0.88 flat, 0.90
   on a sphere), which makes it invertible. World edges and cube corners stay in place.
+- Joins: cells meet only across edges, so inflows arrive at 90 or 180 degrees. A larger side river is
+  smoothed towards the stem above the join, without a random bend there, and where the stem runs
+  straight the cell centre moves downstream as far as in a bend. The bend share is 0.75 instead of
+  0.8, which pays for the extra stretch.
 
 The two only work together: receivers alone leave steps on the grid (axis share 50% on an
 Earth-sized world), smoothing alone leaves parallel combs. Stronger smoothing lowers the axis share
@@ -314,7 +321,7 @@ Two other cures for straight courses were rejected. A finer backbone at 128 cell
 times as long for the 4000 km overview (5.8 s against 2.3 s) with a `water.json` 4 times as large,
 and the Earth sphere exceeded the ocean vertex budget. Diagonal (8-way) routing would need corner
 ports shared by four cells and a rule against crossing diagonals in the refinement, so the 4-way
-backbone stays; some parallel rivers one cell apart on even slopes and right-angle joins remain a
+backbone stays; some parallel rivers a few cells apart on even slopes and T-shaped joins remain a
 known limit.
 
 ### 6. Export interfaces and products
