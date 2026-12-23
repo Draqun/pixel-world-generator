@@ -118,11 +118,13 @@ the same water query, and counts against no sample budget; it changes no other r
 `moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2, 0, 1)`. It is an artistic proxy, not a
 climate simulation, and depends on the world and the position only.
 
-- `climate` is 0.5 plus five octaves of 3D value noise from the stream `world.biomes.moisture`,
+- `climate` is 0.5 plus seven octaves of 3D value noise from the stream `world.biomes.moisture`,
   sampled at carrier points: lattice spacings of 1/4 and 1/16 of the world's long axis (or cube-face
-  edge), then 4096, 512 and 128 m, with weights 0.40, 0.30, 0.16, 0.12 and 0.06. Flat worlds lie on
-  a plane, wrapped worlds on a cylinder and spheres on their surface; each octave is turned out of
-  the map's axes. Overview samples kilometres apart see the three short octaves as grain.
+  edge) with weights 0.50 and 0.40, then 4096, 512, 128, 32 and 8 m with weights 0.04, 0.07, 0.04,
+  0.015 and 0.005. Flat worlds lie on a plane, wrapped worlds on a cylinder and spheres on their
+  surface; each octave is turned out of the map's axes. The short octaves roughen the edges of
+  patches at one metre. Samples kilometres apart see them as a little grain, so together they weigh
+  0.17.
 - `d` is the carrier distance to the nearest lake polygon or river course, less half the modelled
   width. The sea is not fresh water: a course ends at the shore, although its geometry runs on
   beneath the sea to the node it drains to. Water finer than the backbone counts with

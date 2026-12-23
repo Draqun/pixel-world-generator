@@ -33,8 +33,10 @@ MOISTURE_LAYER = "moisture.png"
 CLIMATE_STREAM = "world.biomes.moisture"
 # Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
 # number of cells, or a fixed length in metres; then the weight of its noise in [-1, 1].
-CLIMATE_CELLS = ((4, 0.40), (16, 0.30))
-CLIMATE_LENGTHS_M = ((4096.0, 0.16), (512.0, 0.12), (128.0, 0.06))
+# The short octaves roughen the edges of patches. On a map with kilometres between samples they
+# are grain, so together they weigh at most 0.17.
+CLIMATE_CELLS = ((4, 0.50), (16, 0.40))
+CLIMATE_LENGTHS_M = ((4096.0, 0.04), (512.0, 0.07), (128.0, 0.04), (32.0, 0.015), (8.0, 0.005))
 WATER_REACH_M = 128.0  # the context query_water adds around its windows
 WATER_WEIGHT = 0.4
 _NOISE_BATCH = 16_384

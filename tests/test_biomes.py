@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from hashlib import sha256
 from types import SimpleNamespace
 
 import numpy as np
@@ -332,6 +333,45 @@ def test_water_reaches_across_the_wrap_join():
 
 def test_nearness_falls_from_one_at_the_water_to_nothing_at_the_reach():
     assert water_proximity(np.array([0.0, 64.0, 128.0])).tolist() == [1, 0.25, 0]
+
+
+def test_climate_is_pinned():
+    base, _ = water_model(make("flat", seed=7))
+    x, y = np.meshgrid(np.linspace(0, 4004, 32), np.linspace(0, 4004, 32))
+    raster = np.rint(climate(base, np.stack((x.ravel(), y.ravel()), axis=1)) * 255).astype(np.uint8)
+    assert (
+        sha256(raster.tobytes()).hexdigest()
+        == "6bfad30c49a5dcd84525a82161d65bddcb988a7ec152a0695e21878c404777fe"
+    )
+
+
+def test_a_wide_river_reaches_past_its_centreline():
+    world = make("flat", seed=7)
+    river = stream((1000.0, 1000.0), (3000.0, 1000.0), width=600.0)
+    points = np.array([(2000.0, 1200.0), (2000.0, 1400.0)])
+    assert fresh(world, [river]).distance_m(points) == pytest.approx([0, 100])
+
+
+def test_world_outlet_rivers_are_fresh_water():
+    river = stream((100.0, 100.0), (200.0, 100.0), kind="world-outlet")
+    found = fresh(make("flat", seed=7), [river]).distance_m(np.array([(150.0, 112.0)]))
+    assert found == pytest.approx([10])
+
+
+def test_the_middle_of_a_long_arc_is_found_on_an_earth_sized_sphere():
+    world = replace(make("sphere", seed=4), radius_m=6_371_000.0)
+    river = stream((-1.0, 0.0), (1.0, 0.0))  # its middle is 970 m outside the chord
+    found = fresh(world, [river]).distance_m(_directions(np.array([0.0]), np.array([0.0])))
+    assert found == pytest.approx([0])
+
+
+def test_the_far_side_of_the_globe_is_not_inside_a_collapsed_polygon():
+    world = make("sphere", seed=4)
+    lon, lat = np.array([-80.0, 0.0, 80.0]), np.zeros(3)
+    ring = tuple(map(tuple, _directions(lon, lat).tolist()))
+    areas = biomes._Areas(world, [WaterFootprint("lake", "lake", ring, 0.0, "a")])
+    points = _directions(np.array([0.0, 120.0]), np.zeros(2))
+    assert areas.contain(points).tolist() == [True, False]
 
 
 def test_finer_water_fades_out_at_an_overview_anchor(monkeypatch):

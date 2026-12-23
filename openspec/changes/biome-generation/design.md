@@ -56,13 +56,14 @@ distance transform and no noise sampled over the output array.
 
 - `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
   terrain detail: periodic on wrapped worlds, 3D on spheres. Two octaves span 4 and 16 cells of the
-  world's long axis (or cube-face edge), three more are 4096, 512 and 128 m; the weights are 0.40,
-  0.30, 0.16, 0.12 and 0.06. This gives climate regions on the overview and forest patches in
-  regions. Each octave is turned out of the map's axes, so no lattice shows. Overview samples are
-  kilometres apart and see the short octaves as grain.
+  world's long axis (or cube-face edge), with weights 0.50 and 0.40. Five more are 4096, 512, 128, 32
+  and 8 m, with weights 0.04, 0.07, 0.04, 0.015 and 0.005. This gives climate regions on the overview
+  and patches with natural edges in regions. Each octave is turned out of the map's axes, so no
+  lattice shows. Overview samples are kilometres apart and see the short octaves as grain. With 0.34
+  for them, 13 to 17% of neighbouring overview pixels differed; hence only 0.17.
 - `proximity = max(0, 1 - d / 128 m) ** 2`, where `d` is the distance to the nearest lake or river
-  water. Sea is not fresh water, and a river course ends at the
-  shore although its geometry runs on beneath the sea. Dry lake outlet connections are not water.
+  water. Sea is not fresh water, and a river course ends at the shore although its
+  geometry runs on beneath the sea. Dry lake outlet connections are not water.
 - `d` is computed analytically from canonical geometry: river segments minus half the width, and
   lake polygons. Distances are carrier metres (great-circle on spheres), like bank widths, so they
   vary with the displacement. The reach of 128 m equals the context `query_water` already adds, so
