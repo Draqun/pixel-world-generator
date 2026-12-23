@@ -1903,7 +1903,7 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
     moved = base.displacement
     detail = moved.detail(moved.points(first, second))
     # Detail is fixed at the overview anchors, so route on the ground where regions show it. A
-    # closer inverse costs time and changes that ground by centimetres.
+    # closer inverse costs time and changes that ground by centimetres on average.
     shown = moved.real_of_detail(detail, anchor_span_m(base.world) / 4)
     ground = terrain_samples(
         base.world, *moved.positions(shown), (first, second), moved.positions(detail)
