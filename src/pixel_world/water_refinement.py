@@ -296,8 +296,8 @@ def _feature_native(base: WorldBackbone, address: CellAddress, feature: WaterFea
         else:
             return _project(base, address, feature.geometry)
         if base.world.geometry == "sphere":
-            normal = FACES[address.face][0]
-            if sum(a * int(b) for a, b in zip(normal, identity.split(":")[1:], strict=True)) <= 0:
+            axis, sign = _FACE_AXES[address.face][0]
+            if sign * int(identity.split(":")[1 + axis]) <= 0:
                 points.append(None)
                 continue
         u, v = _native(base, address, FlowPort(identity, (0.0, 0.0, 0.0), 0.0, 0.0))
@@ -1339,7 +1339,7 @@ def _point(base: WorldBackbone, face: str, u: float, v: float) -> tuple[str, tup
 
 
 def _native(base: WorldBackbone, address: CellAddress, port: FlowPort) -> tuple[float, float]:
-    values = tuple(int(value) for value in port.port_id.split(":")[1:])
+    values = tuple(map(int, port.port_id.split(":")[1:]))  # parsed millions of times
     if base.world.geometry == "sphere":
         (n, ns), (r, rs), (d, ds) = _FACE_AXES[address.face]
         denominator = values[n] * ns
