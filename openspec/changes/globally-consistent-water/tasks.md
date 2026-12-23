@@ -42,9 +42,9 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 ## 7. Detailed regional water and end-to-end reference evidence
 
-- [ ] 7.1 Add one-metre physical-footprint water.png and stable connected-feature water.json, mode-aware metadata and region-export --water auto|none|detailed; verify category/terrain alignment, dry-region completion, surface/width units, exact/unknown/disabled-mode rejection before generation, and document all files and unresolved scales in regional guides.
-- [ ] 7.2 Extend transactional publication, overlap/partition/order/reopen/cache-removal SHA-256 tests to every water artifact and coverage record; verify neighbours preserve existing files, terrain-only/detailed terrain hashes match, spherical cross-projection geometry agrees and interrupted writes preserve prior indexed artifacts.
-- [ ] 7.3 Add make water-world-reference with bounded/wrapped/spherical seam/pole examples, both overview modes and detailed major-river/confluence/small-lake crops; verify suite assertions and a navigable README, record peak RSS/work/time separately from deterministic outputs, and deliver images for owner acceptance without starting biomes.
+- [x] 7.1 Add one-metre physical-footprint water.png and stable connected-feature water.json, mode-aware metadata and region-export --water auto|none|detailed; verify category/terrain alignment, dry-region completion, surface/width units, exact/unknown/disabled-mode rejection before generation, and document all files and unresolved scales in regional guides.
+- [x] 7.2 Extend transactional publication, overlap/partition/order/reopen/cache-removal SHA-256 tests to every water artifact and coverage record; verify neighbours preserve existing files, terrain-only/detailed terrain hashes match, spherical cross-projection geometry agrees and interrupted writes preserve prior indexed artifacts.
+- [x] 7.3 Add make water-world-reference with bounded/wrapped/spherical seam/pole examples, both overview modes and detailed major-river/confluence/small-lake crops; verify suite assertions and a navigable README, record peak RSS/work/time separately from deterministic outputs, and deliver images for owner acceptance without starting biomes.
 
 ## Workflow follow-up
 

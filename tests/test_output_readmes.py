@@ -127,14 +127,20 @@ def test_enabled_world_guides_state_conditioning_and_omitted_water(tmp_path, geo
     path = tmp_path / "world"
     create_project(path, world)
     anchor = {"anchor_lon": 0, "anchor_lat": 0} if geometry == "sphere" else {}
-    region = write_region(path, world, Region(0, 0, 8, 8, **anchor))
+    region = write_region(path, world, Region(0, 0, 8, 8, **anchor), water="none")
     write_overview(path, world, generate_overview(world))
     for area in (path, path / "overview", region):
         guide = assert_file_table(area)
         assert "Hydrology: hierarchical-v1" in guide
         assert world.hydrology.model_id(world) in guide
         assert "water-conditioned" in guide
-        assert "Water layers are omitted from the\nexport" in guide
+        # The project's own guide speaks of later exports, which include water by default.
+        omitted = "Water layers are omitted from the\nexport"
+        if area == path:
+            assert "Regional exports include water layers by default" in guide
+            assert omitted not in guide
+        else:
+            assert omitted in guide
         assert "not absent from the world" in guide
         assert "recorded generator" in guide
         assert "World-linked water" not in guide and "No world-linked water" not in guide

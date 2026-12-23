@@ -4,7 +4,7 @@ This is a planning index, not evidence that pending features are implemented. Cu
 cover seeded terrain, standalone surface water, world geography, regional materialization,
 interactive CLI, generated output documentation and release management. Every named pending change has proposal, specs, design
 and tasks; implementation requires a separate apply request. Globally consistent water now has
-an implementation in progress; the definition, global backbone, canonical refinement, terrain conditioning, believable relief, natural water shapes and the major-water overview are complete; regional water export remains. Each tasks section is one PR.
+all implementation tasks complete: the definition, global backbone, canonical refinement, terrain conditioning, believable relief, natural water shapes, the major-water overview and the regional water export. It awaits owner acceptance. Each tasks section is one PR.
 
 ## Sources and confidence
 
@@ -43,7 +43,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 
 | Change | Status | Next action |
 | --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 In progress; 17/20 tasks; 1 slice remaining | Enabled worlds have believable relief, several oceans, large river systems, natural water shapes, conditioned terrain and a major-water overview; next regional water export |
+| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 20/20 tasks; 0 slices remaining | Awaiting owner acceptance of the reference images, then spec sync and archive |
 | biome-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await the global water contract; reconcile the single-map proposal before world-linked implementation |
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
@@ -69,7 +69,7 @@ remains the legacy command default for compatibility, not the mandatory shape of
 Each numbered tasks section remains one implementation PR. Do not start the next section before
 its PR is open. This planning revision does not mark any implementation task complete.
 
-Next review and implement globally-consistent-water in its seven PR slices, then reconcile biomes,
+Next accept, synchronize and archive globally-consistent-water, then reconcile biomes,
 settlements, roads/bridges and borders in the binding stage order. Existing downstream plans remain useful for the single-map pipeline; they
 are not contracts for cross-region continuity and need reconciliation before world-linked use.
 Do not run edge-seeded local water on arbitrary exported regions as if their edges were oceans.

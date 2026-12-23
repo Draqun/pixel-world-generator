@@ -15,6 +15,14 @@ from pixel_world import __version__
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.params import Params
 from pixel_world.png import write_png8, write_png16
+from pixel_world.region_water import (
+    GEOMETRY_TOLERANCE_M,
+    check_region_water,
+    generate_region_water,
+    region_water_document,
+    region_water_metadata,
+    region_water_preview,
+)
 from pixel_world.regional import Region, generate_region, region_metadata
 from pixel_world.world import (
     CoverageRecord,
@@ -82,14 +90,17 @@ def _world_description(world: WorldDefinition) -> str:
     )
 
 
-def _hydrology_note(world: WorldDefinition, *, major: bool = False) -> str:
+def _hydrology_note(world: WorldDefinition, *, shown: str = "none") -> str:
     if world.hydrology.model == "none":
         return ""
-    layers = (
-        "Major water only is depicted; smaller water is omitted from this\npresentation,"
-        if major
-        else "Water layers are omitted from the\nexport;"
-    )
+    layers = {
+        "major": "Major water only is depicted; smaller water is omitted from this\npresentation,",
+        "detailed": "Detailed water of this region is included; outside it and below the finest\n"
+        "saved scale,",
+        "none": "Water layers are omitted from the\nexport;",
+        "project": "Regional exports include water layers by default, the terrain-only overview\n"
+        "omits them;",
+    }[shown]
     return (
         f"\nHydrology: {world.hydrology.model}; model identity\n"
         f"`{world.hydrology.model_id(world)}`.\n"
@@ -113,12 +124,13 @@ def _project_readme(world: WorldDefinition) -> str:
     if world.hydrology.model != "none":
         absent = (
             "The optional `overview-major/` directory holds the same terrain with a generalised\n"
-            "major-water layer. Regional water is not exported yet.\n"
+            "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
+            "unless exported with --water none.\n"
             f"{absent}"
         )
     return f"""# World project
 
-{_world_description(world)}{_hydrology_note(world)}
+{_world_description(world)}{_hydrology_note(world, shown="project")}
 {_file_table(files)}
 The optional `overview/` directory is created only when an overview is exported;
 its README.md explains the coarse heightmap.png and metadata.json.
@@ -144,11 +156,17 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     files["metadata.json"] = (
         "World identity, seed, version, sampling, projection and vertical datum."
     )
-    major = "layers" in meta["water"]
-    if major:
+    included = "layers" in meta["water"]
+    major, detailed = included and not regional, included and regional
+    if included:
+        kept = "Intersecting" if detailed else "Major"
         files["water.png"] = "Categorical uint8 water labels, aligned with heightmap.png."
-        files["water.json"] = "Major water features, connections, physical widths and surfaces."
-        files["water-preview.png"] = "RGB terrain shading with blue water; preview only."
+        files["water.json"] = f"{kept} water features, connections, modelled widths and surfaces."
+        files["water-preview.png"] = (
+            "Relief shading of this region with blue water; preview only."
+            if detailed
+            else "RGB terrain shading with blue water; preview only."
+        )
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -215,12 +233,40 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             f"{limits['major_system_drainage_area_m2']} m2 at the mouth.\n"
             "Rivers and small lakes are drawn at least one overview pixel wide, main stems\n"
             f"from {limits['main_stem_drainage_area_m2']} m2 two pixels. That symbolic\n"
-            "width is not physical; water.json records physical width_m and surfaces in metres,\n"
+            "width is not physical; water.json records modelled width_m and surfaces in metres,\n"
             "in world coordinates. Smaller tributaries and lakes are filtered out of this image\n"
             f"({water['omitted_by_presentation']['river']} river reaches, "
             f"{water['omitted_by_presentation']['lake']} lakes of the backbone) but stay in the\n"
-            "model. Detail finer than the backbone is not shown; regional water is not exported\n"
-            "yet. Terrain is conditioned to this water. water-preview.png is the overlay."
+            "model. Detail finer than the backbone is not shown; region-export shows local\n"
+            "water. Terrain is conditioned to this water. water-preview.png is the overlay."
+        )
+        preview = ""
+    elif detailed:
+        water = meta["water"]
+        shading = (
+            "Water comes from water.png, not from sea-datum height shading.\n\n"
+            "## Detailed water\n\n"
+            "water.png labels: 0 = dry, 1 = sea, 2 = lake, 3 = river; sea takes precedence\n"
+            "over lake, lake over river. Each pixel is the physical water footprint at its\n"
+            "centre, except that a river is wet at least 0.75 m either side of its course, so\n"
+            "it stays connected. Terrain is conditioned to this water, from the same evaluation."
+            "\n\n"
+            "water-preview.png shades the land by its relief within this region alone (hillshade\n"
+            "from the north-west and a height ramp, both stretched to the region), so its greys\n"
+            "do not compare between regions; read heights from the heightmap.\n\n"
+            "water.json lists the features that intersect this region, with whole, unclipped\n"
+            "river lines (`clipped` marks those that leave it), and the river bank outlines and\n"
+            "sea and lake polygons that meet it, in world coordinates, within "
+            f"{GEOMETRY_TOLERANCE_M} m of\n"
+            "water.png: IDs, kind, parent cell, upstream and downstream IDs, width_m (modelled;\n"
+            "the banks hold the width in the world), surfaces in metres and estimated drainage.\n"
+            "Referenced features that are not listed are in `outside_region_ids`; finer\n"
+            "tributaries outside the region, and a sea's inflows there, are not enumerated.\n"
+            "A lake's `dry_connection` is\n"
+            "an outlet too small to be a river: it is not water and not in water.png.\n"
+            "Routing and water features are resolved down to "
+            f"{water['resolution_m']} m cells;\n"
+            "smaller water is unresolved."
         )
         preview = ""
     else:
@@ -228,7 +274,9 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         preview = " No preview image is exported here."
     return f"""# {kind}
 
-{_world_description(world)}{_hydrology_note(world, major=major)}
+{_world_description(world)}{
+        _hydrology_note(world, shown="major" if major else "detailed" if detailed else "none")
+    }
 {_file_table(files)}
 ## Scale and interpretation
 
@@ -420,6 +468,12 @@ def _publish(
         raise
 
 
+def _compact_json(document: dict) -> bytes:
+    """Unlike other project JSON: planetary polygon lists are large."""
+    text = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return (text + "\n").encode("utf-8")
+
+
 def write_overview(
     out: Path,
     definition: WorldDefinition,
@@ -447,11 +501,7 @@ def write_overview(
         major = major_water(definition)
         raster = overview_water_raster(definition, major)
         files["water.png"] = encode_png(raster)
-        # Compact, unlike other project JSON: planetary polygon lists are large.
-        document = overview_water_document(definition, major)
-        files["water.json"] = (
-            json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
-        ).encode("utf-8")
+        files["water.json"] = _compact_json(overview_water_document(definition, major))
         files["water-preview.png"] = encode_png(overview_water_preview(pixels, raster))
         meta = overview_water_metadata(definition, major, meta)
     files["metadata.json"] = canonical_json(meta)
@@ -460,13 +510,16 @@ def write_overview(
 
 
 def write_region(
-    out: Path, definition: WorldDefinition, region: Region, *, water: str = "none"
+    out: Path, definition: WorldDefinition, region: Region, *, water: str = "auto"
 ) -> Path:
-    """Publish complete terrain artifacts once, then register their hashes atomically."""
+    """Publish complete region artifacts once, then register their hashes atomically."""
     from pixel_world.png import encode_png
 
+    water = check_region_water(definition, water)
     project = load_project(out, expected=definition)
-    meta = region_metadata(definition, region, water=water)
+    meta = region_metadata(definition, region)
+    if water == "detailed":
+        meta = region_water_metadata(definition, meta)
     metadata = canonical_json(meta)
     area_id = "region-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "regions" / area_id
@@ -478,10 +531,19 @@ def write_region(
         directory,
         "region already exists; select another area or use a fresh project",
     )
-    pixels = generate_region(definition, region)
+    if water == "detailed":
+        pixels, category, found = generate_region_water(definition, region)
+        layers = {
+            "water.png": encode_png(category),
+            "water.json": _compact_json(region_water_document(definition, region, found)),
+            "water-preview.png": encode_png(region_water_preview(pixels, category)),
+        }
+    else:
+        pixels, layers = generate_region(definition, region), {}
     files = {
         "heightmap.png": encode_png(pixels),
         "heightmap.r16": pixels.astype("<u2").tobytes(),
+        **layers,
         "metadata.json": metadata,
         "README.md": _area_readme(definition, meta).encode("utf-8"),
     }

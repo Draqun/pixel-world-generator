@@ -1,4 +1,4 @@
-"""Bounded world hydrology primitives; water layers are not exported yet."""
+"""Bounded world hydrology primitives; no I/O."""
 
 import heapq
 import math

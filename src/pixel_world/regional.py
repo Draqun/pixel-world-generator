@@ -1,6 +1,7 @@
 """Coordinate-keyed terrain refinement and bounded, world-aligned metre grids."""
 
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -274,7 +275,11 @@ def water_windows(
 
 
 def _condition_water(
-    world: WorldDefinition, region: Region, height: NDArray, carrier: NDArray
+    world: WorldDefinition,
+    region: Region,
+    height: NDArray,
+    carrier: NDArray,
+    observe: Callable | None = None,
 ) -> None:
     """Lower cropped height fractions in place around the water of the finest saved scale."""
     base, cells = water_model(world)
@@ -286,11 +291,19 @@ def _condition_water(
         first, second = _positions(world, region, x[None, :], y[:, None])
         target = height[start : start + len(y)]
         points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
-        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1), points)
+        category = None if observe is None else np.empty(target.shape, dtype=np.uint8)
+        target[:] = conditioner.apply(first, second, np.clip(target, 0, 1), points, category)
+        if observe is not None:
+            observe(water, start, category)
 
 
-def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16]:
-    """Generate only the requested grid and proven context; never depend on project coverage."""
+def generate_region(
+    world: WorldDefinition, region: Region, *, observe: Callable | None = None
+) -> NDArray[np.uint16]:
+    """Generate only the requested grid and proven context; never depend on project coverage.
+
+    For enabled worlds, `observe` receives the water, first row and categories of each row batch.
+    """
     halo, _ = region_context(world, region)
     controls = regional_controls(world)
     rows, columns = region.height + 2 * halo, region.width + 2 * halo
@@ -342,17 +355,13 @@ def generate_region(world: WorldDefinition, region: Region) -> NDArray[np.uint16
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
     if carrier is not None:
-        _condition_water(world, region, height, carrier[halo : rows - halo, halo : columns - halo])
+        own = carrier[halo : rows - halo, halo : columns - halo]
+        _condition_water(world, region, height, own, observe)
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 
-def region_metadata(world: WorldDefinition, region: Region, *, water: str = "none") -> dict:
+def region_metadata(world: WorldDefinition, region: Region) -> dict:
     """Describe a fixed projection, world provenance, vertical encoding and omitted layers."""
-    if water != "none":
-        raise ValueError(
-            "world-linked water is unavailable, including exact global drainage; use water='none'; "
-            "regional edges cannot be treated as ocean outlets"
-        )
     halo, error = region_context(world, region)
     rows, cols = overview_shape(world)
     corners = [

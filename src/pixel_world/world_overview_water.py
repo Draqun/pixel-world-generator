@@ -19,7 +19,7 @@ from pixel_world.world_water import LIMITS, WaterFeature, WorldBackbone
 
 LEGEND = {"0": "dry", "1": "sea", "2": "lake", "3": "river"}
 _SEA, _LAKE, _RIVER = 1, 2, 3
-_COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
+COLOURS = {_SEA: (30, 70, 150), _LAKE: (50, 130, 220), _RIVER: (40, 170, 255)}
 _CHANNELS = ("river", "world-outlet")  # a wide outlet is the last reach of its river
 _SUBSTEPS = 4  # line samples per overview pixel
 _PIECES = 8  # parts of a carrier segment placed one by one, so a displaced course stays curved
@@ -91,27 +91,30 @@ def _mouth_areas(base: WorldBackbone) -> dict[str, float]:
     return dict(zip(base.mesh.cell_ids, mouth.tolist(), strict=True))
 
 
-def major_water(world: WorldDefinition) -> MajorWater:
-    """Select the sea, large lakes and the rivers of large river systems by saved thresholds."""
-    check_overview_water(world, "major")
-    base, cells = water_model(world)
-    settings = world.hydrology
-    physical = {f.feature_id: f for cell in cells for f in cell.inherited}
-    limits, mouths = river_thresholds(base), _mouth_areas(base)
-    river_area = limits["major_river_drainage_area_m2"]
-    system_area = limits["major_system_drainage_area_m2"]
-    # A lake counts, and is recorded, with the area of its saved outline, as a finer lake does,
-    # not with that of the backbone cells that drain into it.
+def physical_features(base: WorldBackbone, cells: tuple) -> dict[str, WaterFeature]:
+    """Backbone water by ID; a lake has the area of its saved outline, as a finer lake does."""
     outlines = {}
     for cell in cells:
         for shape in cell.footprints:
             if shape.kind == "lake":
                 area = polygon_area(base, shape.vertices)
                 outlines[shape.feature_id] = outlines.get(shape.feature_id, 0.0) + area
-    physical = {
-        key: replace(f, area_m2=outlines.get(key, 0.0)) if f.kind == "lake" else f
-        for key, f in physical.items()
+    return {
+        f.feature_id: replace(f, area_m2=outlines.get(f.feature_id, 0.0)) if f.kind == "lake" else f
+        for cell in cells
+        for f in cell.inherited
     }
+
+
+def major_water(world: WorldDefinition) -> MajorWater:
+    """Select the sea, large lakes and the rivers of large river systems by saved thresholds."""
+    check_overview_water(world, "major")
+    base, cells = water_model(world)
+    settings = world.hydrology
+    physical = physical_features(base, cells)
+    limits, mouths = river_thresholds(base), _mouth_areas(base)
+    river_area = limits["major_river_drainage_area_m2"]
+    system_area = limits["major_system_drainage_area_m2"]
     chosen, omitted = set(), {"lake": 0, "river": 0}
     for key, feature in sorted(physical.items()):
         if feature.kind == "sea":
@@ -340,7 +343,7 @@ def overview_water_preview(
     """RGB overlay: grayscale terrain height with blue water."""
     shade = ((pixels.astype(np.uint32) + 128) // 257).astype(np.uint8)
     image = np.repeat(shade[..., None], 3, axis=2)
-    for code, colour in _COLOURS.items():
+    for code, colour in COLOURS.items():
         image[water == code] = colour
     return image
 
@@ -374,7 +377,7 @@ def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
             "lake_display_size": (
                 "at least one overview pixel at each backbone node, joined along drainage links"
             ),
-            "physical_width_field": "width_m; display width is symbolic, not physical",
+            "physical_width_field": "width_m is modelled; display width is symbolic, not physical",
             "pixel_meaning": "categorical depiction, not fractional water coverage",
         },
         "omitted_by_presentation": dict(major.omitted),
@@ -418,14 +421,19 @@ def geometry_tolerance_m(world: WorldDefinition) -> float:
     return 4 * _tolerance_m(world)
 
 
-def _follow(world: WorldDefinition, moved: Displacement, start: NDArray, end: NDArray) -> tuple:
+def _follow(
+    world: WorldDefinition,
+    moved: Displacement,
+    start: NDArray,
+    end: NDArray,
+    tolerance: float,
+) -> tuple:
     """World positions along carrier segments (n, 2 or 3), close enough to their true courses.
 
     Returns the segment of every point, its fraction of the segment and its carrier-to-world
     image, ordered along the segments. A piece is halved until the image of its middle is within
     half the tolerance of its chord and it is shorter than half of every wavelength that matters.
     """
-    tolerance = geometry_tolerance_m(world)
     sphere = world.geometry == "sphere"
     wraps = not sphere and world.boundary == "wrap_x"
     scale = world.radius_m if sphere else 1.0
@@ -476,13 +484,20 @@ def _follow(world: WorldDefinition, moved: Displacement, start: NDArray, end: ND
     return segment, t, images
 
 
-def _exported(world: WorldDefinition, moved: Displacement, paths: list) -> list[tuple]:
-    """Each carrier path (k, 2 or 3) as its output positions and their place along its segments."""
+def _exported(
+    world: WorldDefinition, moved: Displacement, paths: list, tolerance: float | None = None
+) -> list[tuple]:
+    """Each carrier path (k, 2 or 3) as its output positions and their place along its segments.
+
+    `tolerance` is metres in the world; by default that of the major-water overview.
+    """
     if not paths:
         return []
     start = np.concatenate([path[:-1] for path in paths])
     end = np.concatenate([path[1:] for path in paths])
-    segment, t, images = _follow(world, moved, start, end)
+    if tolerance is None:
+        tolerance = geometry_tolerance_m(world)
+    segment, t, images = _follow(world, moved, start, end, tolerance)
     first = np.concatenate(([0], np.cumsum([len(path) - 1 for path in paths])))
     edges = np.searchsorted(segment, first)
     result = []

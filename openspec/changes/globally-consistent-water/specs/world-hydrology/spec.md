@@ -138,7 +138,8 @@ preserve overview reference-sample agreement. Existing exports SHALL NOT be modi
 ### Requirement: Water outputs distinguish geometry from depiction
 Detailed exports SHALL provide aligned categorical water.png with 0 dry, 1 sea, 2 lake and 3 river,
 with sea then lake precedence over river, and water.json identifying intersecting features,
-connections, physical widths and surface elevations. Overview water SHALL be labelled generalized;
+connections, modelled channel widths and bank outlines, and surface elevations. The physical
+footprint is given by the banks and water.png. Overview water SHALL be labelled generalized;
 minimum display widths SHALL NOT be represented as physical channel widths.
 
 #### Scenario: Narrow river on a world image

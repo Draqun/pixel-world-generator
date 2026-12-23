@@ -17,8 +17,8 @@ The interactive terminal form continues to generate standalone maps.
 See [the roadmap](docs/roadmap.md), [planning decisions](openspec/roadmap.md) and
 [world project proposal](openspec/changes/archive/2026-11-16-planetary-world-regions/proposal.md).
 World-linked water is opt-in: [hydrology](docs/world-hydrology.md) conditions the terrain of
-enabled worlds and adds an optional major-water overview; regional water layers are not exported
-yet. The remaining stages follow: biomes,
+enabled worlds, adds an optional major-water overview and exports detailed regional water. The
+remaining stages follow: biomes,
 settlements, roads and bridges, then borders. Existing downstream proposals target single maps.
 
 ## Usage
@@ -334,8 +334,9 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit water, biomes, settlements, roads and
-borders; regional edges are not ocean outlets.
+There is no per-region normalization. These exports omit biomes, settlements, roads and borders;
+worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
+Regional edges are not ocean outlets.
 
 `Region` uses integer metre edges and positive integer width/height. Pixel `(column,row)` samples
 the cell centre `(x_m+column+0.5, y_m+row+0.5)`, with x right and y down. Thus 1024 square pixels
@@ -433,6 +434,34 @@ make world-create PROJECT=out/water-flat \
 make world-info PROJECT=out/water-flat
 ```
 
+#### Regional water
+
+`region-export --water auto|none|detailed` defaults to `auto`: `detailed` for worlds with
+hydrology, `none` otherwise. `detailed` adds to the region:
+
+- `water.png`: 0 dry, 1 sea, 2 lake, 3 river (sea over lake over river), one pixel per metre,
+  aligned with `heightmap.png`;
+- `water.json`: the features that intersect the region, with canonical IDs, kind, parent,
+  upstream and downstream IDs, river lines and bank outlines, sea and lake polygons in world
+  coordinates (within 1 m of `water.png`), widths, surface elevations and model-estimated drainage
+  area ([format](docs/world-hydrology.md#regional-water));
+- `water-preview.png`: blue water over a hillshade stretched to the region's own relief, for
+  viewing only.
+
+`heightmap.png` and `heightmap.r16` are identical with and without water.
+
+```sh
+make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512"
+make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --water none"
+make region-export PROJECT=out/water-sphere \
+  ARGS="--x -256 --y -256 --anchor-lon 0 --anchor-lat 0 --water detailed"
+```
+
+`major` belongs to overviews; it, `exact`, unknown values and `detailed` on a world without
+hydrology fail before generation or any write. In Python, `write_region(..., water=...)` takes the
+same values. `make water-world-reference` exports reference overviews and crops into
+`out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements.
+
 #### Major-water overview
 
 `world-overview --water none` (the default) writes `overview/` with terrain only.
@@ -448,13 +477,12 @@ make world-overview PROJECT=out/water-flat ARGS="--water major"
 The same commands work for `out/water-sphere`. The image is a generalisation: every modelled sea,
 lakes of at least 1 km² and the rivers of the world's large river systems, selected relative to the
 world's size ([rules](docs/world-hydrology.md#major-water-overview)), with main stems two pixels
-wide. `water.json` records physical widths and the resolved thresholds. In Python, pass
+wide. `water.json` records modelled widths and the resolved thresholds. In Python, pass
 `water="major"` to `write_overview`.
 
 Limits of this stage:
 
-- Terrain of enabled worlds is water-conditioned. Only the overview can show water so far; regions
-  have no `water.png` yet. Water is omitted from them, not absent from the world.
+- Terrain of enabled worlds is water-conditioned whether or not an export shows the water.
 - Drainage areas are model estimates on a bounded graph, not exact metre-scale catchments. Features
   below the 64 m finest routing span are unresolved.
 - Creation fails before writing if the world is too large to reach that span in 16 refinements,
@@ -536,10 +564,8 @@ make region-export ARGS="--help" PROJECT=unused
 make test ARGS="tests/test_world_cli.py tests/test_regional.py"
 ```
 
-World-linked water is unavailable. Overview and regional metadata report `water.status=omitted`,
+Worlds without hydrology have no world-linked water: their metadata reports `water.status=omitted`,
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
-overview's sea-datum shading is not a water network. `region-export --water none` is the default;
-requests such as `--water exact` or `--water coarse` fail before generation or output creation.
-The Python writer enforces the same rule with `write_region(..., water="none")`. It never runs
-local-edge ocean flooding on regions. Global water needs a separate continuity design before
-biomes, settlements, roads and borders can be offered for this workflow.
+overview's sea-datum shading is not a water network. For worlds with hydrology see
+[regional water](#regional-water). No export runs local-edge ocean flooding, and biomes,
+settlements, roads and borders are not offered for this workflow yet.

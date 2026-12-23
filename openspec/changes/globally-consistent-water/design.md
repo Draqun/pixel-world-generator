@@ -333,7 +333,8 @@ Region outputs retain heightmap.png, heightmap.r16, preview.png, metadata.json a
 detailed mode adds physical-footprint water.png and water.json. Sample categories at canonical
 pixel centres, using sea > lake > river precedence. Avoid partition-dependent image-space dilation.
 Water.json includes canonical feature IDs, kind, parent ID, connected upstream/downstream IDs,
-world-space geometry, physical width, node surface elevations and estimated drainage area; list
+world-space geometry, modelled channel width and bank outlines, node surface elevations and
+estimated drainage area; list
 only intersecting features, retaining referenced outside-feature IDs and clipping provenance.
 The network can be continuous even where a subpixel footprint has no sampled wet pixel.
 
