@@ -216,9 +216,9 @@ def test_subpixel_rivers_are_unbroken_symbols_below_sea_and_lake(topology):
     assert np.count_nonzero(water == 3) > np.count_nonzero(physical == 3)
 
 
-@pytest.mark.parametrize("topology", TOPOLOGIES)
-def test_river_stays_continuous_through_a_filtered_lake(topology):
-    world = make(topology, major_lake_area_m2=1e12)
+@pytest.mark.parametrize("topology,seed", [("bounded", 3), ("wrap_x", 3), ("sphere", 32)])
+def test_river_stays_continuous_through_a_filtered_lake(topology, seed):
+    world = replace(make(topology, major_lake_area_m2=1e12), seed=seed)
     major = major_water(world)
     shown = {f.feature_id for f in major.features}
     assert not any(f.kind == "lake" for f in major.features)

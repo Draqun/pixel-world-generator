@@ -46,6 +46,12 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 - [x] 7.2 Extend transactional publication, overlap/partition/order/reopen/cache-removal SHA-256 tests to every water artifact and coverage record; verify neighbours preserve existing files, terrain-only/detailed terrain hashes match, spherical cross-projection geometry agrees and interrupted writes preserve prior indexed artifacts.
 - [x] 7.3 Add make water-world-reference with bounded/wrapped/spherical seam/pole examples, both overview modes and detailed major-river/confluence/small-lake crops; verify suite assertions and a navigable README, record peak RSS/work/time separately from deterministic outputs, and deliver images for owner acceptance without starting biomes.
 
+## 8. Rivers that do not follow the routing grid
+
+- [x] 8.1 Choose each backbone cell's receiver among its lower, earlier-flooded neighbours by a seeded draw weighted by drop, from its own named stream; verify the network stays acyclic and terminating, water surfaces and lakes do not depend on the draw, streams stay isolated and repeated runs give identical hashes.
+- [x] 8.2 Smooth the courses of larger channels across several backbone cells inside the existing invertible displacement; verify no folds on flat and spherical worlds, continuity at wrap and cube seams, the carrier round trip, region and overview agreement, and that lakes and terrain near rivers are no more stretched at one metre than before on flat worlds, and record the increase on spheres.
+- [x] 8.3 Bump the generator version and record evidence; verify the axis-aligned share, right-angle turns and longest straight run for several seeds and world sizes before and after, a multi-seed stress run and the water reference maps, and document the remaining limits and the cost.
+
 ## Workflow follow-up
 
 - After the final slice and owner acceptance, synchronize specs and archive this change in its

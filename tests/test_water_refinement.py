@@ -755,7 +755,7 @@ def facet_clearance(definition, points, shape):
 
 
 def wide_world(resolution):
-    return replace(world(height_m=12000, overview_resolution=resolution), seed=49)
+    return replace(world(height_m=12000, overview_resolution=resolution), seed=54)
 
 
 def child_rivers(resolution):
@@ -950,11 +950,11 @@ def test_port_moved_off_a_child_boundary_by_roundoff_stays_on_it(seed, boundary,
 @pytest.mark.parametrize(
     "seed,resolution,address",
     [
-        (11, 8, ("+x", 0, 1, 0)),
+        (11, 8, ("+y", 0, 0, 0)),
         (15, 16, ("+x", 0, 1, 1)),
-        (18, 8, ("+x", 0, 0, 1)),
+        (18, 8, ("-y", 0, 1, 1)),
         (22, 16, ("+x", 0, 0, 1)),
-        (25, 8, ("+y", 0, 0, 0)),
+        (25, 8, ("+x", 0, 1, 0)),
     ],
 )
 def test_backbone_river_reaching_behind_a_cube_face_is_refined(seed, resolution, address):

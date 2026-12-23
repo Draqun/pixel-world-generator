@@ -77,11 +77,12 @@ export whose geometry would exceed 1,048,576 vertices fails. The format name is
 
 Known limits. The numbers were measured with default settings and seeds 42, 7, 1 and 2:
 
-- Rivers still follow the four-way backbone underneath. The displacement bends them, but long
-  reaches keep the direction of their grid row or column, and even slopes carry pairs of parallel
-  rivers one cell apart with short, stubby tributaries. Changing that needs different drainage
-  routing, not different outlines. Seen at 1 m, a course also has ruled stretches and some sharp
-  corners where the displacement does not soften a turn.
+- Rivers still follow the four-way backbone underneath, though much less visibly since generator
+  0.11.0: about 35% of river length on an Earth-sized overview and 29% on flat worlds runs within
+  10 degrees of a grid axis, against 22% for courses without a preferred direction (52% and 39%
+  before). Even slopes can still carry parallel rivers one cell apart with short tributaries that
+  join at right angles. Seen at 1 m, a course also has ruled stretches and some sharp corners.
+- Small lakes made of a few child cells often look like rounded rectangles at 1 m.
 - At high latitudes of an Earth-sized equirectangular overview, river courses look zigzagged and
   stretched east to west: the projection widens them.
 - Lake shores come from the coarse cells, so large lakes are smooth blobs without small bays or
@@ -179,8 +180,10 @@ at least two x cells. Only real outer edges are drainage outlets; neither cube-f
 nor export edges create outlets.
 
 Every quadrilateral cell owns one routing site at its centre, its physical local source area
-and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. Routing
-and local budgets are not assigned to shared geometry vertices. This representation is directly
+and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. A cell drains
+to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop, so
+a slope at an angle to the grid gives a course at about that angle instead of long straight runs.
+The draw changes neither water levels nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This representation is directly
 used as the parent of a 4 by 4 refinement patch; incoming flux crosses its shared ports.
 
 Integer cube coordinates identify shared sphere edges and corners exactly, using the same
@@ -290,9 +293,11 @@ regional export keeps those that intersect the rectangle.
 
 Routing, identities and saved geometry stay on the backbone and child grids, called the carrier
 below. A position in the world is mapped onto the carrier before anything is evaluated there:
-noise displacements keyed by the coordinate, then a deformation of each backbone cell where a river
-turns, which makes the right angle a slant. Both steps are reversible and never fold, so
-connections survive, and every export evaluates the same function. The whole enabled world is
+noise displacements keyed by the coordinate, then a smoothing of the courses of larger rivers over
+several backbone cells with a small random bend, then a deformation of each backbone cell where a
+river turns, which makes the right angle a slant. All steps are reversible and never fold, so
+connections survive, and every export evaluates the same function. Fine terrain detail is read
+before the last two steps, so close-ups near rivers do not show stretched texture. The whole enabled world is
 displaced, relief included. World edges map onto themselves; the wrap join, cube seams and poles
 stay continuous.
 
@@ -338,8 +343,10 @@ Dry ground beside a river may still lie below its surface: conditioning never bu
 ## Determinism and resource limits
 
 The coarse heights use the `world.geography` stream for landform envelopes and the
-`world.water.backbone` stream for the relief of enabled worlds; routing and topology consume no
-random numbers. Drawing from the independent `world.water.refinement` or `world.water.basins`
+`world.water.backbone` stream for the relief of enabled worlds. Receiver choice draws from
+`world.water.routing`, two numbers per cell in cell order, and course smoothing from
+`world.water.smoothing`, one vector per lattice vertex; topology consumes no random numbers.
+Drawing from the independent `world.water.refinement` or `world.water.basins`
 namespaces cannot change the backbone. Refinement uses
 `world.water.refinement:<canonical-parent-id>` rather than query order. No global
 random state or unordered traversal decides results.

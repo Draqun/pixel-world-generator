@@ -62,6 +62,11 @@ independent of request bounds and order, and SHALL preserve connections, feature
 level surface per lake and agreement between overview and region samples. A river SHALL be wet
 within 0.75 m of its course, however narrow it is, so it stays connected on the one-metre raster.
 
+#### Scenario: Whole-world overview
+- **WHEN** a major-water overview of an Earth-sized or continental world is viewed as a whole
+- **THEN** river courses do not run predominantly along the axes of the generation grid, apart from
+  the stretching the map projection adds near the poles
+
 #### Scenario: Adjacent regional exports
 - **WHEN** a curved river or shoreline crosses the border between two regional exports
 - **THEN** both exports agree on it at every shared or adjacent sample

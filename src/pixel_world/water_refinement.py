@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
-from pixel_world.displacement import Displacement, along
+from pixel_world.displacement import along
 from pixel_world.overview import overview_shape
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, finite
@@ -648,6 +648,8 @@ def _channel_preserves_inlets(
 
 MIN_HALF_M = 0.75  # in the world; above half a pixel diagonal, so a course wets an unbroken line
 _REACH_STRETCH = 8.0  # carrier metres per real metre around an anchor, at most
+# The stretch is measured at the anchor itself and changes close to it: by 1.118 at most in tests.
+_STRETCH_ERROR = 1.12
 _ANCHORS_ACROSS = 8  # overview spacings across the cell whose anchors its descendants share
 _ANCHORS_KEPT = 1 << 17  # positions held at once, some 10 MB
 _anchor_cache: list = [None, None, {}, 0]  # backbone, its displacement, anchors per cell, count
@@ -733,7 +735,7 @@ def _anchors_around(base: WorldBackbone, address: CellAddress, reach_m: float) -
     cells share the candidates of the ancestor that is a few overview spacings across.
     """
     if _anchor_cache[0] is not base:
-        _anchor_cache[:] = base, Displacement(base), {}, 0
+        _anchor_cache[:] = base, base.displacement, {}, 0
     moved, cache = _anchor_cache[1], _anchor_cache[2]
     address = _anchor_cell(base, address)
     key = address, 2 ** math.ceil(math.log2(max(reach_m, 16.0)))  # few reaches share an entry
@@ -803,7 +805,7 @@ def _anchor_conflicts(
         if not close.size:
             continue
         direction = away[close] / np.maximum(distance[close], 1e-300)[:, None]
-        stretch = along(columns[close], direction)
+        stretch = along(columns[close], direction) * _STRETCH_ERROR
         wet = np.maximum(wet_m, floor_m * stretch)
         near[number] = np.any(distance[close] * scale <= wet + clearance * stretch + 1e-9)
     return near
@@ -1900,7 +1902,9 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
         second = np.rad2deg(np.arctan2(z, np.hypot(x, y)))
     else:
         first, second = points[:, 0], points[:, 1]
-    ground = base.world.height_min_m + terrain_samples(base.world, first, second) * (
+    moved = base.displacement
+    detail_at = moved.positions(moved.detail(moved.points(first, second)))
+    ground = base.world.height_min_m + terrain_samples(base.world, first, second, detail_at) * (
         base.world.height_range_m / 65535
     )
     return refine_patch(base, parent, ground)

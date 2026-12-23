@@ -365,7 +365,7 @@ def test_spherical_windows_hold_every_pixel_on_its_own_face(anchor):
 
 @pytest.mark.usefixtures("undisplaced")
 def test_refinement_suitability_field_stays_raw(monkeypatch):
-    world = make("flat", seed=SEED)
+    world = make("flat", seed=8)  # its first inland river cuts into the raw ground
     x, y = river_point(world)
     region = Region(x - 64, y - 64, 128, 128)
     raw = regional.terrain_samples(world, *positions(world, region))

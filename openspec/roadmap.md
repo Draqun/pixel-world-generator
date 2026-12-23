@@ -43,7 +43,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 
 | Change | Status | Next action |
 | --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 20/20 tasks; 0 slices remaining | Awaiting owner acceptance of the reference images, then spec sync and archive |
+| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 23/23 tasks; 0 slices remaining | Awaiting owner acceptance of the maps, then spec sync and archive |
 | biome-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await the global water contract; reconcile the single-map proposal before world-linked implementation |
 | settlement-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await biomes and a world-linked placement contract |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |

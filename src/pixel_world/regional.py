@@ -102,9 +102,13 @@ def _anchor_gate(world: WorldDefinition, first: NDArray, second: NDArray) -> NDA
 
 
 def _terrain_field(
-    world: WorldDefinition, first: NDArray, second: NDArray, at: tuple | None = None
+    world: WorldDefinition,
+    first: NDArray,
+    second: NDArray,
+    at: tuple | None = None,
+    detail_at: tuple | None = None,
 ) -> NDArray:
-    """Relief and detail evaluated at `at` (displaced positions), anchored at first, second."""
+    """Relief at `at` and detail at `detail_at` (displaced positions), anchored at first, second."""
     controls = regional_controls(world)
     first, second = np.broadcast_arrays(
         np.asarray(first, dtype=float), np.asarray(second, dtype=float)
@@ -113,6 +117,8 @@ def _terrain_field(
     if at is not None:
         first, second = (np.asarray(value).reshape(first.shape) for value in at)
     coarse = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
+    if detail_at is not None:
+        first, second = (np.asarray(value).reshape(coarse.shape) for value in detail_at)
     salts = step_rng(world.seed, "world.detail").integers(0, 2**64, size=4, dtype=np.uint64)
     detail = np.zeros_like(coarse)
     if world.geometry == "flat":
@@ -133,14 +139,18 @@ def _terrain_field(
     return np.clip(coarse + gate * detail, 0, 1)
 
 
-def terrain_samples(world: WorldDefinition, first: NDArray, second: NDArray) -> NDArray[np.uint16]:
+def terrain_samples(
+    world: WorldDefinition, first: NDArray, second: NDArray, detail_at: tuple | None = None
+) -> NDArray[np.uint16]:
     """Raw uint16 terrain at metres (flat) or longitude/latitude degrees (sphere).
 
     Never eroded or water-conditioned, even for hydrology-enabled worlds: refinement routes
     water over this field, so conditioning it would define the water in terms of itself. For
-    those worlds the positions are carrier positions, which exports reach by displacement.
+    those worlds the positions are carrier positions, which exports reach by displacement, and
+    `detail_at` gives the matching detail positions.
     """
-    return np.rint(_terrain_field(world, first, second) * 65535).astype(np.uint16)
+    field = _terrain_field(world, first, second, detail_at=detail_at)
+    return np.rint(field * 65535).astype(np.uint16)
 
 
 def region_context(world: WorldDefinition, region: Region) -> tuple[int, float]:
@@ -208,17 +218,18 @@ def _positions(world: WorldDefinition, region: Region, x: NDArray, y: NDArray) -
 
 def _carrier(
     moved: Displacement, world: WorldDefinition, region: Region, halo: int = 0
-) -> NDArray[np.float64]:
-    """Carrier points of every pixel centre, rows by columns by coordinate."""
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Carrier and detail points of every pixel centre, each rows by columns by coordinate."""
     columns, rows = region.width + 2 * halo, region.height + 2 * halo
     x = region.x_m + np.arange(-halo, region.width + halo, dtype=float) + 0.5
-    result = np.empty((rows, columns, 3 if world.geometry == "sphere" else 2))
+    result = np.empty((2, rows, columns, 3 if world.geometry == "sphere" else 2))
     for start in range(0, rows, ROW_BATCH):
         count = min(ROW_BATCH, rows - start)
         y = region.y_m + np.arange(start - halo, start - halo + count, dtype=float) + 0.5
         first, second = _positions(world, region, x[None, :], y[:, None])
-        result[start : start + count] = moved.carrier(first, second).reshape(count, columns, -1)
-    return result
+        points = np.stack(moved.carrier_and_detail(first, second))
+        result[:, start : start + count] = points.reshape(2, count, columns, -1)
+    return result[0], result[1]
 
 
 def water_windows(
@@ -233,7 +244,7 @@ def water_windows(
     """
     columns, rows = base.mesh.layout.columns, base.mesh.layout.rows
     if carrier is None:
-        carrier = _carrier(Displacement(base), world, region)
+        carrier = _carrier(base.displacement, world, region)[0]
     margin = 1e-6  # positive extent for a single row or column of pixels
     if world.geometry == "flat":
         x, y = carrier[..., 0], carrier[..., 1]
@@ -309,18 +320,21 @@ def generate_region(
     rows, columns = region.height + 2 * halo, region.width + 2 * halo
     height = np.empty((rows, columns), dtype=np.float64)
     x = region.x_m + np.arange(-halo, region.width + halo, dtype=np.float64) + 0.5
-    moved = carrier = None
+    moved = carrier = detail = None
     if world.hydrology.model != "none":
         # Displace once: relief, the water windows and the conditioning all read these points.
-        moved = Displacement(water_model(world)[0])
-        carrier = _carrier(moved, world, region, halo)
+        moved = water_model(world)[0].displacement
+        carrier, detail = _carrier(moved, world, region, halo)
 
     def field(row: int, column: int, first: NDArray, second: NDArray) -> NDArray:
-        at = None
+        at = detail_at = None
         if moved is not None:
-            points = carrier[row : row + first.shape[0], column : column + first.shape[1]]
-            at = moved.positions(points.reshape(-1, points.shape[-1]))
-        return _terrain_field(world, first, second, at)
+            window = np.s_[row : row + first.shape[0], column : column + first.shape[1]]
+            at, detail_at = (
+                moved.positions(points[window].reshape(-1, points.shape[-1]))
+                for points in (carrier, detail)
+            )
+        return _terrain_field(world, first, second, at, detail_at)
 
     for start in range(0, rows, ROW_BATCH):
         y = (
