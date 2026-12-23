@@ -378,7 +378,7 @@ Supported `WorldDefinition.parameters` for regional generation (unknown keys are
 
 | Parameter | Default | Meaning and limits |
 | --- | --- | --- |
-| `detail_amplitude_m` | 8 | Maximum residual amplitude, 0 through `height_range_m` |
+| `detail_amplitude_m` | 8 | Maximum residual amplitude, 0 through `height_range_m`; hydrology worlds use half of it |
 | `erosion_iterations` | 0 | Integer 0–64; 0 disables erosion |
 | `erosion_strength` | 0.02 | Fractional stream-power incision coefficient, 0–1 |
 | `erosion_talus` | 0.01 | Height fraction per metre for thermal slope threshold, 0–1 |
