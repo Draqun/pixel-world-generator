@@ -158,8 +158,11 @@ class Displacement:
         Octaves that move nothing further than `tolerance_m` are skipped, so a coarse raster
         need not pay for them.
         """
+        return self.real_of_detail(self.detail(points, tolerance_m), tolerance_m)
+
+    def real_of_detail(self, points: NDArray, tolerance_m: float) -> NDArray[np.float64]:
+        """The real points of detail points, which only the noise octaves have moved."""
         limit = tolerance_m / self._radius if self._radius else tolerance_m
-        points = self._invert(self._smooth_courses, self._unbend(points), limit)
         for length, salt in reversed(self.octaves):
             if self.amplitude_m(length) > tolerance_m:
                 octave = partial(self._octave, length=length, salt=salt)

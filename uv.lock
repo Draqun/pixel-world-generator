@@ -249,7 +249,7 @@ wheels = [
 
 [[package]]
 name = "pixel-world-generator"
-version = "0.12.0"
+version = "0.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },

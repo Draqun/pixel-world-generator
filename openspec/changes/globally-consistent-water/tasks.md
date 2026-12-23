@@ -56,6 +56,10 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 - [x] 9.1 Let side rivers join at a slant that points downstream and let neighbouring rivers on even slopes merge sooner; verify join angles, close parallel rivers, axis share and stretch near water for several seeds and world sizes before and after, that the network stays acyclic with unchanged surfaces, and that no warp folds.
 
+## 10. Terrain without an anchor pattern
+
+- [x] 10.1 Replace the gate that fades terrain detail at overview anchors, in hydrology-enabled worlds only, by subtracting an interpolation of the detail at the anchors; verify exact agreement with the overview at anchors, split-equals-whole, no spectral peak at the anchor spacing on small worlds, normal detail strength at anchors, poles and seams, and unchanged bytes without hydrology.
+
 ## Workflow follow-up
 
 - After the final slice and owner acceptance, synchronize specs and archive this change in its

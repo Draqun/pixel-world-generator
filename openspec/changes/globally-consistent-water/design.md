@@ -316,6 +316,26 @@ by one more point but stretches lakes and banks beyond what 0.10.0 did, so the n
 weakened to make room for it. Fine terrain detail is read before smoothing and bend cuts; reading it
 after them showed as streaks in close-ups.
 
+Terrain detail used to be multiplied by a gate that is zero at every overview anchor. Where the 512 m
+and 128 m octaves are far from zero, the gate itself became visible: a regular field of dots 31 m
+apart on a 16 km world. Enabled worlds now subtract, per octave, a Catmull-Rom interpolation of the
+octave's values at the anchors. An anchor acts about two octave lengths far, at most to the
+second anchor and never across a pole. Octaves of at least twice the anchor spacing are dropped,
+because anchors that close cancel them. The detail is scaled by 0.5, the mean of the old gate on flat
+worlds; on spheres that gate also faded towards the poles and its mean was 1/3. At full strength the
+ground beside rivers lay about twice as far below the water. Correcting all octaves together drew
+rings around the poles of small spheres. Worlds without hydrology keep the gate and their bytes.
+Erosion still uses the gate, which shows on small worlds from an erosion strength of about 0.1.
+
+A 16 km world loses most of its detail height this way (standard deviation 1.07 m before, 0.16 m now;
+median dry slope 5.2 before, 2.6 degrees now), because most of it was the pattern. Larger worlds keep
+more: their anchors are further apart than the octaves are long.
+
+Refinement routes water at carrier positions, so it reads the detail at the real position where a
+region shows that ground. Correcting at the carrier position instead left the routed ground 1.0 m
+(root mean square) off the shown ground at 256 km; now it is 0.04 m. The inverse displacement stops
+at a quarter of the anchor spacing: a closer one costs several times as much for centimetres.
+
 Two other cures for straight courses were rejected. A finer backbone at 128 cells per axis took 2.5
 times as long for the 4000 km overview (5.8 s against 2.3 s) with a `water.json` 4 times as large,
 and the Earth sphere exceeded the ocean vertex budget. Diagonal (8-way) routing would need corner

@@ -363,8 +363,13 @@ spacing is one metre; actual surface distances can differ within the disclosed t
 Terrain adds four smooth, spatially hashed value-noise levels with nominal spacing
 512/128/32/8 metres and weights 1/0.5/0.25/0.125, using the independent `world.detail` stream.
 Flat x periods are integer world-lattice periods, so their exact spacing is `width_m/ceil(width_m/spacing)`.
-Spheres sample three-dimensional Cartesian lattices in metres; detail vanishes at the poles.
-A smooth gate vanishes at every saved overview anchor, whether or not its image exists.
+Spheres sample three-dimensional Cartesian lattices in metres. Every saved overview anchor keeps the
+overview's height, whether or not its image exists. In worlds without hydrology a smooth gate
+multiplies the detail and vanishes at every anchor and at the poles, which shows as a dot pattern
+where anchors are close, as on 16 km worlds. In worlds with hydrology a smooth interpolation of the
+detail at the anchors is subtracted instead, each level at half its weight, and levels of at least
+twice the anchor distance are left out, so no pattern shows. A 16 km world loses most of its detail
+height this way, because most of it was the pattern.
 The same coarse field and shared uint16 quantization preserve all reference values; the overview
 still does not resolve coastlines or terrain between anchors. Seed, coordinates and settings,
 rather than tile names or request order, determine the result.
@@ -373,7 +378,7 @@ Supported `WorldDefinition.parameters` for regional generation (unknown keys are
 
 | Parameter | Default | Meaning and limits |
 | --- | --- | --- |
-| `detail_amplitude_m` | 8 | Maximum residual amplitude, 0 through `height_range_m` |
+| `detail_amplitude_m` | 8 | Maximum residual amplitude, 0 through `height_range_m`; hydrology worlds use half of it |
 | `erosion_iterations` | 0 | Integer 0–64; 0 disables erosion |
 | `erosion_strength` | 0.02 | Fractional stream-power incision coefficient, 0–1 |
 | `erosion_talus` | 0.01 | Height fraction per metre for thermal slope threshold, 0–1 |

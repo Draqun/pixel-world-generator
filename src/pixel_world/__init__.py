@@ -1,3 +1,3 @@
 """Seeded world map generator. 1 px = 1 m."""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
