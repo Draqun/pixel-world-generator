@@ -3,7 +3,9 @@
 Moisture and snow are artistic proxies, not a climate model.
 """
 
+import heapq
 import math
+from functools import lru_cache
 
 import numpy as np
 from numpy.typing import NDArray
@@ -50,6 +52,8 @@ ROCK_STEP_M = 1
 # Wetland reaches this far from fresh water where the climate is as moist as WET_MOISTURE, and
 # further or less far by WETLAND_GAIN_M per unit of climate. Noise of the octaves (lattice spacing
 # in metres, weight) then widens the strip and breaks it off; it never passes WATER_REACH_M.
+# The same noise shapes the moisture that water adds, so forest beside water widens and breaks off
+# with the wetland.
 WETLAND_WIDTH_M = 32.0
 WETLAND_GAIN_M = 200.0
 WETLAND_MOST_M = 64.0  # before the noise; without it, wet zones showed the smooth outline of 128 m
@@ -64,6 +68,10 @@ _OVERVIEW_RELIEF = 60.0
 
 SNOW_STREAM = "world.biomes.snow"
 SNOW_LINE_DEG = 66.5
+SEASON_SHIFT_DEG = 10.0
+# Northern-hemisphere names: how far the north snow line lies poleward of SNOW_LINE_DEG. The south
+# one lies as far the other way. A season changes snow only.
+SEASONS = {"spring": 0.0, "summer": SEASON_SHIFT_DEG, "autumn": 0.0, "winter": -SEASON_SHIFT_DEG}
 # The snow edge is moved by fractal noise on the unit direction: each octave has a quarter of
 # the height and of the lattice spacing of the one before, so the edge is ragged at every scale.
 # The sum of all heights stays within SNOW_OFFSET_DEG.
@@ -80,6 +88,14 @@ CLIMATE_CELLS = ((4, 0.50), (16, 0.40))
 CLIMATE_LENGTHS_M = ((4096.0, 0.04), (512.0, 0.07), (128.0, 0.04), (32.0, 0.015), (8.0, 0.005))
 WATER_REACH_M = 128.0  # the context query_water adds around its windows
 WATER_WEIGHT = 0.4
+
+# Dryness: the cost of the cheapest way over land from the sea, per backbone cell. A way costs
+# its length plus DRY_CLIMB_M for climbing the whole height range; DRY_FULL_M is fully dry.
+# Worlds smaller than DRY_WORLD_M are dry in proportion, or their hills would make deserts.
+DRYNESS_WEIGHT = 0.5  # 0.35 hardly showed beside the spread of the climate noise
+DRY_CLIMB_M = 16_000_000.0
+DRY_FULL_M = 3_500_000.0
+DRY_WORLD_M = 4_000_000.0
 _NOISE_BATCH = 16_384
 _ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the anchor itself
 # A turn by 73 degrees about a skew axis. Its powers never bring a lattice plane back onto a
@@ -87,8 +103,20 @@ _ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the an
 _TURN = np.array(((6, 2, 3), (2, 3, -6), (-3, 6, 2))) / 7
 
 
-def check_region_biomes(world: WorldDefinition, biomes: bool) -> None:
+def snow_lines(season: str) -> tuple[float, float]:
+    """The north and south snow lines of a season, in degrees from the equator."""
+    return SNOW_LINE_DEG + SEASONS[season], SNOW_LINE_DEG - SEASONS[season]
+
+
+def check_region_biomes(world: WorldDefinition, biomes: bool, season: str = "spring") -> None:
     """Reject an unsupported request before any generation or write."""
+    if season not in SEASONS:
+        raise ValueError(f"unknown season {season!r}; use {', '.join(SEASONS)}")
+    if season != "spring":
+        if not biomes:
+            raise ValueError("--season changes biome layers only; add --biomes")
+        if world.geometry != "sphere":
+            raise ValueError("a flat world has no latitude and no seasons; drop --season")
     if biomes and world.hydrology.model == "none":
         raise ValueError(
             "biome layers are unavailable for a world without hydrology; "
@@ -402,6 +430,79 @@ def proximity_at(
     return near
 
 
+def dryness_cells(base: WorldBackbone) -> NDArray[np.float64]:
+    """Dryness in [0, 1] of every backbone cell, from its sea cells and cell heights."""
+    world, mesh, drainage = base.world, base.mesh, base.drainage
+    cells = len(mesh.cell_ids)
+    around = [set() for _ in range(cells)]  # cells that share a corner
+    for vertex in np.flatnonzero(mesh.vertex_is_corner):
+        for cell in mesh.vertex_sources[vertex]:
+            around[cell].update(mesh.vertex_sources[vertex])
+    places = mesh.positions
+    height = np.maximum(drainage.ground_m, world.sea_level_m) / world.height_range_m
+    cost = np.where(drainage.sea, 0.0, np.inf)
+    heap = [(0.0, int(cell)) for cell in np.flatnonzero(drainage.sea)]
+    while heap:
+        spent, cell = heapq.heappop(heap)
+        if spent > cost[cell]:
+            continue
+        for other in sorted(around[cell]):
+            if world.geometry == "sphere":
+                cosine = float(places[cell] @ places[other])
+                length = world.radius_m * math.acos(min(1.0, max(-1.0, cosine)))
+            else:
+                east, south = places[other, :2] - places[cell, :2]
+                if world.boundary == "wrap_x":
+                    east -= round(east / world.width_m) * world.width_m
+                length = math.hypot(east, south)
+            total = spent + length + DRY_CLIMB_M * max(0.0, height[other] - height[cell])
+            if total < cost[other]:
+                cost[other] = total
+                heapq.heappush(heap, (total, other))
+    if world.geometry == "sphere":
+        longest = 2 * math.pi * world.radius_m
+    else:
+        longest = max(world.width_m, world.height_m)
+    dry = np.minimum(cost / DRY_FULL_M, 1) * min(longest / DRY_WORLD_M, 1)
+    dry[np.isinf(cost)] = 0  # no sea, nothing to be cut off from
+    return dry
+
+
+@lru_cache(maxsize=1)
+def _dryness(world: WorldDefinition) -> tuple[NDArray[np.float64], float]:
+    """Dryness at the four corners of every backbone cell, and its mean over the land."""
+    base = water_model(world)[0]
+    mesh, dry = base.mesh, dryness_cells(base)
+    cells = len(mesh.cell_ids)
+    areas = np.where(base.drainage.sea, 0, mesh.areas_m2)
+    mean = float(dry @ areas / areas.sum()) if areas.any() else 0.0
+    # Every cell has eight triangles around its centre; every other one starts at a corner.
+    corners = mesh.triangles[:, 1].reshape(cells, 8)[:, ::2]
+    shared = np.zeros(len(mesh.vertex_ids))
+    for vertex in np.flatnonzero(mesh.vertex_is_corner):
+        sources = list(mesh.vertex_sources[vertex])
+        shared[vertex] = dry[sources].mean()
+    return shared[corners], mean
+
+
+def dryness_at(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Dryness in [0, 1] at carrier points, bilinear inside the backbone cell."""
+    corners = _dryness(base.world)[0]
+    if base.world.boundary == "wrap_x":
+        points = np.stack((points[:, 0] % base.world.width_m, points[:, 1]), axis=1)
+    _, cell, local = base.displacement._cells(points)
+    east, south = ((np.clip(local, -1, 1) + 1) / 2).T
+    q = corners[cell]  # north-west, north-east, south-east, south-west
+    north = q[:, 0] + (q[:, 1] - q[:, 0]) * east
+    return north + (q[:, 3] + (q[:, 2] - q[:, 3]) * east - north) * south
+
+
+def _drying(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """What dryness takes off the moisture. The climate is raised by what it takes off the
+    average land, so a world keeps its forests and they move towards its coasts."""
+    return DRYNESS_WEIGHT * (dryness_at(base, points) - _dryness(base.world)[1])
+
+
 def moisture_at(
     base: WorldBackbone,
     sources: tuple[FreshWater, FreshWater | None],
@@ -411,30 +512,39 @@ def moisture_at(
 ) -> NDArray[np.float64]:
     """Moisture in [0, 1] at N positions, see `proximity_at`."""
     near = proximity_at(base, sources, first, second, points)
-    return _moisture(climate(base, points), near)
+    noise = shore_noise(base, points, near)
+    return _moisture(climate(base, points), near, noise, _drying(base, points))
 
 
-def _moisture(dampness: NDArray, near: NDArray) -> NDArray[np.float64]:
-    return np.clip(dampness + WATER_WEIGHT * near, 0, 1)
+def shore_noise(
+    base: WorldBackbone, points: NDArray[np.float64], near: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Noise of WETLAND_OCTAVES where fresh water is within reach, 0 elsewhere."""
+    noise = np.zeros(len(points))
+    at = np.flatnonzero(near)
+    noise[at] = _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
+    return noise
+
+
+def _moisture(
+    dampness: NDArray, near: NDArray, noise: NDArray, drying: NDArray
+) -> NDArray[np.float64]:
+    # Noise below 0 weakens the water's share and pulls it in; above 0 lets it reach further.
+    # In the water itself (near is 1) it stays whole, or lakes would look blotchy.
+    wet = np.where(near < 1, np.clip(1 + noise, 0, 1) * near**0.5**noise, 1.0)
+    return np.clip(dampness + WATER_WEIGHT * wet - drying, 0, 1)
 
 
 def wetland_shore(
-    base: WorldBackbone,
-    points: NDArray[np.float64],
-    near: NDArray[np.float64],
-    dampness: NDArray[np.float64],
+    near: NDArray[np.float64], dampness: NDArray[np.float64], noise: NDArray[np.float64]
 ) -> NDArray[np.bool_]:
     """Which positions lie within the wetland width of fresh water, see WETLAND_WIDTH_M.
 
-    `near` and `dampness` are their nearness to water and their climate.
+    `near`, `dampness` and `noise` are their nearness to water, their climate and `shore_noise`.
     """
-    shore = near > 0
-    at = np.flatnonzero(shore)
-    width = WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness[at] - WET_MOISTURE)
+    width = WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness - WET_MOISTURE)
     width = np.clip(width, 0, WETLAND_MOST_M)
-    width *= 1 + _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
-    shore[at] = near[at] > water_proximity(width)
-    return shore
+    return near > water_proximity(width * (1 + noise))
 
 
 def snow_at(
@@ -516,6 +626,7 @@ def region_layers(
     category: NDArray[np.uint8],
     water: RefinedWater,
     kept: dict,
+    season: str = "spring",
 ) -> dict[str, NDArray[np.uint8]]:
     """Every biome layer of a region, from what its terrain and water were made of.
 
@@ -539,9 +650,10 @@ def region_layers(
         points = kept["carrier"][rows].reshape(-1, kept["carrier"].shape[-1])
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near)
-        snow = snow_at(base, first.ravel(), second.ravel(), points)
-        shore = wetland_shore(base, points, near, dampness)
+        noise = shore_noise(base, points, near)
+        value = _moisture(dampness, near, noise, _drying(base, points))
+        snow = snow_at(base, first.ravel(), second.ravel(), points, *snow_lines(season))
+        shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
@@ -621,6 +733,7 @@ def overview_layers(
     pixels: NDArray[np.uint16],
     kept: dict,
     symbols: NDArray[np.bool_],
+    season: str = "spring",
 ) -> dict[str, NDArray[np.uint8]]:
     """Every biome layer of the whole-world overview: the region rules at its sample centres.
 
@@ -643,9 +756,10 @@ def overview_layers(
         natural[dry] = _natural_slope_around(world, first[dry], second[dry])
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
-        value = _moisture(dampness, near)
-        snow = snow_at(base, first, second, points)
-        shore = wetland_shore(base, points, near, dampness)
+        noise = shore_noise(base, points, near)
+        value = _moisture(dampness, near, noise, _drying(base, points))
+        snow = snow_at(base, first, second, points, *snow_lines(season))
+        shore = wetland_shore(near, dampness, noise)
         ids = classify(category[rows].ravel(), natural, snow, shore, value)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
         biome[rows] = ids.reshape(category[rows].shape)
@@ -663,9 +777,9 @@ def overview_layers(
     }
 
 
-def region_biome_metadata(metadata: dict) -> dict:
+def region_biome_metadata(metadata: dict, season: str = "spring") -> dict:
     """Add the biome layers to the metadata of a region export."""
-    return _biome_metadata(metadata) | {
+    return _biome_metadata(metadata, season) | {
         "slope": {
             "layer": SLOPE_LAYER,
             "encoding": "uint8; degrees = value / 255 * 90",
@@ -677,9 +791,9 @@ def region_biome_metadata(metadata: dict) -> dict:
     }
 
 
-def overview_biome_metadata(metadata: dict) -> dict:
+def overview_biome_metadata(metadata: dict, season: str = "spring") -> dict:
     """Add the biome layers to the metadata of an overview export."""
-    result = _biome_metadata(metadata)
+    result = _biome_metadata(metadata, season)
     result["biome"] |= {
         "rule": "the region rules at each sample centre, with backbone water only",
         "preview_water_symbols": "major overview water, drawn on the preview only",
@@ -691,9 +805,11 @@ def overview_biome_metadata(metadata: dict) -> dict:
     return result
 
 
-def _biome_metadata(metadata: dict) -> dict:
+def _biome_metadata(metadata: dict, season: str) -> dict:
     omitted = [layer for layer in metadata["omitted_layers"] if layer != "biomes"]
+    north, south = snow_lines(season)
     return metadata | {
+        "season": season,
         "omitted_layers": omitted,
         "biome": {
             "layer": BIOME_LAYER,
@@ -725,8 +841,8 @@ def _biome_metadata(metadata: dict) -> dict:
             "snow": {
                 "geometry": "spherical worlds only",
                 "rule": "abs(latitude) >= line + offset",
-                "north_line_degrees": SNOW_LINE_DEG,
-                "south_line_degrees": SNOW_LINE_DEG,
+                "north_line_degrees": north,
+                "south_line_degrees": south,
                 "stream": SNOW_STREAM,
                 "offset_bound_degrees": SNOW_OFFSET_DEG,
                 "offset": (
@@ -739,12 +855,26 @@ def _biome_metadata(metadata: dict) -> dict:
             "layer": MOISTURE_LAYER,
             "encoding": "uint8; moisture = value / 255",
             "method": (
-                "climate + water_weight * max(0, 1 - d / water_reach_m) ** 2, clipped to [0, 1]; "
+                "climate + water_weight * w - dryness.weight * (dryness - its world mean over "
+                "land), clipped to [0, 1]; w = min(1, max(0, 1 + n)) * "
+                "max(0, 1 - d / water_reach_m) ** (2 ** (1 - n)), and 1 in water; "
+                "n is the noise of biome.wetland_width at the same point; "
                 "d is the carrier distance to lake or river water; water finer than the backbone "
                 "fades out within 1 m of an overview anchor; river courses are cut at the sea"
             ),
             "water_reach_m": WATER_REACH_M,
             "water_weight": WATER_WEIGHT,
+            "dryness": {
+                "weight": DRYNESS_WEIGHT,
+                "method": (
+                    "cheapest way from the sea over the backbone cells and their eight neighbours; "
+                    "it costs its length plus climb_m for climbing the whole height range; "
+                    "min(1, cost / full_m) * min(1, world size / world_m), bilinear inside a cell"
+                ),
+                "climb_m": DRY_CLIMB_M,
+                "full_m": DRY_FULL_M,
+                "world_m": DRY_WORLD_M,
+            },
             "climate": {
                 "stream": CLIMATE_STREAM,
                 "method": "0.5 + weighted, turned 3D value noise at carrier points, within [0, 1]",

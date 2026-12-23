@@ -292,6 +292,23 @@ def main(out: Path) -> None:
             f"| {directory.name} | [biome-preview.png]({path}/biome-preview.png) | "
             f"[README]({path}/README.md) |"
         )
+        # Flat worlds have no latitude, so only the sphere has seasons.
+        seasons = ("summer", "autumn", "winter") if world.geometry == "sphere" else ()
+        for season in seasons:
+            _, measured = _command(project, "world-overview", "--biomes", "--season", season)
+            made = project / f"overview-biomes-{season}"
+            measurements.append({"project": name, "view": made.name} | measured)
+            shares.append((made.name, _shares(world, made)))
+            path = f"{name}/{made.name}"
+            rows.append(
+                f"| {made.name} | [biome-preview.png]({path}/biome-preview.png) | "
+                f"[README]({path}/README.md) |"
+            )
+            same = ["heightmap.png", "moisture.png"]
+            if season == "autumn":
+                same += ["biome.png", "biome-preview.png"]
+            for raster in same:
+                assert (made / raster).read_bytes() == (directory / raster).read_bytes()
         plain = read_png(project / "overview/heightmap.png")[0]
         for other in ("overview-major", "overview-biomes-spring"):
             assert np.array_equal(plain, read_png(project / other / "heightmap.png")[0])
@@ -316,7 +333,7 @@ def main(out: Path) -> None:
                 f"| {kind} biomes | [biome-preview.png]({path}/biome-preview.png) | "
                 f"[README]({path}/README.md) |"
             )
-        assert len(load_project(project).coverage) == 3 + 2 * len(crops)
+        assert len(load_project(project).coverage) == 3 + 2 * len(crops) + len(seasons)
         rows += ["", "Biomes, percent of the land of each view:", ""]
         rows += [f"| View | {' | '.join(BIOMES[1:])} |", f"|{' --- |' * len(BIOMES)}"]
         rows += [f"| {view} | {' | '.join(map(str, found.values()))} |" for view, found in shares]
@@ -329,10 +346,10 @@ def main(out: Path) -> None:
         f"""# World water reference suite
 
 Bounded and wrapped flat worlds of 4000 x 4000 km and an Earth-sized sphere. Each has a
-terrain-only, a major-water and a biome overview and {SIZE} x {SIZE} m detailed crops of a major
-river, a river mouth, a confluence and a small lake; the wrapped world adds the wrapped join, the
-sphere a cube-face seam and the river port closest to a pole. Crop previews shade each crop by its
-own relief. Each crop is also exported with --biomes.
+terrain-only, a major-water and a biome overview (the sphere one per season) and {SIZE} x {SIZE} m
+detailed crops of a major river, a river mouth, a confluence and a small lake; the wrapped world
+adds the wrapped join, the sphere a cube-face seam and the river port closest to a pole. Crop
+previews shade each crop by its own relief. Each crop is also exported with --biomes.
 
 {(chr(10) * 2).join(sections)}
 

@@ -53,11 +53,11 @@ world edges.
 
 ### Requirement: Moisture is a recorded deterministic proxy
 Moisture SHALL lie in zero to one and SHALL combine a coordinate-keyed climate field, proximity to
-lake and river water within 128 metres, and the dryness of the interior. Sea SHALL NOT count as fresh water. `moisture.png` SHALL
+lake and river water within 128 metres, varied by the wetland noise, and the dryness of the interior. Sea SHALL NOT count as fresh water. `moisture.png` SHALL
 encode it into 0 to 255.
 
 #### Scenario: Freshwater proximity
-- **WHEN** two positions have equal climate and dryness values
+- **WHEN** two positions have equal climate, dryness and wetland-noise values
 - **THEN** the one closer to fresh water has moisture no lower than the other
 
 #### Scenario: Far from water
@@ -66,10 +66,10 @@ encode it into 0 to 255.
 
 ### Requirement: Land cut off from the sea is drier
 Dryness SHALL be a deterministic field computed once per world on the water backbone from the
-distance over land to the sea, made longer by climbing high ground, and interpolated at a position.
-It SHALL NOT need regional context, SHALL be continuous across wrap joins and cube seams, and SHALL
-only lower moisture. It SHALL weaken on worlds smaller than the recorded size, and SHALL be zero on
-a world without sea. It SHALL NOT be described as wind or climate simulation.
+distance over land to the sea, made longer by climbing high ground. It SHALL NOT need regional
+context and SHALL be continuous across wrap joins and cube seams. It SHALL shift moisture by its
+difference from the average land, weaken on worlds smaller than the recorded size, and be zero on a
+world without sea. It SHALL NOT be described as wind or climate simulation.
 
 #### Scenario: Behind a ridge
 - **WHEN** two synthetic lowlands are equally far from the sea and a ridge separates one of them
@@ -81,7 +81,7 @@ a world without sea. It SHALL NOT be described as wind or climate simulation.
 
 #### Scenario: Small world
 - **WHEN** a 16 km world has hills
-- **THEN** dryness lowers its moisture by no more than the recorded size factor allows
+- **THEN** dryness changes its moisture by no more than the recorded size factor allows
 
 #### Scenario: Overview and region
 - **WHEN** an overview and a region sample the same anchor
