@@ -374,7 +374,7 @@ def _presentation(world: WorldDefinition, major: MajorWater) -> dict:
             "lake_display_size": (
                 "at least one overview pixel at each backbone node, joined along drainage links"
             ),
-            "physical_width_field": "width_m; display width is symbolic, not physical",
+            "physical_width_field": "width_m is modelled; display width is symbolic, not physical",
             "pixel_meaning": "categorical depiction, not fractional water coverage",
         },
         "omitted_by_presentation": dict(major.omitted),

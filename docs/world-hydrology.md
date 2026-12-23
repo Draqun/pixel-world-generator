@@ -60,7 +60,7 @@ those two steps leaves a directory that `coverage.json` does not list; delete it
 
 `water.json` is compact canonical JSON in world coordinates (metres, or longitude/latitude degrees):
 feature IDs, kinds, upstream and downstream IDs, lake outlet IDs, sea and lake polygons, river lines
-with a surface elevation at every line point, physical width and estimated drainage area. A
+with a surface elevation at every line point, modelled width and estimated drainage area. A
 reference to a filtered feature is listed under `omitted_upstream_ids`, `omitted_downstream_ids` or
 `omitted_outlet_id`. Filtered water is counted in `omitted_by_presentation`; it remains part of the
 model.
@@ -124,7 +124,8 @@ Its greys do not compare between regions.
 positions, within `geometry_tolerance_m` (1 m) of the water in `water.png`: saved carrier geometry
 is subdivided and displaced back with the same densifier as the
 [major-water overview](#major-water-overview). As there, `x` is continuous along a ring or line, so
-it may leave the world at a wrap join. To rebuild the water of a region:
+it may leave the world at a wrap join. On a sphere longitude stays in [-180, 180) and jumps at the
+antimeridian; take the short arc. To rebuild the water of a region:
 
 - a sea or lake is the inside of any of its `polygons`;
 - a river is the inside of any of its `banks` rings (each the displaced outline of one saved reach),
@@ -137,7 +138,8 @@ It lists the features whose footprint, channel or dry connection meets the regio
   canonical cell that owns refined water, else null);
 - rivers: the whole `line` with `node_surface_m` interpolated along it, the `banks` that meet the
   region, `width_m` (the modelled width, before displacement) and `drainage_area_m2`;
-- seas and lakes: the `polygons` that meet the region, `surface_m` and `area_m2` (water surface).
+- seas and lakes: the `polygons` that meet the region, `surface_m` and `area_m2` (the model's
+  area, not that of the drawn outline, which can differ by 10% or more).
   Lakes add `outlet_id` and `drainage_area_m2`, which is null for a fine lake whose outlet is
   below the river threshold;
 - `dry_connection`: a lake outlet below `min_river_area_m2`. It is not water;

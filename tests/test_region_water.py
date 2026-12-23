@@ -8,18 +8,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pixel_world import writer
+from pixel_world import region_water, writer
 from pixel_world.cli import main
 from pixel_world.conditioning import water_model
 from pixel_world.displacement import Displacement
 from pixel_world.png import read_png
-from pixel_world.region_water import _locate
+from pixel_world.region_water import (
+    GEOMETRY_TOLERANCE_M,
+    _capsule,
+    _locate,
+    _window,
+    generate_region_water,
+)
 from pixel_world.regional import Region
+from pixel_world.water_refinement import MIN_HALF_M
 from pixel_world.world import HydrologyDefinition
 from pixel_world.writer import create_project, load_project, write_region
 from test_output_readmes import assert_file_table
 from test_regional import hashes
 from test_world_terrain_water import all_water, disabled, make, positions
+from water_json_check import assert_json_matches_png, filled, grid, within
 
 WATER_FILES = ["water.png", "water.json", "water-preview.png"]
 NAMES = ["README.md", "heightmap.png", "heightmap.r16", "metadata.json", *WATER_FILES]
@@ -73,89 +81,6 @@ def rings(features):
     }
 
 
-def grid(world, region, listed):
-    """Listed positions as columns and rows of the region, computed apart from the exporter."""
-    points = np.array(listed, dtype=float)
-    if world.geometry == "sphere":  # azimuthal equidistant about the region's anchor, y south
-        lon, lat = np.deg2rad(points).T
-        away, parallel = lon - math.radians(region.anchor_lon), math.radians(region.anchor_lat)
-        east = np.cos(lat) * np.sin(away)
-        north = math.cos(parallel) * np.sin(lat) - math.sin(parallel) * np.cos(lat) * np.cos(away)
-        cosine = math.sin(parallel) * np.sin(lat) + math.cos(parallel) * np.cos(lat) * np.cos(away)
-        flat = np.hypot(east, north)
-        scale = world.radius_m * np.arctan2(flat, cosine) / np.maximum(flat, 1e-300)
-        points = np.stack((east * scale, -north * scale), axis=1)
-    elif world.boundary == "wrap_x":  # any whole turn of a shape is the same shape
-        middle = region.x_m + region.width / 2
-        points[:, 0] -= np.rint((points[:, 0].mean() - middle) / world.width_m) * world.width_m
-    return points - (region.x_m, region.y_m)
-
-
-def within(shape, lines, reach):
-    """Pixels whose centre is within reach of any segment of the lines."""
-    mask = np.zeros(shape, dtype=bool)
-    limit = np.array(shape[::-1]) - 1
-    for line in lines:
-        for a, b in zip(line[:-1], line[1:], strict=True):
-            low = np.maximum(np.floor(np.minimum(a, b) - reach - 1), 0).astype(int)
-            high = np.minimum(np.ceil(np.maximum(a, b) + reach + 1), limit).astype(int)
-            if (low > high).any():
-                continue
-            x, y = np.meshgrid(np.arange(low[0], high[0] + 1), np.arange(low[1], high[1] + 1))
-            step = b - a
-            px, py = x + 0.5 - a[0], y + 0.5 - a[1]
-            u = np.clip((px * step[0] + py * step[1]) / max(float(step @ step), 1e-12), 0, 1)
-            mask[y, x] |= np.hypot(px - u * step[0], py - u * step[1]) <= reach
-    return mask
-
-
-def filled(shape, ring):
-    """Pixels whose centre is inside the closed ring."""
-    a, b = ring, np.roll(ring, -1, axis=0)
-    mask = np.zeros(shape, dtype=bool)
-    x = np.arange(shape[1]) + 0.5
-    for row in range(shape[0]):
-        y = row + 0.5
-        crosses = (a[:, 1] > y) != (b[:, 1] > y)
-        p, q = a[crosses], b[crosses]
-        at = np.sort(p[:, 0] + (y - p[:, 1]) / (q[:, 1] - p[:, 1]) * (q[:, 0] - p[:, 0]))
-        mask[row] = (len(at) - np.searchsorted(at, x)) % 2
-    return mask
-
-
-def assert_json_matches_png(world, region, directory):
-    """Both ways, to the tolerance water.json states."""
-    category = read_png(directory / "water.png")[0]
-    document = json.loads((directory / "water.json").read_bytes())
-    tolerance = document["geometry_tolerance_m"]
-    assert tolerance == 1.0
-    narrow = document["min_river_half_width_m"]
-    shape = category.shape
-    listed, deep = {}, {}  # per category: pixels near or inside its geometry; surely inside it
-    for code in (1, 2, 3):
-        listed[code], deep[code] = np.zeros(shape, dtype=bool), np.zeros(shape, dtype=bool)
-    for feature in document["features"]:
-        code = {"sea": 1, "lake": 2}.get(feature["kind"], 3)
-        for name in ("polygons", "banks"):
-            for points in feature.get(name, []):
-                ring = grid(world, region, points)
-                inside = filled(shape, ring)
-                edge = within(shape, [np.vstack((ring, ring[:1]))], tolerance)
-                listed[code] |= inside | edge
-                deep[code] |= inside & ~edge
-        if code == 3 and feature["width_m"] > 0:
-            line = grid(world, region, feature["line"])
-            listed[3] |= within(shape, [line], narrow + tolerance)
-            course = within(shape, [line], 0.25)
-            assert category[course].all(), feature["id"]
-    for code in (1, 2, 3):
-        stray = (category == code) & ~listed[code]
-        assert not stray.any(), (code, np.argwhere(stray)[:5].tolist(), int(stray.sum()))
-        allowed = (category > 0) & (category <= code)  # sea over lake over river
-        missing = deep[code] & ~allowed
-        assert not missing.any(), (code, np.argwhere(missing)[:5].tolist(), int(missing.sum()))
-
-
 @pytest.mark.parametrize("topology", MIXED)
 def test_layers_align_with_conditioned_terrain_and_list_their_features(tmp_path, topology):
     world, region = MIXED[topology]
@@ -192,6 +117,13 @@ def test_layers_align_with_conditioned_terrain_and_list_their_features(tmp_path,
             assert feature["drainage_area_m2"] > 0
         if feature["kind"] in ("sea", "lake"):
             assert feature["polygons"] or "dry_connection" in feature
+        if feature["kind"] == "sea":  # an ocean names its listed inflows only
+            assert set(feature["upstream_ids"]) <= set(features)
+        outlines = feature.get("polygons", []) + feature.get("banks", [])
+        outlines += [feature["line"]] if "line" in feature else []
+        points = np.concatenate([grid(world, region, p) for p in outlines] or [np.zeros((0, 2))])
+        if ((points < 0) | (points > (region.width, region.height))).any():
+            assert feature["clipped"], key
     assert_json_matches_png(world, region, directory)
 
     meta = json.loads((directory / "metadata.json").read_bytes())
@@ -230,14 +162,15 @@ def test_terrain_is_identical_with_and_without_water(tmp_path, topology):
 # The second one crosses the wrapped join.
 @pytest.mark.parametrize(
     "topology,region",
-    [(name, region) for name, (_, region) in MIXED.items()]
-    + [("wrap", Region(-100, 3300, 200, 200))],
+    [(name, region) for name, (_, region) in MIXED.items()] + [("wrap", Region(-190, 0, 200, 200))],
 )
 def test_tiles_and_overlaps_agree_with_the_whole_region(tmp_path, topology, region):
     world = MIXED[topology][0]
     path = tmp_path / "world"
     half = region.width // 2
-    whole = layers(export(path, world, region))
+    directory = export(path, world, region)
+    assert_json_matches_png(world, region, directory)
+    whole = layers(directory)
     requests = [
         replace(region, x_m=region.x_m + dx, y_m=region.y_m + dy, width=half, height=half)
         for dy in (0, half)
@@ -313,6 +246,110 @@ def test_channel_edge_alone_lists_its_river(tmp_path):
     pixel, listed = layers(export(path, world, beside))
     assert pixel.item() == 3
     assert any(f["kind"] == "river" and (f["banks"] or f["line"]) for f in listed.values())
+
+
+def test_river_within_the_minimum_width_of_the_region_is_listed(tmp_path):
+    world, region = MIXED["flat"]
+    path = tmp_path / "world"
+    _, features = layers(export(path, world, region))
+    for key, feature in sorted(features.items()):
+        if feature["kind"] != "river":
+            continue
+        line = np.array(feature["line"])
+        # Points every few centimetres, to measure from pixel squares without the exporter.
+        dense = np.concatenate(
+            [
+                np.linspace(a, b, 2 + int(np.hypot(*(b - a)) * 20))
+                for a, b in zip(line[:-1], line[1:], strict=True)
+            ]
+        )
+        banks = [np.array(ring) for ring in feature["banks"]]
+        for x, y in np.unique(np.floor(dense + (0.9, 0)).astype(int), axis=0).tolist():
+            gap = np.hypot(*np.maximum(abs(dense - (x + 0.5, y + 0.5)) - 0.5, 0).T).min()
+            if not 0.2 < gap < 0.7 or any(_locate(world, Region(x, y, 1, 1), ring, closed=True)[0]
+                                          for ring in banks):  # fmt: skip
+                continue
+            listed = layers(export(path, world, Region(x, y, 1, 1)))[1]
+            assert key in listed
+            return
+    raise AssertionError("fixture has no river bank narrower than the minimum width")
+
+
+@pytest.mark.parametrize("topology", ("flat", "sphere"))
+def test_bank_rings_stay_within_tolerance_of_their_reach(topology):
+    world = MIXED[topology][0]
+    half = 40.0
+    if topology == "flat":
+        a, b = np.array((1000.0, 1000.0)), np.array((1300.0, 1400.0))
+        ring = _capsule(world, a, b, half)
+    else:
+        a, b = np.array((1.0, 0.0, 0.0)), np.array((math.cos(0.3), math.sin(0.3), 0.0))
+        ring = _capsule(world, a, b, half) * world.radius_m
+        a, b = a * world.radius_m, b * world.radius_m
+    # Vertices and the middle of every edge, against points along the reach.
+    t = np.linspace(0, 1, 4001)[:, None]
+    course = a + t * (b - a)
+    if topology == "sphere":
+        course *= world.radius_m / np.linalg.norm(course, axis=1)[:, None]
+    middles = (ring[1:] + ring[:-1]) / 2
+    if topology == "sphere":  # edges are arcs: bring their middles back onto the sphere
+        middles *= world.radius_m / np.linalg.norm(middles, axis=1)[:, None]
+    for points in (ring, middles):
+        gap = np.array([np.linalg.norm(course - p, axis=1).min() for p in points])
+        assert (abs(gap - half) <= GEOMETRY_TOLERANCE_M / 2).all()
+
+
+def test_window_holds_what_lies_within_the_minimum_width_of_the_region():
+    world, region = MIXED["flat"]
+    moved = Displacement(water_model(world)[0])
+    low, high = _window(world, region, moved)
+    x = np.linspace(region.x_m - MIN_HALF_M, region.x_m + region.width + MIN_HALF_M, 1000)
+    y = np.linspace(region.y_m - MIN_HALF_M, region.y_m + region.height + MIN_HALF_M, 1000)
+    for edge in ((x, y[0]), (x, y[-1]), (x[0], y), (x[-1], y)):
+        points = moved.carrier(*edge)
+        assert ((points >= low) & (points <= high)).all()
+
+
+@pytest.mark.parametrize("name", ("flat", "wrap"))
+def test_records_repeat_the_model(tmp_path, name):
+    world, region = MIXED[name]
+    _, features = layers(export(tmp_path / "world", world, region))
+    model = {f.feature_id: f for f in generate_region_water(world, region)[2].features}
+    sloped = 0
+    for key, record in features.items():
+        feature = model[key]
+        if feature.kind == "sea":
+            continue
+        if feature.kind == "lake":
+            assert record["outlet_id"] == feature.outlet_feature_id
+            assert record["area_m2"] == feature.area_m2
+            continue
+        assert record["width_m"] == feature.width_m
+        assert record["drainage_area_m2"] == feature.area_m2
+        surface = np.array(record["node_surface_m"])
+        assert (surface[0], surface[-1]) == (feature.surface_m[0], feature.surface_m[-1])
+        assert np.isclose(surface[:, None], feature.surface_m).any(axis=0).all()
+        sloped += surface[0] > surface[-1]
+    assert sloped
+
+
+def test_a_lake_with_an_outlet_names_it(tmp_path):
+    world, region = MIXED["flat"]
+    _, features = layers(export(tmp_path / "world", world, region))
+    drained = [f for f in features.values() if f["kind"] == "lake" and f["outlet_id"]]
+    assert drained and all(f["drainage_area_m2"] > 0 for f in drained)
+
+
+def test_geometry_over_the_vertex_budget_publishes_nothing(tmp_path, monkeypatch):
+    world, region = MIXED["flat"]
+    path = tmp_path / "world"
+    create_project(path, world)
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    monkeypatch.setattr(region_water, "LIMITS", region_water.LIMITS | {"geometry_vertices": 100})
+    water_model.cache_clear()
+    with pytest.raises(ValueError, match="water.json geometry exceeds the vertex budget"):
+        write_region(path, world, region)
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
 
 
 def test_wide_rivers_are_outlined_by_their_banks(tmp_path):

@@ -91,7 +91,9 @@ def region_water_metadata(world: WorldDefinition, metadata: dict) -> dict:
             "physical footprints at one-metre pixel centres; no display symbols; "
             f"a river is wet at least {MIN_HALF_M} m either side of its course"
         ),
-        "units": "positions as in water.json; widths, elevations and distances in metres",
+        "units": (
+            "positions as in water.json; modelled widths, elevations and distances in metres"
+        ),
         **_spans_m(world),
         "omitted_by_presentation": {},
         "dry_connections": (
@@ -296,6 +298,14 @@ def _meets(
     return bool(np.count_nonzero(at > x) % 2)
 
 
+def _wrap_rule(world: WorldDefinition) -> str:
+    if world.geometry == "sphere":
+        return "longitude stays in [-180, 180) and jumps at the antimeridian; take the short arc"
+    if world.boundary == "wrap_x":
+        return "x is continuous along a ring or line and may leave the world; wrap it"
+    return "no coordinate wraps"
+
+
 def region_water_document(world: WorldDefinition, region: Region, water: RefinedWater) -> dict:
     """The water.json payload: intersecting canonical features in world coordinates and SI units."""
     base, cells = water_model(world)
@@ -427,11 +437,11 @@ def region_water_document(world: WorldDefinition, region: Region, water: Refined
         **_spans_m(world),
         "units": {
             "position": "[longitude, latitude] degrees" if sphere else "[x, y] metres",
-            "width_and_elevation": "metres",
+            "width_and_elevation": "metres; widths are modelled, banks give the footprint",
             "area": "square metres",
         },
         "edges": "great-circle arcs" if sphere else "straight",
-        "wrap_rule": "x is continuous along a ring or line and may leave the world; wrap it",
+        "wrap_rule": _wrap_rule(world),
         "polygons_rule": "each ring is wet inside; a feature is the union of its rings",
         "river_rule": "wet inside any banks ring, or within min_river_half_width_m of the line",
         "min_river_half_width_m": MIN_HALF_M,

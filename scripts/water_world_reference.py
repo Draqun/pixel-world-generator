@@ -2,10 +2,8 @@
 
 import json
 import math
-import os
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -20,9 +18,22 @@ from pixel_world.water_refinement import query_water
 from pixel_world.world import HydrologyDefinition, WorldDefinition, canonical_json
 from pixel_world.world_water import WaterFeature
 from pixel_world.writer import create_project, load_project
+from water_json_check import assert_json_matches_png
 
 SIZE = 512
 SEEDS = (42, 7, 1, 2)  # the first whose world has every required feature is used
+# The CLI, reporting its own peak on exit: the ru_maxrss of a child also counts what it held of
+# this process before exec.
+_REPORTING_CLI = """
+import atexit, runpy, sys
+
+def report():
+    with open("/proc/self/status") as status:
+        print(next(l for l in status if l.startswith("VmHWM:")).split()[1], file=sys.stderr)
+
+atexit.register(report)
+runpy.run_module("pixel_world", run_name="__main__", alter_sys=True)
+"""
 STEP_M = 64.0  # spacing of the samples that look for mouths and crossings along a river
 CANDIDATES = 24  # river features tried per kind of crop, which bounds the search
 WORLDS = {
@@ -188,19 +199,16 @@ def _find_crops(world: WorldDefinition) -> tuple[dict, list]:
 
 def _command(project: Path, name: str, *args: object) -> tuple[dict, dict]:
     """Run one CLI command in its own process; return its JSON and measured resources."""
-    command = [sys.executable, "-m", "pixel_world", name, "--project", str(project)]
+    command = [sys.executable, "-c", _REPORTING_CLI, name, "--project", str(project)]
     start = time.perf_counter()
-    with tempfile.TemporaryFile() as output:
-        process = subprocess.Popen([*command, *map(str, args)], stdout=output)
-        _, status, usage = os.wait4(process.pid, 0)
-        process.returncode = os.waitstatus_to_exitcode(status)
-        if process.returncode:
-            raise subprocess.CalledProcessError(process.returncode, process.args)
-        output.seek(0)
-        result = json.loads(output.read())
-    return result, {
-        "elapsed_seconds": round(time.perf_counter() - start, 2),
-        "peak_rss_mib": round(usage.ru_maxrss / 1024),  # Linux reports KiB
+    done = subprocess.run([*command, *map(str, args)], capture_output=True, text=True)
+    elapsed = time.perf_counter() - start
+    if done.returncode:
+        sys.stderr.write(done.stderr)
+        done.check_returncode()
+    return json.loads(done.stdout), {
+        "elapsed_seconds": round(elapsed, 2),
+        "peak_rss_mib": round(int(done.stderr.split()[-1]) / 1024),  # VmHWM is in KiB
     }
 
 
@@ -221,6 +229,7 @@ def _export(project: Path, world: WorldDefinition, region: Region) -> tuple[Path
         for x in (region.x_m, region.x_m + SIZE // 2)
     ]
     assert np.array_equal(category, np.hstack(halves)), "partition seam"
+    assert_json_matches_png(world, region, directory)
     measured["artifact_bytes"] = sum(p.stat().st_size for p in directory.iterdir())
     return directory, measured
 
@@ -287,7 +296,8 @@ relief.
 ## Checks and measurements
 
 The script asserts that both overviews share their height samples, that every crop's terrain is
-the same with and without water and that its water equals two independently generated halves.
+the same with and without water, that its water equals two independently generated halves and
+that its water.json outlines match its water.png within the tolerance water.json states.
 [measurements.json](measurements.json) holds wall time, peak RSS of each export process, artifact
 bytes, evaluated refinement patches and geometry vertices. Times and memory depend on the machine
 and are not part of the deterministic outputs. The crops show what the model holds; whether it

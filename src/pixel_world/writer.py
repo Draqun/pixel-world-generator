@@ -98,6 +98,8 @@ def _hydrology_note(world: WorldDefinition, *, shown: str = "none") -> str:
         "detailed": "Detailed water of this region is included; outside it and below the finest\n"
         "saved scale,",
         "none": "Water layers are omitted from the\nexport;",
+        "project": "Regional exports include water layers by default, the terrain-only overview\n"
+        "omits them;",
     }[shown]
     return (
         f"\nHydrology: {world.hydrology.model}; model identity\n"
@@ -128,7 +130,7 @@ def _project_readme(world: WorldDefinition) -> str:
         )
     return f"""# World project
 
-{_world_description(world)}{_hydrology_note(world)}
+{_world_description(world)}{_hydrology_note(world, shown="project")}
 {_file_table(files)}
 The optional `overview/` directory is created only when an overview is exported;
 its README.md explains the coarse heightmap.png and metadata.json.
@@ -159,7 +161,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     if included:
         kept = "Intersecting" if detailed else "Major"
         files["water.png"] = "Categorical uint8 water labels, aligned with heightmap.png."
-        files["water.json"] = f"{kept} water features, connections, physical widths and surfaces."
+        files["water.json"] = f"{kept} water features, connections, modelled widths and surfaces."
         files["water-preview.png"] = (
             "Relief shading of this region with blue water; preview only."
             if detailed
@@ -231,7 +233,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             f"{limits['major_system_drainage_area_m2']} m2 at the mouth.\n"
             "Rivers and small lakes are drawn at least one overview pixel wide, main stems\n"
             f"from {limits['main_stem_drainage_area_m2']} m2 two pixels. That symbolic\n"
-            "width is not physical; water.json records physical width_m and surfaces in metres,\n"
+            "width is not physical; water.json records modelled width_m and surfaces in metres,\n"
             "in world coordinates. Smaller tributaries and lakes are filtered out of this image\n"
             f"({water['omitted_by_presentation']['river']} river reaches, "
             f"{water['omitted_by_presentation']['lake']} lakes of the backbone) but stay in the\n"

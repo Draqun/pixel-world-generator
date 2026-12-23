@@ -477,7 +477,7 @@ make world-overview PROJECT=out/water-flat ARGS="--water major"
 The same commands work for `out/water-sphere`. The image is a generalisation: every modelled sea,
 lakes of at least 1 km² and the rivers of the world's large river systems, selected relative to the
 world's size ([rules](docs/world-hydrology.md#major-water-overview)), with main stems two pixels
-wide. `water.json` records physical widths and the resolved thresholds. In Python, pass
+wide. `water.json` records modelled widths and the resolved thresholds. In Python, pass
 `water="major"` to `write_overview`.
 
 Limits of this stage:

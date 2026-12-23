@@ -27,13 +27,14 @@ packages = ["src/pixel_world"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "NPY"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]  # tests share the water.json checker of the reference suite
 
 [tool.towncrier]
 name = "pixel-world-generator"
