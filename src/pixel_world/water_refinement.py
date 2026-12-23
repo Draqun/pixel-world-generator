@@ -337,6 +337,10 @@ def _snap(value: float) -> float:
     return nearest if abs(value - nearest) < 2.5e-9 else value
 
 
+class _Unroutable(ValueError):
+    """The inherited carriers admit no tree on the child grid; _last_resort_route takes over."""
+
+
 def _forced_routes(
     base: WorldBackbone, parent: "CellState", root: int
 ) -> tuple[dict, dict, dict, dict, dict]:
@@ -443,7 +447,7 @@ def _forced_routes(
                     )
                     if old != root:
                         if old in targets and targets[old] != owner:
-                            raise ValueError(
+                            raise _Unroutable(
                                 "inherited channels require incompatible child outlets"
                             )
                         targets[old] = owner
@@ -477,7 +481,7 @@ def _complete_inlets(
     terminal_edges = {i for i in _neighbours(root) if _on_shared_edge(outlet_uv, i, root)}
     for limit, source in sorted((value, i) for i, value in caps.items()):
         if limit + 1e-9 < root_level:
-            raise ValueError("inherited inlet lies below the prescribed outlet")
+            raise _Unroutable("inherited inlet lies below the prescribed outlet")
         # A carrier can end on a child corner below every midpoint datum around it (two rivers
         # meeting a lake); only when nothing else connects, leave through that very point.
         for low_exit in (False, True):
@@ -517,7 +521,7 @@ def _complete_inlets(
             if root == source or root in previous:
                 break
         else:
-            raise ValueError("inherited inlet cannot reach its prescribed outlet")
+            raise _Unroutable("inherited inlet cannot reach its prescribed outlet")
         path = [root]
         while path[-1] != source:
             path.append(previous[path[-1]])
@@ -1520,21 +1524,8 @@ def _routing_constraints(
     return root, priorities, forced, locked, caps, edges
 
 
-def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> RefinementPatch:
-    """Solve sixteen child budgets toward one prescribed outlet, independently of query bounds."""
-    _validate_parent(base, parent)
-    raw = np.asarray(ground_m)
-    if raw.dtype.kind not in "fiu" or raw.shape != (16,) or not np.isfinite(raw).all():
-        raise ValueError("ground must contain sixteen finite real elevations")
-    if not math.isclose(parent.total_area_m2, parent.outlet.area_m2, rel_tol=1e-12):
-        raise ValueError("inherited outlet does not conserve local and imported source area")
-    addresses, areas = _children_geometry(base, parent)
-    incoming = [[] for _ in addresses]
-    injected = np.zeros(16)
-    for port in parent.incoming:
-        i = _owner(base, parent, port)
-        incoming[i].append(port)
-        injected[i] += port.area_m2
+def _carrier_route(base: WorldBackbone, parent: CellState, raw: NDArray) -> tuple:
+    """Priority-flood the children while every inherited carrier keeps its path and levels."""
     root, priorities, forced, locked, caps, edges = _routing_constraints(base, parent, raw)
     surfaces = raw.astype(float, copy=True)
     surfaces[root] = parent.outlet.surface_m
@@ -1563,10 +1554,75 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
                 )
             )
             if surfaces[j] + 1e-9 < level:
-                raise ValueError("inherited water profile rises downstream")
+                raise _Unroutable("inherited water profile rises downstream")
             heapq.heappush(queue, (float(surfaces[j]), int(priorities[j]), j))
     if len(order) != 16:
-        raise ValueError("inherited channel constraints disconnect the canonical patch")
+        raise _Unroutable("inherited channel constraints disconnect the canonical patch")
+    return surfaces, targets, order, locked, edges
+
+
+def _last_resort_route(base: WorldBackbone, parent: CellState, raw: NDArray) -> tuple:
+    """A tree that exists for every parent: carriers may direct it but never block it.
+
+    Priority growth over the connected child grid always reaches all sixteen children. Each
+    surface lies between the one downstream and the lowest inlet or carrier level upstream, so
+    water never rises, and an inlet at or above the outlet stays at or above its child.
+    """
+    root = _owner(base, parent, parent.outlet)
+    priorities = step_rng(
+        base.world.seed, "world.water.refinement:" + parent.address.key
+    ).permutation(16)
+    try:
+        forced, _, caps, _, _ = _forced_routes(base, parent, root)
+    except _Unroutable:
+        forced, caps = {}, {}
+    # Carriers that loop or jump diagonally would cut children off; then none of them directs it.
+    for carriers in (forced, {}):
+        targets, visited, order = np.full(16, -1, dtype=np.int64), {root}, []
+        queue = [(float(raw[root]), int(priorities[root]), root)]
+        while queue:
+            _, _, i = heapq.heappop(queue)
+            order.append(i)
+            for j in _neighbours(i):
+                if j not in visited and carriers.get(j, i) == i:
+                    visited.add(j)
+                    targets[j] = i
+                    heapq.heappush(queue, (float(raw[j]), int(priorities[j]), j))
+        if len(order) == 16:
+            break
+    bound = np.asarray([caps.get(i, math.inf) for i in range(16)])
+    for port in parent.incoming:
+        i = _owner(base, parent, port)
+        bound[i] = min(bound[i], port.surface_m)
+    for i in reversed(order[1:]):
+        bound[targets[i]] = min(bound[targets[i]], bound[i])
+    surfaces = raw.astype(float, copy=True)
+    surfaces[root] = parent.outlet.surface_m
+    for i in order[1:]:
+        surfaces[i] = max(surfaces[targets[i]], min(surfaces[i], bound[i]))
+    return surfaces, targets, order
+
+
+def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> RefinementPatch:
+    """Solve sixteen child budgets toward one prescribed outlet, independently of query bounds."""
+    _validate_parent(base, parent)
+    raw = np.asarray(ground_m)
+    if raw.dtype.kind not in "fiu" or raw.shape != (16,) or not np.isfinite(raw).all():
+        raise ValueError("ground must contain sixteen finite real elevations")
+    if not math.isclose(parent.total_area_m2, parent.outlet.area_m2, rel_tol=1e-12):
+        raise ValueError("inherited outlet does not conserve local and imported source area")
+    addresses, areas = _children_geometry(base, parent)
+    incoming = [[] for _ in addresses]
+    injected = np.zeros(16)
+    for port in parent.incoming:
+        i = _owner(base, parent, port)
+        incoming[i].append(port)
+        injected[i] += port.area_m2
+    try:
+        surfaces, targets, order, locked, edges = _carrier_route(base, parent, raw)
+    except _Unroutable:
+        surfaces, targets, order = _last_resort_route(base, parent, raw)
+        locked, edges = {}, {}
     rank = np.empty(16, dtype=np.int64)
     rank[order] = np.arange(16)
     accumulation, imported = areas + injected, injected.copy()
@@ -1590,7 +1646,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
     for i, j in enumerate(targets):
         if j >= 0:
             adjacency[j].append(i)
-    order = [root]
+    order = order[:1]
     for i in order:
         order.extend(adjacency[i])
     if len(order) != 16:

@@ -1,5 +1,6 @@
 import hashlib
 from dataclasses import replace
+from itertools import product
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ from pixel_world import water_refinement as fine
 from pixel_world import world_water as water
 from pixel_world.coordinates import FACES
 from pixel_world.overview import overview_shape, overview_to_world
+from pixel_world.regional import Region, water_windows
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, canonical_json
 
@@ -1108,3 +1110,110 @@ def test_breaching_never_cuts_the_sill_that_holds_a_lake():
                 )
                 i = filled.targets[i]
     assert shared and dammed
+
+
+SIDES = {"west": (0.0, 0.5), "north": (0.5, 0.0), "east": (1.0, 0.5), "south": (0.5, 1.0)}
+
+
+def confluences(base):
+    """Every parent with one outlet side and, on each other side, nothing, a dry inlet at or
+    above the outlet level, or a higher river to the centre; with and without an outlet carrier."""
+    root = fine.root_cells(base)[5]
+    x0, y0, x1, y1 = root.address.bounds
+    size = base.world.width_m / base.mesh.layout.columns
+
+    def metres(uv):
+        return ((x0 + uv[0] * (x1 - x0)) * size, (y0 + uv[1] * (y1 - y0)) * size)
+
+    def river(name, start, end, levels):
+        # A carrier's nodes are port identities, which hold its exact position.
+        nodes = tuple(
+            "port:" + fine.flow_port(base, root.address, *uv, 0.0, 0.0).port_id
+            for uv in (start, end)
+        )
+        return water.WaterFeature(
+            "river:" + name,
+            "river",
+            nodes,
+            (metres(start), metres(end)),
+            ("sea:0",),
+            levels,
+            8.0,
+            1e6,
+        )
+
+    for out, carried in product(SIDES, (True, False)):
+        others = [side for side in SIDES if side != out]
+        for choice in product((None, "low", "high", "river"), repeat=3):
+            inherited = [river("out", (0.5, 0.5), SIDES[out], (10.0, 10.0))] if carried else []
+            incoming = []
+            for side, kind in zip(others, choice, strict=True):
+                if kind is None:
+                    continue
+                level = 10.0 if kind == "low" else 12.0
+                incoming.append(fine.flow_port(base, root.address, *SIDES[side], level, 1e6))
+                if kind == "river":
+                    inherited.append(river(side, SIDES[side], (0.5, 0.5), (12.0, 10.0)))
+            area = root.local_area_m2 + 1e6 * len(incoming)
+            outlet = fine.flow_port(base, root.address, *SIDES[out], 10.0, area)
+            yield replace(
+                root,
+                incoming=tuple(incoming),
+                outlet=outlet,
+                surface_m=10.0,
+                inherited=tuple(inherited),
+                footprints=(),
+                anchor=None,
+            )
+
+
+def assert_routed(parent, patch):
+    assert np.count_nonzero(patch.targets == -1) == 1
+    sink = int(np.flatnonzero(patch.targets == -1)[0])
+    assert patch.children[sink].outlet == parent.outlet
+    assert patch.accumulation_m2[sink] == pytest.approx(parent.total_area_m2)
+    received = {port for child in patch.children for port in child.incoming}
+    assert set(parent.incoming) <= received
+    for i, target in enumerate(patch.targets):
+        child = patch.children[i]
+        assert all(p.surface_m >= child.outlet.surface_m - 1e-9 for p in child.incoming)
+        if target >= 0:
+            assert patch.rank[target] < patch.rank[i]
+            assert patch.surfaces_m[target] <= patch.surfaces_m[i] + 1e-9
+            assert child.outlet in patch.children[target].incoming
+
+
+@pytest.mark.parametrize("carriers_block_everything", [False, True])
+def test_every_small_confluence_has_a_route(monkeypatch, carriers_block_everything):
+    if carriers_block_everything:
+
+        def blocked(*args):
+            raise fine._Unroutable("forced")
+
+        monkeypatch.setattr(fine, "_carrier_route", blocked)
+    base = backbone()
+    count = 0
+    for parent in confluences(base):
+        patch = fine.refine_patch(base, parent, np.full(16, 30.0))
+        assert_routed(parent, patch)
+        junction = max(patch.children, key=lambda child: len(child.incoming))
+        if len(junction.incoming) > 1:
+            assert_routed(junction, fine.refine_patch(base, junction, np.full(16, 30.0)))
+        count += 1
+    assert count == 4 * 2 * 4**3
+
+
+def test_lake_inlet_beside_two_higher_rivers_exports_the_reported_region():
+    definition = WorldDefinition(
+        seed=42,
+        geometry="flat",
+        geography="world",
+        width_m=4000000,
+        height_m=4000000,
+        boundary="wrap_x",
+        hydrology=water.HydrologyDefinition(model="hierarchical-v1"),
+    )
+    base = water.generate_backbone(definition, definition.hydrology)
+    region = Region(218494, 2218494, 512, 512)
+    result = fine.query_water(base, water_windows(definition, base, region))
+    assert result.patches_evaluated > 0

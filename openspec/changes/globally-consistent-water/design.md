@@ -174,7 +174,12 @@ transport only when an imported port matches their profile. Sea/lake polygons ta
 precedence over covered curve segments. Ordinary child interfaces crossing an active inherited
 carrier use that curve's surface; upstream potentials accommodate the shared datum without
 changing the carrier's exact locked ports. Low prescribed inlets use constrained least-excavation
-routes around higher immutable carriers. New geometry is excluded if its first physical
+routes around higher immutable carriers. The same holds where no tree keeps every carrier at
+all (`_carrier_route` raises): the patch then grows by priority over the connected child grid, with
+carriers directing their own cells only while all sixteen stay reachable, and every surface between
+the one downstream and the lowest inlet or carrier level upstream. This is total by construction;
+the price is a child budget that may cross a drawn river below its level. Routes that succeed with
+every carrier are unchanged. New geometry is excluded if its first physical
 contact lies below the containing child's prescribed outlet, preventing a new incidental sink.
 New curves explicitly preserve all crossed transport-point datums. Low inlet paths may use
 an exact shared outlet corner instead of a higher edge midpoint. Candidate carriers undergo a

@@ -185,6 +185,16 @@ river curve. Ordinary child interfaces crossing an active inherited
 carrier use that curve's surface; upstream potentials accommodate the shared datum without
 changing the carrier's exact locked ports. The coarse snapshot remains unchanged.
 
+Carriers order the routing but cannot make a patch fail. Child cells meet only across edges, so
+some inherited layouts admit no tree that keeps every carrier: an inlet at lake level beside two
+higher rivers that meet on a child corner is one. Such a patch, and only such a patch, is routed by
+priority growth over the child grid: carriers still choose the exit of their own cells unless that
+would cut a child off, and each surface lies between the one downstream and the lowest inlet or
+carrier level upstream. That tree exists for every parent whose ports lie on it and whose areas add
+up, so water never rises and an inlet at or above the parent outlet never ends below its child's
+outlet. The price is that the child budgets may cross a drawn river at a level below it; the river's
+geometry, width and profile do not change.
+
 New channel geometry records the prescribed datum at every transport point it crosses,
 including bends coinciding with an inlet. A low inlet may reach the exact parent outlet at a
 shared corner instead of crossing a higher edge midpoint. Before accepting a new carrier,
