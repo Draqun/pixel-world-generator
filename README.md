@@ -334,7 +334,8 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit biomes, settlements, roads and borders;
+There is no per-region normalization. These exports omit settlements, roads and borders, and biomes
+unless you ask for them ([biome layers](#biome-layers));
 worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
 Regional edges are not ocean outlets.
 
@@ -363,8 +364,13 @@ spacing is one metre; actual surface distances can differ within the disclosed t
 Terrain adds four smooth, spatially hashed value-noise levels with nominal spacing
 512/128/32/8 metres and weights 1/0.5/0.25/0.125, using the independent `world.detail` stream.
 Flat x periods are integer world-lattice periods, so their exact spacing is `width_m/ceil(width_m/spacing)`.
-Spheres sample three-dimensional Cartesian lattices in metres; detail vanishes at the poles.
-A smooth gate vanishes at every saved overview anchor, whether or not its image exists.
+Spheres sample three-dimensional Cartesian lattices in metres. Every saved overview anchor keeps the
+overview's height, whether or not its image exists. In worlds without hydrology a smooth gate
+multiplies the detail and vanishes at every anchor and at the poles, which shows as a dot pattern
+where anchors are close, as on 16 km worlds. In worlds with hydrology a smooth interpolation of the
+detail at the anchors is subtracted instead, each level at half its weight, and levels of at least
+twice the anchor distance are left out, so no pattern shows. A 16 km world loses most of its detail
+height this way, because most of it was the pattern.
 The same coarse field and shared uint16 quantization preserve all reference values; the overview
 still does not resolve coastlines or terrain between anchors. Seed, coordinates and settings,
 rather than tile names or request order, determine the result.
@@ -462,6 +468,38 @@ hydrology fail before generation or any write. In Python, `write_region(..., wat
 same values. `make water-world-reference` exports reference overviews and crops into
 `out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements.
 
+#### Biome layers
+
+`region-export --biomes`, for worlds with hydrology, adds `slope.png` to the region: the steepness
+of `heightmap.png` from central differences of samples one metre apart, with
+degrees = value / 255 * 90 (black is level ground). One sample beyond the region is evaluated, so
+adjacent regions agree along their shared edge and the largest region still fits its sample budget;
+differences are one-sided only at real world edges. Carved river banks show as steep lines. On a
+sphere the slope is measured along the projected grid, within the scale error. All other rasters and
+`water.json` are identical with and without the switch; the metadata and guide differ, so the export
+gets its own directory.
+
+The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
+simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
+How far that wet ground reaches varies from place to place, so a wood along a river in dry land
+widens, narrows and breaks off. The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
+the climate is raised by as much as this takes from the average land, so forests move to the coasts
+and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
+
+It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
+`biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
+land before water carving is 15 degrees or steeper; snow, on spheres only, poleward of an irregular
+line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
+damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; forest
+where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is rare.
+`--season` changes where the snow lies, see [seasons](#seasons).
+
+```sh
+make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
+```
+
+In Python, `write_region(..., biomes=True)`.
+
 #### Major-water overview
 
 `world-overview --water none` (the default) writes `overview/` with terrain only.
@@ -488,6 +526,44 @@ Limits of this stage:
 - Creation fails before writing if the world is too large to reach that span in 16 refinements,
   the backbone exceeds 1,048,576 cells or vertices, or the sea datum is less than one height step
   above the encoded minimum.
+
+#### Biome overview
+
+`world-overview --biomes`, for worlds with hydrology, writes `overview-biomes-<season>/`
+(`overview-biomes-spring/` by default) with
+`heightmap.png`, `moisture.png`, `biome.png` and `biome-preview.png`; other overviews keep their
+bytes. It cannot be combined with `--water major`. Every pixel is the sample at its centre under the
+rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
+Only backbone water exists here, and most rivers are far narrower than a pixel: the preview alone
+draws major water on top. Where samples are more than 128 m apart, the preview also smooths forest
+edges and hides lone samples.
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--biomes"
+```
+
+#### Seasons
+
+`--season spring|summer|autumn|winter`, with `--biomes` on `region-export` or `world-overview`,
+moves the snow lines of a spherical world. Names are northern-hemisphere ones; spring is the
+default.
+
+| Season | North snow line | South snow line |
+| --- | --- | --- |
+| spring, autumn | 66.5 | 66.5 |
+| summer | 76.5 | 56.5 |
+| winter | 56.5 | 76.5 |
+
+Only snow and what it covers change: terrain, water, slope and moisture stay. The edge keeps its
+shape and moves with the line. Autumn rasters equal spring rasters. Flat worlds have no latitude and
+reject any season but spring, as does a command without `--biomes`. Seasons of one world live side
+by side in one project: each overview has its own directory and each region its own area. Metadata
+and guides name the season.
+
+```sh
+make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
+make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -110 --anchor-lat 52.6382 --biomes --season winter"
+```
 
 ### World commands and location selection
 
@@ -567,5 +643,5 @@ make test ARGS="tests/test_world_cli.py tests/test_regional.py"
 Worlds without hydrology have no world-linked water: their metadata reports `water.status=omitted`,
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
-[regional water](#regional-water). No export runs local-edge ocean flooding, and biomes,
-settlements, roads and borders are not offered for this workflow yet.
+[regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
+ocean flooding, and settlements, roads and borders are not offered for this workflow yet.

@@ -203,11 +203,22 @@ def _relief(world: WorldDefinition, coordinates: tuple, octaves: dict) -> NDArra
     return octaves["amplitude"] * RELIEF["value_scale"] / norm * total
 
 
-def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
+def sample_positions(world: WorldDefinition, start: int, stop: int) -> tuple[NDArray, NDArray]:
+    """World positions of the pixel centres of overview rows `start` to `stop`."""
+    rows, columns = overview_shape(world)
+    x = (np.arange(columns) + 0.5) / columns
+    y = (np.arange(start, min(stop, rows)) + 0.5) / rows
+    if world.geometry == "flat":
+        return np.broadcast_arrays(x[None, :] * world.width_m, y[:, None] * world.height_m)
+    return np.broadcast_arrays(-180 + 360 * x[None, :], 90 - 180 * y[:, None])
+
+
+def generate_overview(world: WorldDefinition, *, kept: dict | None = None) -> NDArray[np.uint16]:
     """Sample only the saved coarse lattice; no erosion or regional detail is implied.
 
     Hydrology-enabled worlds read it at displaced positions and lower it for backbone water
-    only; finer water is absent here.
+    only; finer water is absent here. `kept` receives, for those worlds, the "carrier" points
+    and water "category" of every sample, which the biome overview reads.
     """
     rows, columns = overview_shape(world)
     conditioner = None
@@ -217,24 +228,26 @@ def generate_overview(world: WorldDefinition) -> NDArray[np.uint16]:
         base, cells = water_model(world)
         conditioner = WaterConditioner(base, cells=cells)
     pixels = np.empty((rows, columns), dtype=np.uint16)
-    x = (np.arange(columns) + 0.5) / columns
+    if kept is not None and conditioner is not None:
+        dimensions = 3 if world.geometry == "sphere" else 2
+        kept["carrier"] = np.empty((rows, columns, dimensions))
+        kept["category"] = np.empty((rows, columns), dtype=np.uint8)
     for start in range(0, rows, ROW_BATCH):
-        y = (np.arange(start, min(start + ROW_BATCH, rows)) + 0.5) / rows
-        if world.geometry == "flat":
-            first, second = x[None, :] * world.width_m, y[:, None] * world.height_m
-        else:
-            first, second = -180 + 360 * x[None, :], 90 - 180 * y[:, None]
-        at, carrier = (first, second), None
+        first, second = sample_positions(world, start, start + ROW_BATCH)
+        batch = slice(start, start + len(first))
+        at, carrier, category = (first, second), None, None
         if conditioner is not None:
-            first, second = np.broadcast_arrays(first, second)
             carrier = conditioner.displacement.carrier(first, second)
             at = (
                 value.reshape(first.shape) for value in conditioner.displacement.positions(carrier)
             )
         values = geography_field(world, *at, step_rng(world.seed, "world.geography"))
         if conditioner is not None:
-            values = conditioner.apply(first, second, values, carrier)
-        pixels[start : start + len(y)] = np.rint(values * 65535).astype(np.uint16)
+            if kept is not None:
+                kept["carrier"][batch] = carrier.reshape(len(first), columns, -1)
+                category = kept["category"][batch]
+            values = conditioner.apply(first, second, values, carrier, category)
+        pixels[batch] = np.rint(values * 65535).astype(np.uint16)
     return pixels
 
 

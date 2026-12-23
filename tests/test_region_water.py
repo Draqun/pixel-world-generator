@@ -38,7 +38,7 @@ DRY = (500, 500)  # a window of the flat world below without any water
 MIXED = {
     "flat": (make("flat", seed=7), Region(2656, 1424, 200, 200)),
     "wrap": (make("wrap", seed=4), Region(2720, 2848, 200, 200)),
-    "sphere": (make("sphere", seed=4), Region(-100, -100, 200, 200, -30.6, 34.8)),
+    "sphere": (make("sphere", seed=1), Region(-100, -100, 200, 200, -53.0, -29.6)),
 }
 # What one feature says the same way in every region that lists it.
 CANONICAL = (
