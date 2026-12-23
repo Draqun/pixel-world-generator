@@ -458,12 +458,15 @@ def generate_region(
     *,
     observe: Callable | None = None,
     margin: int = 0,
+    kept: dict | None = None,
 ) -> NDArray[np.uint16]:
     """Generate only the requested grid and proven context; never depend on project coverage.
 
     For enabled worlds, `observe` receives the water, first row and categories of each row batch.
     `margin` adds that many samples on every side of the result, for differences across its edges.
     They count against no limit; beyond a world edge they repeat the edge position.
+    `kept` receives, for enabled worlds, what biome layers read: the "natural" field before
+    erosion and water, with the margin, and the "carrier" points of the region.
     """
     halo, _ = region_context(world, region)
     controls = regional_controls(world)
@@ -496,6 +499,9 @@ def generate_region(
         first, second = _positions(world, region, x[None, :], y[:, None])
         first, second = np.broadcast_arrays(first, second)
         height[start : start + len(y)] = field(start, 0, first, second)
+    if kept is not None and carrier is not None:
+        kept["natural"] = height[halo : rows - halo, halo : columns - halo].copy()
+        kept["carrier"] = carrier[pad : rows - pad, pad : columns - pad].copy()
     if halo:
         height = erode(
             height,

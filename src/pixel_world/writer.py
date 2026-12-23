@@ -13,12 +13,14 @@ from numpy.typing import NDArray
 
 from pixel_world import __version__
 from pixel_world.biomes import (
+    BIOME_LAYER,
+    BIOMES,
     MOISTURE_LAYER,
+    PREVIEW_LAYER,
     SLOPE_LAYER,
     check_region_biomes,
     region_biome_metadata,
-    region_moisture,
-    region_slope,
+    region_layers,
 )
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.params import Params
@@ -178,6 +180,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     if "slope" in meta:
         files[SLOPE_LAYER] = "Uint8 slope of heightmap.png, aligned with it."
         files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
+        files[BIOME_LAYER] = "Categorical uint8 biome IDs, aligned with heightmap.png."
+        files[PREVIEW_LAYER] = "Biome colours under a light hillshade; preview only."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -302,7 +306,27 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "moisture.png = value / 255 is an artistic moisture proxy, not a climate simulation:\n"
             "a climate field fixed to the world, wetter within "
             f"{meta['moisture']['water_reach_m']:.0f} m of lake and river water\n"
-            "(not the sea). Biome layers come in later versions."
+            "(not the sea)."
+        )
+    if "biome" in meta:
+        legend = ", ".join(f"{code} = {name}" for code, name in enumerate(BIOMES))
+        limits = meta["biome"]["thresholds"]
+        shading += (
+            "\n\n## Biomes\n\n"
+            f"biome.png labels: {legend}.\n"
+            "The first matching rule wins: water (any water of this world, also when water.png\n"
+            f"was not requested); rock, natural slope of {limits['rock_slope_degrees']:.0f} "
+            "degrees or more; snow,\n"
+            "spheres only, poleward of an irregular line near "
+            f"{meta['biome']['snow']['north_line_degrees']} degrees;\n"
+            "wetland, wet, within 32 m of lake or river water and at most "
+            f"{limits['wetland_max_slope_degrees']:.0f} degrees steep;\n"
+            f"forest, moisture {limits['wetland_and_forest_min_moisture']} or more; "
+            "grassland, the rest.\n"
+            "Natural slope is that of the land before erosion and water carve it, so river banks\n"
+            "are not rock. biome-preview.png is for looking at: water blue, grassland light "
+            "olive,\n"
+            "forest dark green, wetland grey-green, rock grey-brown, snow white."
         )
     return f"""# {kind}
 
@@ -572,8 +596,11 @@ def write_region(
         "region already exists; select another area or use a fresh project",
     )
     margin = int(biomes)  # slope needs one sample beyond the region
-    if water == "detailed" or biomes:  # moisture measures from the region's water query
-        ringed, category, found = generate_region_water(definition, region, margin=margin)
+    kept = {} if biomes else None
+    if water == "detailed" or biomes:  # biomes read the region's water and its categories
+        ringed, category, found = generate_region_water(
+            definition, region, margin=margin, kept=kept
+        )
     else:
         ringed = generate_region(definition, region, margin=margin)
     pixels = ringed[margin : margin + region.height, margin : margin + region.width]
@@ -586,8 +613,8 @@ def write_region(
     else:
         layers = {}
     if biomes:
-        layers[SLOPE_LAYER] = encode_png(region_slope(definition, region, ringed))
-        layers[MOISTURE_LAYER] = encode_png(region_moisture(definition, region, found))
+        arrays = region_layers(definition, region, ringed, category, found, kept)
+        layers |= {name: encode_png(array) for name, array in arrays.items()}
     files = {
         "heightmap.png": encode_png(pixels),
         "heightmap.r16": pixels.astype("<u2").tobytes(),

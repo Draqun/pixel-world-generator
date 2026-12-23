@@ -113,14 +113,14 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
 - For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
 
-## Regional slope and moisture
+## Regional biome layers
 
 `make region-export PROJECT=path ARGS="--x 0 --y 0 --biomes"`, or `write_region(..., biomes=True)`,
 adds `slope.png` to a region of an enabled world (worlds without hydrology are rejected before any
 write). It is `round(degrees / 90 * 255)` of the exported heightmap, from central differences one
 metre apart. The ring of samples around the region is evaluated in the same pass as the region, from
 the same water query, and counts against no sample budget; it changes no other raster and not
-`water.json`. Biome categories come in later slices.
+`water.json`.
 
 `moisture.png` is `round(moisture * 255)`, with
 `moisture = clip(climate + 0.4 * max(0, 1 - d / 128 m) ** 2, 0, 1)`. It is an artistic proxy, not a
@@ -138,6 +138,29 @@ climate simulation, and depends on the world and the position only.
   beneath the sea to the node it drains to. Water finer than the backbone counts with
   `min(anchor_distance_m, 1)`, so overview anchors depend on backbone water alone. The 128 m reach
   is the context the regional water query already has.
+
+`biome.png` holds one ID per pixel, first match wins:
+
+| ID | Biome | Rule |
+| --- | --- | --- |
+| 0 | water | the physical water category of `water.png` is not dry, exported or not |
+| 4 | rock | natural slope of 15 degrees or more |
+| 5 | snow | spheres only: absolute latitude of at least 66.5 degrees plus the offset |
+| 3 | wetland | moisture 0.6 or more, within 32 m of lake or river water, natural slope 10 or less |
+| 2 | forest | moisture 0.6 or more |
+| 1 | grassland | everything else |
+
+- Natural slope is measured like `slope.png`, but on relief and detail before erosion and water
+  carving, so carved banks are not rock. It is the field the export has already evaluated.
+- The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
+  are a quarter apart in height and lattice spacing, the spacing being four times the height as an
+  arc, down to 7 m; together they stay within 6 degrees. Noise is evaluated only that close to the
+  line.
+- `biome-preview.png` colours the IDs under a light hillshade fixed in metres, so neighbouring
+  regions match. Water is not shaded.
+
+Known limit: on small worlds most rock comes from the detail noise fading to zero at overview
+anchors (the dot grid of the heightmap), not from hills.
 
 ## Regional water
 

@@ -1,6 +1,6 @@
-"""Biome layers of a saved world's region, so far slope and moisture; no I/O.
+"""Biome layers of a saved world's region: slope, moisture and biome categories; no I/O.
 
-Biome categories come with later slices. Moisture is an artistic proxy, not a climate model.
+Moisture and snow are artistic proxies, not a climate model.
 """
 
 import math
@@ -21,7 +21,7 @@ from pixel_world.conditioning import (
 )
 from pixel_world.noise import value_noise_channels
 from pixel_world.overview import ROW_BATCH, anchor_distance_m
-from pixel_world.regional import Region, _carrier, _positions
+from pixel_world.regional import Region, _positions
 from pixel_world.seeds import step_rng
 from pixel_world.water_refinement import CellState, RefinedWater
 from pixel_world.world import WorldDefinition
@@ -29,6 +29,34 @@ from pixel_world.world_water import WorldBackbone
 
 SLOPE_LAYER = "slope.png"
 MOISTURE_LAYER = "moisture.png"
+BIOME_LAYER = "biome.png"
+PREVIEW_LAYER = "biome-preview.png"
+
+# IDs of biome.png; the first matching rule wins: water, rock, snow, wetland, forest, grassland.
+WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW = range(6)
+BIOMES = ("water", "grassland", "forest", "wetland", "rock", "snow")
+COLOURS = (  # of biome-preview.png, by ID
+    (38, 108, 214),
+    (182, 196, 118),
+    (70, 114, 72),
+    (130, 166, 136),
+    (146, 134, 122),
+    (242, 245, 248),
+)
+ROCK_SLOPE_DEG = 15.0
+WETLAND_PROXIMITY = 0.5625  # within 32 m of fresh water
+WETLAND_SLOPE_DEG = 10.0  # the 1 m detail alone tilts many shores past 5, which left speckle
+WET_MOISTURE = 0.6  # wetland and forest
+_SHADE_EXAGGERATION = 1.5  # of the preview's hillshade; the same for every region
+
+SNOW_STREAM = "world.biomes.snow"
+SNOW_LINE_DEG = 66.5
+# The snow edge is moved by fractal noise on the unit direction: each octave has a quarter of
+# the height and of the lattice spacing of the one before, so the edge is ragged at every scale.
+# The sum of all heights stays within SNOW_OFFSET_DEG.
+SNOW_OFFSET_DEG = 6.0
+_SNOW_SPACING = 4.0  # lattice spacing of an octave as an arc, in units of its height
+_SNOW_FINEST_M = 7.0
 
 CLIMATE_STREAM = "world.biomes.moisture"
 # Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
@@ -55,8 +83,8 @@ def check_region_biomes(world: WorldDefinition, biomes: bool) -> None:
         )
 
 
-def slope_degrees(height_m: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Slope inside a one-metre grid that carries one ring of neighbours.
+def _gradient(height_m: NDArray[np.float64]) -> tuple[NDArray, NDArray]:
+    """Rise per metre to the east and south inside a one-metre grid with one ring of neighbours.
 
     Central differences; NaN marks a neighbour beyond a world edge and makes that one-sided.
     """
@@ -69,7 +97,12 @@ def slope_degrees(height_m: NDArray[np.float64]) -> NDArray[np.float64]:
 
     east = difference(height_m[1:-1, :-2], height_m[1:-1, 2:])
     south = difference(height_m[:-2, 1:-1], height_m[2:, 1:-1])
-    return np.degrees(np.arctan(np.hypot(east, south)))
+    return east, south
+
+
+def slope_degrees(height_m: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Slope of the samples inside the ring, see `_gradient`."""
+    return np.degrees(np.arctan(np.hypot(*_gradient(height_m))))
 
 
 def encode_slope(degrees: NDArray[np.float64]) -> NDArray[np.uint8]:
@@ -77,11 +110,8 @@ def encode_slope(degrees: NDArray[np.float64]) -> NDArray[np.uint8]:
     return np.rint(degrees / 90 * 255).astype(np.uint8)
 
 
-def region_slope(
-    world: WorldDefinition, region: Region, ringed: NDArray[np.uint16]
-) -> NDArray[np.uint8]:
-    """slope.png of a region from its heightmap with one sample around it (`margin=1`)."""
-    height = ringed * (world.height_range_m / 65535)
+def _within_world(world: WorldDefinition, region: Region, height: NDArray) -> NDArray:
+    """A ringed height grid, with NaN where its ring lies beyond a world edge."""
     if world.geometry == "flat":
         # Beyond a world edge there is no sample; a wrap join is not an edge.
         if region.y_m < 1:
@@ -93,7 +123,15 @@ def region_slope(
                 height[:, 0] = np.nan
             if region.x_m + region.width + 1 > world.width_m:
                 height[:, -1] = np.nan
-    return encode_slope(slope_degrees(height))
+    return height
+
+
+def region_slope(
+    world: WorldDefinition, region: Region, ringed: NDArray[np.uint16]
+) -> NDArray[np.uint8]:
+    """slope.png of a region from its heightmap with one sample around it (`margin=1`)."""
+    height = ringed * (world.height_range_m / 65535)
+    return encode_slope(slope_degrees(_within_world(world, region, height)))
 
 
 def climate(base: WorldBackbone, points: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -320,16 +358,17 @@ def fresh_water(
     return backbone, finer
 
 
-def moisture_at(
+def proximity_at(
     base: WorldBackbone,
     sources: tuple[FreshWater, FreshWater | None],
     first: NDArray[np.float64],
     second: NDArray[np.float64],
     points: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """Moisture in [0, 1] at N positions; `points` are their carrier points.
+    """Nearness to fresh water in [0, 1] at N positions; `points` are their carrier points.
 
-    Finer water fades out within a metre of an overview anchor, so it agrees with the overview."""
+    Finer water fades out within a metre of an overview anchor, so it agrees with the overview.
+    """
     backbone, finer = sources
     near = water_proximity(backbone.distance_m(points))
     if finer is not None:
@@ -338,30 +377,172 @@ def moisture_at(
         gap = anchor_distance_m(base.world, first[more], second[more])
         taper = np.where(gap < _ANCHOR_M, 0.0, np.minimum(gap, 1))
         near[more] = np.maximum(near[more], fine[more] * taper)
+    return near
+
+
+def moisture_at(
+    base: WorldBackbone,
+    sources: tuple[FreshWater, FreshWater | None],
+    first: NDArray[np.float64],
+    second: NDArray[np.float64],
+    points: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Moisture in [0, 1] at N positions, see `proximity_at`."""
+    near = proximity_at(base, sources, first, second, points)
+    return _moisture(base, points, near)
+
+
+def _moisture(base: WorldBackbone, points: NDArray, near: NDArray) -> NDArray[np.float64]:
     return np.clip(climate(base, points) + WATER_WEIGHT * near, 0, 1)
 
 
-def region_moisture(
-    world: WorldDefinition, region: Region, water: RefinedWater
+def snow_at(
+    base: WorldBackbone,
+    latitude: NDArray[np.float64],
+    points: NDArray[np.float64],
+    north_line: float = SNOW_LINE_DEG,
+    south_line: float = SNOW_LINE_DEG,
+) -> NDArray[np.bool_]:
+    """Which positions lie under polar snow; `points` are their carrier points.
+
+    Snow starts where the absolute latitude reaches the line of its hemisphere plus an offset
+    fixed to the world, so moving a line, as a season does, keeps the shape of the edge.
+    """
+    world = base.world
+    if world.geometry != "sphere":
+        return np.zeros(len(points), dtype=bool)
+    beyond = np.abs(latitude) - np.where(latitude >= 0, north_line, south_line)
+    snow = beyond >= SNOW_OFFSET_DEG
+    edge = np.flatnonzero((beyond >= -SNOW_OFFSET_DEG) & ~snow)  # only here does noise decide
+    heights = []
+    height = SNOW_OFFSET_DEG * 3 / 4  # the whole series of quarters adds up to the bound
+    while math.radians(height) * _SNOW_SPACING * world.radius_m >= _SNOW_FINEST_M:
+        heights.append(height)
+        height /= 4
+    salts = step_rng(world.seed, SNOW_STREAM).integers(0, 2**64, len(heights), np.uint64)
+    for start in range(0, edge.size, _NOISE_BATCH):
+        part = edge[start : start + _NOISE_BATCH]
+        direction = points[part].T
+        offset = np.zeros(part.size)
+        turn = np.eye(3)
+        for height, salt in zip(heights, salts, strict=True):
+            turn = _TURN @ turn
+            spacing = math.radians(height) * _SNOW_SPACING
+            at = tuple(sum(k * d for k, d in zip(row, direction, strict=True)) for row in turn)
+            noise = value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
+            offset += height * noise
+        snow[part] = beyond[part] >= offset
+    return snow
+
+
+def classify(
+    water: NDArray[np.uint8],
+    natural_deg: NDArray[np.float64],
+    snow: NDArray[np.bool_],
+    proximity: NDArray[np.float64],
+    moisture: NDArray[np.float64],
 ) -> NDArray[np.uint8]:
-    """moisture.png of a region; `water` is the query its terrain and water layers came from."""
+    """Biome IDs from the water category, natural slope, snow, nearness to water and moisture."""
+    wet = moisture >= WET_MOISTURE
+    wetland = wet & (proximity >= WETLAND_PROXIMITY) & (natural_deg <= WETLAND_SLOPE_DEG)
+    return np.select(
+        (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, wet),
+        (WATER, ROCK, SNOW, WETLAND, FOREST),
+        GRASSLAND,
+    ).astype(np.uint8)
+
+
+def biome_preview(biome: NDArray[np.uint8], height_m: NDArray[np.float64]) -> NDArray[np.uint8]:
+    """Biome colours under a light north-west hillshade; `height_m` carries one ring.
+
+    Water stays flat. The shading is fixed in metres, so neighbouring regions match.
+    """
+    colours = np.asarray(COLOURS, dtype=float)
+    image = np.empty((*biome.shape, 3), dtype=np.uint8)
+    for start in range(0, biome.shape[0], ROW_BATCH):  # floats of a whole region weigh 100 MB
+        ids = biome[start : start + ROW_BATCH]
+        gradient = _gradient(height_m[start : start + len(ids) + 2])
+        east, south = (_SHADE_EXAGGERATION * rise for rise in gradient)
+        light = (east + south + 1) / np.sqrt(3 * (east**2 + south**2 + 1))  # level: 1 / sqrt(3)
+        shade = np.clip(1 + 0.5 * (light - 1 / math.sqrt(3)), 0.8, 1.1)
+        shade = np.where(ids == WATER, 1.0, shade)
+        shaded = np.rint(colours[ids] * shade[..., None])
+        image[start : start + len(ids)] = np.clip(shaded, 0, 255)
+    return image
+
+
+def region_layers(
+    world: WorldDefinition,
+    region: Region,
+    ringed: NDArray[np.uint16],
+    category: NDArray[np.uint8],
+    water: RefinedWater,
+    kept: dict,
+) -> dict[str, NDArray[np.uint8]]:
+    """Every biome layer of a region, from what its terrain and water were made of.
+
+    `ringed`, `category`, `water` and `kept` are those of `generate_region_water(margin=1)`.
+    """
     base, cells = water_model(world)
     sources = fresh_water(world, cells, water)
-    carrier = _carrier(base.displacement, world, region)[0]
+    height_m = _within_world(world, region, ringed * (world.height_range_m / 65535))
+    natural_m = _within_world(world, region, kept["natural"] * world.height_range_m)
+    natural = slope_degrees(natural_m)
     x = region.x_m + np.arange(region.width, dtype=float) + 0.5
-    result = np.empty((region.height, region.width), dtype=np.uint8)
+    moisture = np.empty((region.height, region.width), dtype=np.uint8)
+    biome = np.empty_like(moisture)
     for start in range(0, region.height, ROW_BATCH):
         y = region.y_m + np.arange(start, min(start + ROW_BATCH, region.height), dtype=float) + 0.5
         first, second = np.broadcast_arrays(*_positions(world, region, x[None, :], y[:, None]))
-        points = carrier[start : start + len(y)].reshape(-1, carrier.shape[-1])
-        value = moisture_at(base, sources, first.ravel(), second.ravel(), points)
-        result[start : start + len(y)] = np.rint(value * 255).reshape(len(y), region.width)
-    return result
+        rows = slice(start, start + len(y))
+        points = kept["carrier"][rows].reshape(-1, kept["carrier"].shape[-1])
+        near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
+        value = _moisture(base, points, near)
+        snow = snow_at(base, second.ravel(), points)
+        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, near, value)
+        moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
+        biome[rows] = ids.reshape(len(y), region.width)
+    return {
+        SLOPE_LAYER: encode_slope(slope_degrees(height_m)),
+        MOISTURE_LAYER: moisture,
+        BIOME_LAYER: biome,
+        PREVIEW_LAYER: biome_preview(biome, height_m),
+    }
 
 
 def region_biome_metadata(metadata: dict) -> dict:
     """Add the biome layers to the metadata of a region export."""
+    omitted = [layer for layer in metadata["omitted_layers"] if layer != "biomes"]
     return metadata | {
+        "omitted_layers": omitted,
+        "biome": {
+            "layer": BIOME_LAYER,
+            "preview": PREVIEW_LAYER,
+            "encoding": "uint8 IDs, see legend; the preview is presentation only",
+            "legend": {str(code): name for code, name in enumerate(BIOMES)},
+            "precedence": ["water", "rock", "snow", "wetland", "forest", "grassland"],
+            "natural_slope": (
+                "as slope, on relief and detail before erosion and water carving, not quantized"
+            ),
+            "thresholds": {
+                "rock_slope_degrees": ROCK_SLOPE_DEG,
+                "wetland_min_proximity": WETLAND_PROXIMITY,
+                "wetland_max_slope_degrees": WETLAND_SLOPE_DEG,
+                "wetland_and_forest_min_moisture": WET_MOISTURE,
+            },
+            "snow": {
+                "geometry": "spherical worlds only",
+                "rule": "abs(latitude) >= line + offset",
+                "north_line_degrees": SNOW_LINE_DEG,
+                "south_line_degrees": SNOW_LINE_DEG,
+                "stream": SNOW_STREAM,
+                "offset_bound_degrees": SNOW_OFFSET_DEG,
+                "offset": (
+                    "3D value noise at carrier directions; octaves a quarter apart in height "
+                    "and spacing, spacing 4 times the height as an arc, down to 7 m"
+                ),
+            },
+        },
         "slope": {
             "layer": SLOPE_LAYER,
             "encoding": "uint8; degrees = value / 255 * 90",

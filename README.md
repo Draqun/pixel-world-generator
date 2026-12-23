@@ -480,7 +480,14 @@ gets its own directory.
 
 The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
 simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
-The sea adds nothing. Biome categories come in later versions.
+The sea adds nothing.
+
+It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
+`biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
+land before water carving is 15 degrees or steeper; snow, on spheres only, poleward of an irregular
+line near 66.5 degrees; wetland where it is wet, within 32 m of lake or river water and at most
+10 degrees steep; forest where moisture is 0.6 or more; grassland otherwise. There is no season
+switch yet.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"

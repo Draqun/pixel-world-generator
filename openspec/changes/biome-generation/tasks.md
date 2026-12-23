@@ -23,9 +23,9 @@ Owner sees: `moisture.png` with climate patches and wet bands along lakes and ri
 
 Owner sees: `biome-preview.png` of a lake shore, a river valley and hills.
 
-- [ ] 3.1 Add natural slope and classification with recorded precedence; verify threshold equality, water precedence and no rock on carved banks.
-- [ ] 3.2 Add polar snow with its irregular edge from `world.biomes.snow` (spheres only); verify both caps, a varying edge latitude, none on flat worlds, seam continuity and stream isolation.
-- [ ] 3.3 Export `biome.png` and `biome-preview.png` with legend and guide text; verify alignment with `water.png`, the same bytes with `--water none`, and order, reopen and partition hashes.
+- [x] 3.1 Add natural slope and classification with recorded precedence; verify threshold equality, water precedence and no rock on carved banks.
+- [x] 3.2 Add polar snow with its irregular edge from `world.biomes.snow` (spheres only); verify both caps, a varying edge latitude, none on flat worlds, seam continuity and stream isolation.
+- [x] 3.3 Export `biome.png` and `biome-preview.png` with legend and guide text; verify alignment with `water.png`, the same bytes with `--water none`, and order, reopen and partition hashes.
 
 ## 4. Whole-world biome overview
 

@@ -10,22 +10,30 @@ import pytest
 
 from pixel_world import biomes
 from pixel_world.biomes import (
+    FOREST,
+    GRASSLAND,
+    ROCK,
+    SNOW,
+    WATER,
     WATER_REACH_M,
+    WETLAND,
     FreshWater,
+    classify,
     climate,
     encode_slope,
     fresh_water,
     moisture_at,
-    region_moisture,
+    region_layers,
     region_slope,
     slope_degrees,
+    snow_at,
     water_proximity,
 )
 from pixel_world.cli import main
 from pixel_world.conditioning import _closest, _directions, water_model
 from pixel_world.png import read_png
 from pixel_world.region_water import generate_region_water
-from pixel_world.regional import Region, _carrier, generate_region
+from pixel_world.regional import Region, _carrier, _terrain_field, generate_region
 from pixel_world.water_refinement import WaterFootprint, query_water
 from pixel_world.writer import create_project, write_region
 from test_output_readmes import assert_file_table
@@ -134,7 +142,8 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     added = export(tmp_path / "world", world, region, water=water, biomes=True)
     assert added != plain and hashes(plain) == before
     after = hashes(added)
-    assert set(after) - set(before) == {"slope.png", "moisture.png"}
+    added_files = {"slope.png", "moisture.png", "biome.png", "biome-preview.png"}
+    assert set(after) - set(before) == added_files
     for file in set(before) - {"metadata.json", "README.md"}:
         assert after[file] == before[file], file
     assert np.array_equal(read_png(added / "slope.png")[0], slope(world, region))
@@ -142,7 +151,12 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     meta = json.loads((added / "metadata.json").read_bytes())
     assert meta.pop("slope")["layer"] == "slope.png"
     assert meta.pop("moisture")["layer"] == "moisture.png"
-    assert meta == json.loads((plain / "metadata.json").read_bytes())
+    assert meta.pop("biome")["layer"] == "biome.png"
+    original = json.loads((plain / "metadata.json").read_bytes())
+    assert meta.pop("omitted_layers") == [
+        name for name in original.pop("omitted_layers") if name != "biomes"
+    ]
+    assert meta == original
     assert "degrees = value / 255 * 90" in assert_file_table(added)
     assert "moisture.png" in assert_file_table(added)
     assert "slope.png" not in assert_file_table(plain)
@@ -177,8 +191,14 @@ def test_command_exports_biome_layers(capsys, tmp_path):
     assert read_png(f"{directory}/moisture.png")[0].shape == (16, 16)
 
 
+def layers(world, region):
+    kept = {}
+    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
+    return region_layers(world, region, ringed, category, water, kept)
+
+
 def moisture(world, region):
-    return region_moisture(world, region, generate_region_water(world, region)[2])
+    return layers(world, region)["moisture.png"]
 
 
 # Regions with lake and river water; the last two cross the wrap join and a cube edge.
@@ -405,7 +425,7 @@ def test_moisture_at_overview_anchors_needs_backbone_water_only(world):
             y = np.array([region.y_m + 2.5])
             points = base.displacement.carrier(x, y)
             expected = np.rint(moisture_at(base, backbone, x, y, points) * 255)
-            assert region_moisture(world, region, water)[2, 2] == expected[0]
+            assert moisture(world, region)[2, 2] == expected[0]
             both = fresh_water(world, cells, water)
             finer_near += both[1].distance_m(points)[0] < both[0].distance_m(points)[0]
     assert finer_near
@@ -452,3 +472,158 @@ def test_climate_has_its_own_stream(tmp_path, monkeypatch):
     changed = {name for name, value in hashes(first).items() if hashes(second)[name] != value}
     assert "moisture.png" in changed
     assert changed <= {"moisture.png", "metadata.json", "README.md"}
+
+
+def test_every_sample_has_one_biome_in_the_recorded_order():
+    def one(water=0, natural=0.0, snow=False, proximity=0.0, moisture=0.0):
+        values = (np.array([v]) for v in (water, natural, snow, proximity, moisture))
+        return int(classify(*values)[0])
+
+    everything = {"natural": 40.0, "snow": True, "proximity": 1.0, "moisture": 1.0}
+    assert [one(water=code, **everything) for code in (1, 2, 3)] == [WATER] * 3
+    assert one(**everything) == ROCK
+    assert one(**everything | {"natural": 0.0}) == SNOW
+    wet = {"proximity": 0.5625, "moisture": 0.6, "natural": 10.0}
+    assert one(**wet) == WETLAND
+    assert one(**wet | {"proximity": 0.5624}) == FOREST
+    assert one(**wet | {"natural": 10.01}) == FOREST
+    assert one(**wet | {"moisture": 0.5999}) == GRASSLAND
+    assert one(natural=15.0) == ROCK
+    assert one(natural=14.99) == GRASSLAND
+    assert one(moisture=0.6) == FOREST
+
+
+def test_preview_shades_land_alike_in_every_row_batch():
+    biome = np.full((130, 4), GRASSLAND, dtype=np.uint8)
+    biome[:, 0] = WATER
+    height = np.tile(np.arange(6.0), (132, 1))
+    image = biomes.biome_preview(biome, height)
+    assert (image[:, 0] == biomes.COLOURS[WATER]).all()
+    assert (image == image[:1]).all() and (image[0, 1] != biomes.COLOURS[GRASSLAND]).any()
+
+
+def test_wetland_reaches_32_metres_from_fresh_water():
+    proximity = water_proximity(np.array([31.999, 32.0, 32.001]))
+    assert (proximity >= biomes.WETLAND_PROXIMITY).tolist() == [True, True, False]
+
+
+@pytest.mark.parametrize("name", WET)
+def test_biomes_align_with_water_and_natural_ground(name):
+    world, region = WET[name]
+    kept = {}
+    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
+    assert np.array_equal(ringed, generate_region(world, region, margin=1))
+    found = region_layers(world, region, ringed, category, water, kept)
+    biome = found["biome.png"]
+    assert np.array_equal(biome == WATER, category != 0)
+    assert biome.dtype == np.uint8 and biome.max() <= SNOW
+    assert found["biome-preview.png"].shape == (region.height, region.width, 3)
+    # The natural ground is relief and detail alone: what an uneroded world without water is.
+    base, _ = water_model(world)
+    carrier, detail = _carrier(base.displacement, world, region, 1)
+    moved = base.displacement
+    at, detail_at = (moved.positions(p.reshape(-1, p.shape[-1])) for p in (carrier, detail))
+    wide = replace(
+        region,
+        x_m=region.x_m - 1,
+        y_m=region.y_m - 1,
+        width=region.width + 2,
+        height=region.height + 2,
+    )
+    first, second = np.broadcast_arrays(*positions(world, wide))
+    expected = _terrain_field(world, first, second, at, detail_at)
+    assert np.array_equal(kept["natural"], expected)
+    assert np.array_equal(kept["carrier"], carrier[1:-1, 1:-1])
+
+
+def test_a_carved_bank_is_steep_but_no_rock():
+    banks = 0
+    for world, region in WET.values():
+        found = layers(world, region)
+        kept = {}
+        generate_region(world, region, margin=1, kept=kept)
+        height = kept["natural"] * world.height_range_m
+        gentle = slope_degrees(height) < 15
+        carved = (found["slope.png"] >= encode_slope(np.array(15.0))) & gentle
+        banks += carved.sum()
+        assert not (found["biome.png"][carved] == ROCK).any()
+    assert banks
+
+
+@pytest.mark.parametrize("world, region", [*WET.values(), POLE], ids=[*WET, "pole"])
+def test_biomes_do_not_depend_on_the_requested_rectangle(world, region):
+    whole = layers(world, region)
+    for top in (40, 0):
+        for left in (48, 0):
+            tile = replace(region, x_m=region.x_m + left, y_m=region.y_m + top, width=48, height=40)
+            part = layers(world, tile)
+            for name, values in part.items():
+                assert np.array_equal(values, whole[name][top : top + 40, left : left + 48]), name
+
+
+def test_water_layers_change_no_biome_byte(tmp_path):
+    world, region = WET["flat"]
+    first = export(tmp_path / "first", world, region, biomes=True)
+    second = export(tmp_path / "second", world, region, biomes=True, water="none")
+    for name in ("biome.png", "biome-preview.png"):
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+    category = read_png(first / "water.png")[0]
+    assert np.array_equal(read_png(first / "biome.png")[0] == WATER, category != 0)
+    guide = assert_file_table(first)
+    for legend in ("0 = water", "1 = grassland", "2 = forest", "3 = wetland", "4 = rock"):
+        assert legend in guide
+    meta = json.loads((first / "metadata.json").read_bytes())["biome"]
+    assert meta["legend"]["5"] == "snow" and meta["thresholds"]["rock_slope_degrees"] == 15
+
+
+def snow_edge(base, north=True, **lines):
+    """Latitude where snow starts, at every degree of longitude."""
+    longitude = np.arange(-180.0, 180.0)
+    latitude = np.arange(50.0, 90.0, 0.05) * (1 if north else -1)
+    first, second = (v.ravel() for v in np.meshgrid(longitude, latitude))
+    snow = snow_at(base, second, base.displacement.carrier(first, second), **lines)
+    snow = snow.reshape(latitude.size, longitude.size)
+    assert snow[-1].all() and not snow[0].any()
+    return np.abs(latitude)[snow.argmax(axis=0)]
+
+
+def test_both_caps_have_an_irregular_edge_within_the_bound():
+    base, _ = water_model(make("sphere", seed=4))
+    edges = [snow_edge(base, north) for north in (True, False)]
+    for edge in edges:
+        assert (np.abs(edge - 66.5) <= 6.05).all()
+        assert np.ptp(edge) > 2
+        assert np.abs(edge - np.roll(edge, 1)).max() < 3  # continuous across +-180 degrees
+    assert not np.array_equal(*edges)
+
+
+def test_a_season_can_move_the_snow_lines():
+    base, _ = water_model(make("sphere", seed=4))
+    longitude = np.tile(np.arange(-180.0, 180.0), 700)
+    latitude = np.repeat(np.arange(55.0, 90.0, 0.05), 360)
+    points = base.displacement.carrier(longitude, latitude)
+    spring = snow_at(base, latitude, points)
+    summer = snow_at(base, latitude, points, north_line=76.5, south_line=56.5)
+    assert summer.any() and not (summer & ~spring).any() and summer.sum() < spring.sum()
+    south = base.displacement.carrier(longitude, -latitude)
+    winter_south = snow_at(base, -latitude, south, north_line=76.5, south_line=56.5)
+    assert winter_south.sum() > snow_at(base, -latitude, south).sum()
+
+
+def test_flat_worlds_have_no_snow():
+    world = make("flat", seed=7)
+    base, _ = water_model(world)
+    points = np.array([(10.0, 10.0), (20.0, 4000.0)])
+    assert not snow_at(base, points[:, 1], points).any()
+
+
+def test_snow_and_climate_have_their_own_streams(tmp_path, monkeypatch):
+    world = replace(make("sphere", seed=4), radius_m=200_000.0)  # gentle enough for no rock
+    region = Region(-48, -40, 96, 80, -180.0, 65.81)
+    first = layers(world, region)
+    assert (first["biome.png"] == SNOW).any() and not (first["biome.png"] == SNOW).all()
+    monkeypatch.setattr(biomes, "SNOW_STREAM", "world.biomes.other")
+    second = layers(world, region)
+    assert not np.array_equal(first["biome.png"], second["biome.png"])
+    for name in ("slope.png", "moisture.png"):
+        assert np.array_equal(first[name], second[name])

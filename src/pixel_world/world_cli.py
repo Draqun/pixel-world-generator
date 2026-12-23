@@ -199,10 +199,10 @@ def region_export(
     biomes: bool = typer.Option(
         False,
         "--biomes",
-        help="Add slope.png and moisture.png (hydrology worlds only; biomes come later)",
+        help="Add slope, moisture and biome layers (hydrology worlds only)",
     ),
 ) -> None:
-    """Export terrain, optional water, slope and moisture on a saved world's fixed grid."""
+    """Export terrain, optional water and optional biome layers on a saved world's fixed grid."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
