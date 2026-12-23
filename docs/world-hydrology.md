@@ -153,15 +153,14 @@ climate simulation, and depends on the world and the position only.
 - Natural slope is measured like `slope.png`, but on relief and detail before erosion and water
   carving, so carved banks are not rock. It is the field the export has already evaluated.
 - The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
-  are a quarter apart in height and lattice spacing, the spacing being four times the height as an
-  arc, down to 7 m; together they stay within 6 degrees. Noise is evaluated only that close to the
+  are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
+  an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
   line.
 - `biome-preview.png` colours the IDs under a light hillshade fixed in metres, so neighbouring
   regions match. Water is not shaded.
 
-- The wetland width is
-  `max(0, 32 m + 200 m * (climate - 0.6)) * (1 + noise)`, at most 128 m: wetland is ground closer
-  to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
+- The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + noise)`, at most
+  128 m: wetland is ground closer to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
   it off in others.
 

@@ -49,6 +49,7 @@ ROCK_SLOPE_DEG = 15.0
 # in metres, weight) then widens the strip and breaks it off; it never passes WATER_REACH_M.
 WETLAND_WIDTH_M = 32.0
 WETLAND_GAIN_M = 200.0
+WETLAND_MOST_M = 64.0  # before the noise; without it, wet zones showed the smooth outline of 128 m
 # one or two octaves leave the edge of the strip straight for tens of metres
 WETLAND_OCTAVES = ((96.0, 0.9), (40.0, 0.6), (16.0, 0.4), (6.0, 0.2))
 WETLAND_STREAM = "world.biomes.wetland"
@@ -61,8 +62,8 @@ SNOW_LINE_DEG = 66.5
 # The snow edge is moved by fractal noise on the unit direction: each octave has a quarter of
 # the height and of the lattice spacing of the one before, so the edge is ragged at every scale.
 # The sum of all heights stays within SNOW_OFFSET_DEG.
-SNOW_OFFSET_DEG = 6.0
-_SNOW_SPACING = 4.0  # lattice spacing of an octave as an arc, in units of its height
+SNOW_OFFSET_DEG = 10.0
+_SNOW_SPACING = 1.8  # lattice spacing of an octave as an arc, in units of its height
 _SNOW_FINEST_M = 7.0
 
 CLIMATE_STREAM = "world.biomes.moisture"
@@ -133,14 +134,6 @@ def _within_world(world: WorldDefinition, region: Region, height: NDArray) -> ND
     return height
 
 
-def region_slope(
-    world: WorldDefinition, region: Region, ringed: NDArray[np.uint16]
-) -> NDArray[np.uint8]:
-    """slope.png of a region from its heightmap with one sample around it (`margin=1`)."""
-    height = ringed * (world.height_range_m / 65535)
-    return encode_slope(slope_degrees(_within_world(world, region, height)))
-
-
 def _noise(
     world: WorldDefinition,
     points: NDArray[np.float64],
@@ -167,14 +160,17 @@ def _noise(
             where = np.stack((around * np.cos(x / around), around * np.sin(x / around), y))
         else:
             where = np.stack((x, y, np.zeros_like(x)))
+    return _octaves(world, stream, where, octaves, np.full(len(points), start))
+
+
+def _octaves(world, stream, where, octaves, total):
+    """Add value noise of each (spacing, weight) octave at `where` (3 x N) to `total`."""
     salts = step_rng(world.seed, stream).integers(0, 2**64, len(octaves), np.uint64)
-    total = np.full(len(points), start)
     turn = np.eye(3)
     for (spacing, weight), salt in zip(octaves, salts, strict=True):
         turn = _TURN @ turn
         at = tuple((row[0] * where[0] + row[1] * where[1] + row[2] * where[2]) for row in turn)
-        noise = value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
-        total += weight * noise
+        total += weight * value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
     return total
 
 
@@ -430,9 +426,10 @@ def wetland_shore(
     """
     shore = near > 0
     at = np.flatnonzero(shore)
-    width = np.maximum(WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness[at] - WET_MOISTURE), 0)
+    width = WETLAND_WIDTH_M + WETLAND_GAIN_M * (dampness[at] - WET_MOISTURE)
+    width = np.clip(width, 0, WETLAND_MOST_M)
     width *= 1 + _noise(base.world, points[at], WETLAND_OCTAVES, WETLAND_STREAM)
-    shore[at] = near[at] > water_proximity(np.clip(width, 0, WATER_REACH_M))
+    shore[at] = near[at] > water_proximity(width)
     return shore
 
 
@@ -459,18 +456,17 @@ def snow_at(
     while math.radians(height) * _SNOW_SPACING * world.radius_m >= _SNOW_FINEST_M:
         heights.append(height)
         height /= 4
-    salts = step_rng(world.seed, SNOW_STREAM).integers(0, 2**64, len(heights), np.uint64)
+    octaves = [(math.radians(h) * _SNOW_SPACING, h) for h in heights]
     for start in range(0, edge.size, _NOISE_BATCH):
         part = edge[start : start + _NOISE_BATCH]
-        direction = points[part].T
-        offset = np.zeros(part.size)
-        turn = np.eye(3)
-        for height, salt in zip(heights, salts, strict=True):
-            turn = _TURN @ turn
-            spacing = math.radians(height) * _SNOW_SPACING
-            at = tuple(sum(k * d for k, d in zip(row, direction, strict=True)) for row in turn)
-            noise = value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
-            offset += height * noise
+        x, y, z = points[part].T
+        # Read the noise where the edge lies in spring: turn the point along its meridian.
+        moved = np.where(latitude[part] < 0, SNOW_LINE_DEG - south_line, north_line - SNOW_LINE_DEG)
+        level = np.maximum(np.hypot(x, y), 1e-300)
+        southwards = np.stack((x * z / level, y * z / level, -level))
+        turn = np.radians(moved)
+        where = points[part].T * np.cos(turn) + southwards * np.sin(turn)
+        offset = _octaves(world, SNOW_STREAM, where, octaves, np.zeros(part.size))
         snow[part] = beyond[part] >= offset
     return snow
 
@@ -578,6 +574,7 @@ def region_biome_metadata(metadata: dict) -> dict:
                 ),
                 "width_m": WETLAND_WIDTH_M,
                 "gain_m": WETLAND_GAIN_M,
+                "most_m": WETLAND_MOST_M,
                 "stream": WETLAND_STREAM,
                 "octaves_metres_and_weight": [list(o) for o in WETLAND_OCTAVES],
             },

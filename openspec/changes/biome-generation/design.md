@@ -115,9 +115,10 @@ hemisphere's snow line plus an offset:
 - line: 66.5 degrees, moved by 10 degrees with the season. Northern summer: north 76.5, south 56.5.
   Northern winter: north 56.5, south 76.5. Spring and autumn: 66.5 both;
 - offset: coordinate-keyed value noise on the unit direction from the stream `world.biomes.snow`,
-  within 6 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
+  within 10 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
   kilometres down to tens of metres make it ragged in 1 m regions. The edge is therefore never a
-  line of latitude. The offset does not depend on the season, so the edge keeps its shape and moves.
+  line of latitude. The offset is read at the latitude minus the shift of the line, so in every
+  season the edge has the same shape at another latitude.
 
 `--season spring|summer|autumn|winter` uses northern-hemisphere names; spring is the default. It
 works only with `--biomes`. Flat worlds have no latitude and reject any other season. A season is a
@@ -150,9 +151,11 @@ IDs: 0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow. First match wins
 5. forest: moisture >= 0.6;
 6. grassland.
 
-The wetland width is `max(0, 32 m + 200 m * (climate - 0.6)) * (1 + n)`, at most 128 m, where `n` is
-value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
-`world.biomes.wetland`. A constant width looked like a tube around every river.
+The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + n)`, at most 128 m, where `n`
+is value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
+`world.biomes.wetland`. A constant width looked like a tube around every river. Without the
+clamp to 64 m, up to 37% of the wettest places hit the limit of 128 m and showed its smooth outline;
+with it, about 1%.
 
 At 15 degrees rock covers at most 0.001% of the sampled dry land. The owner still has to choose
 between this and a lower limit. At the same area, a slope over 16 m gives connected patches where

@@ -1,4 +1,4 @@
-"""region-export --biomes: slope with one pixel of context, and moisture."""
+"""region-export --biomes: slope, moisture and biomes, with one pixel of context."""
 
 import json
 from dataclasses import replace
@@ -24,7 +24,6 @@ from pixel_world.biomes import (
     fresh_water,
     moisture_at,
     region_layers,
-    region_slope,
     slope_degrees,
     snow_at,
     water_proximity,
@@ -57,7 +56,7 @@ def export(path, world, region, **kwargs):
 
 
 def slope(world, region):
-    return region_slope(world, region, generate_region(world, region, margin=1))
+    return layers(world, region)["slope.png"]
 
 
 def reference(world, region, west=1, east=1, north=1, south=1):
@@ -112,7 +111,14 @@ def test_tiles_and_overlapping_requests_equal_the_whole(name):
 )
 def test_real_world_edges_use_one_sided_differences(x, y, margins):
     world, region = make("flat", seed=7), Region(x, y, 32, 32)
-    assert np.array_equal(slope(world, region), reference(world, region, **margins))
+    kept = {}
+    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
+    found = region_layers(world, region, ringed, category, water, kept)
+    assert np.array_equal(found["slope.png"], reference(world, region, **margins))
+    # The natural ground has the same edges: whatever lies beyond them changes no biome.
+    kept["natural"][0 if y == 0 else -1] = kept["natural"][:, 0 if x == 0 else -1] = 9.0
+    again = region_layers(world, region, ringed, category, water, kept)
+    assert np.array_equal(found["biome.png"], again["biome.png"])
 
 
 def test_wrapped_edges_wrap():
@@ -205,6 +211,7 @@ def moisture(world, region):
 # Regions with lake and river water; the last two cross the wrap join and a cube edge.
 WET = {
     "flat": (make("flat", seed=7), Region(2656, 1424, 96, 80)),
+    "eroded": (make("flat", seed=7, erosion=2), Region(2656, 1424, 96, 80)),
     "wrap": (make("wrap", seed=4), Region(2720, 2848, 96, 80)),
     "sphere": (make("sphere", seed=4), Region(-48, -40, 96, 80, 66.4, -21.8)),
     "wrap join": (make("wrap", seed=7), Region(4004 - 48, 1680, 96, 80)),
@@ -446,6 +453,15 @@ def test_moisture_does_not_depend_on_the_requested_rectangle(world, region):
     assert np.array_equal(moisture(world, shifted), whole[5:69, 7:71])
 
 
+def test_a_region_wider_than_a_noise_batch_equals_its_tiles():
+    world, region = make("flat", seed=7), Region(2400, 1424, 512, 40)
+    whole = layers(world, region)
+    for left in range(0, 512, 128):
+        tile = layers(world, replace(region, x_m=region.x_m + left, width=128))
+        for name in ("moisture.png", "biome.png"):
+            assert np.array_equal(tile[name], whole[name][:, left : left + 128]), name
+
+
 def test_both_sides_of_the_wrap_join_agree():
     world, region = WET["wrap join"]
     west = replace(region, x_m=0, width=48)
@@ -507,8 +523,8 @@ def test_preview_shades_land_alike_in_every_row_batch():
 def test_wetland_widens_with_the_climate_within_the_water_reach(monkeypatch):
     base, _ = water_model(make("flat", seed=7))
     monkeypatch.setattr(biomes, "WETLAND_OCTAVES", ((96.0, 0.0),))  # no noise
-    near = water_proximity(np.array([31.9, 32.1, 71.9, 72.1, 0.0, 127.9, 128.0]))
-    dampness = np.array([0.6, 0.6, 0.8, 0.8, 0.4, 2.0, 2.0])
+    near = water_proximity(np.array([31.9, 32.1, 51.9, 52.1, 0.0, 63.9, 64.1]))
+    dampness = np.array([0.6, 0.6, 0.7, 0.7, 0.4, 1.0, 1.0])
     found = wetland_shore(base, np.zeros((7, 2)), near, dampness)
     assert found.tolist() == [True, False, True, False, False, True, False]
 
@@ -543,6 +559,8 @@ def test_biomes_align_with_water_and_natural_ground(name):
     ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
     assert np.array_equal(ringed, generate_region(world, region, margin=1))
     found = region_layers(world, region, ringed, category, water, kept)
+    shaded = biomes.biome_preview(found["biome.png"], ringed * (world.height_range_m / 65535))
+    assert np.array_equal(found["biome-preview.png"], shaded)
     biome = found["biome.png"]
     assert np.array_equal(biome == WATER, category != 0)
     assert biome.dtype == np.uint8 and biome.max() <= SNOW
@@ -620,9 +638,9 @@ def test_both_caps_have_an_irregular_edge_within_the_bound():
     base, _ = water_model(make("sphere", seed=4))
     edges = [snow_edge(base, north) for north in (True, False)]
     for edge in edges:
-        assert (np.abs(edge - 66.5) <= 6.05).all()
+        assert (np.abs(edge - 66.5) <= 10.05).all()
         assert np.ptp(edge) > 2
-        assert np.abs(edge - np.roll(edge, 1)).max() < 3  # continuous across +-180 degrees
+        assert abs(edge[0] - edge[-1]) < 1  # continuous across +-180 degrees
     assert not np.array_equal(*edges)
 
 
@@ -639,6 +657,23 @@ def test_a_season_can_move_the_snow_lines():
     assert winter_south.sum() > snow_at(base, -latitude, south).sum()
 
 
+def test_a_season_keeps_the_shape_of_the_edge():
+    base, _ = water_model(make("sphere", seed=4))
+    longitude = np.tile(np.arange(-180.0, 180.0), 400)
+    offset = np.repeat(np.arange(-10.0, 10.0, 0.05), 360)
+
+    def cap(line, north):
+        latitude = (line + offset) * (1 if north else -1)
+        at = np.radians(np.stack((longitude, latitude)))
+        level = np.cos(at[1])
+        points = np.stack((level * np.cos(at[0]), level * np.sin(at[0]), np.sin(at[1])), axis=1)
+        return snow_at(base, latitude, points, line if north else 0.0, 0.0 if north else line)
+
+    for north in (True, False):
+        for line in (56.5, 76.5):
+            assert (cap(line, north) == cap(66.5, north)).mean() > 0.9999
+
+
 def test_flat_worlds_have_no_snow():
     world = make("flat", seed=7)
     base, _ = water_model(world)
@@ -648,7 +683,7 @@ def test_flat_worlds_have_no_snow():
 
 def test_snow_and_climate_have_their_own_streams(tmp_path, monkeypatch):
     world = replace(make("sphere", seed=4), radius_m=200_000.0)  # gentle enough for no rock
-    region = Region(-48, -40, 96, 80, -180.0, 65.81)
+    region = Region(-48, -40, 96, 80, 0.0, 65.445)
     first = layers(world, region)
     assert (first["biome.png"] == SNOW).any() and not (first["biome.png"] == SNOW).all()
     monkeypatch.setattr(biomes, "SNOW_STREAM", "world.biomes.other")

@@ -334,7 +334,8 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit biomes, settlements, roads and borders;
+There is no per-region normalization. These exports omit settlements, roads and borders, and biomes
+unless you ask for them ([biome layers](#biome-layers));
 worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
 Regional edges are not ocean outlets.
 
@@ -602,4 +603,4 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and biomes, settlements, roads and borders are not offered for this workflow yet.
+ocean flooding, and settlements, roads and borders are not offered for this workflow yet.

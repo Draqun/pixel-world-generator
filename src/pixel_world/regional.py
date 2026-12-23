@@ -509,8 +509,8 @@ def generate_region(
             controls["erosion_strength"],
             controls["erosion_talus"],
         )
-    kept = np.s_[halo : rows - halo, halo : columns - halo]
-    height = height[kept].copy()
+    inside = np.s_[halo : rows - halo, halo : columns - halo]
+    height = height[inside].copy()
     if halo:
         # Restore every coarse anchor without fitting constraints to this output's bounds.
         for start in range(0, height.shape[0], ROW_BATCH):
@@ -522,7 +522,7 @@ def generate_region(
             target = height[start : start + len(y)]
             target[:] = original + _anchor_gate(world, first, second) * (target - original)
     if carrier is not None:
-        _condition_water(world, region, height, carrier[kept], observe, margin)
+        _condition_water(world, region, height, carrier[inside], observe, margin)
     return np.rint(np.clip(height, 0, 1) * 65535).astype(np.uint16)
 
 
