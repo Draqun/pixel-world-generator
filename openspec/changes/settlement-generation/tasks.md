@@ -1,19 +1,32 @@
 # Tasks
 
-Prerequisite: biome-generation merged. Each numbered section is one PR; open it before the next.
-Run make check and add a changelog fragment for each section.
+Prerequisite: biome-generation slices 1 to 3 merged. Each numbered section is one PR; open it before
+the next. For every section include tests and docs, run make check, add a changelog fragment and
+update both roadmaps. Show the listed images to the owner.
 
-## 1. Suitability and spaced placement
+## 1. Towns on regions
 
-- [ ] 1.1 Add kind-specific land masks, scoring and deterministic greedy spacing using separate streams; verify freshwater preference, fortress elevation preference, dry/in-bounds centres, global spacing, stable ties and source array immutability.
-- [ ] 1.2 Add validated counts, spacing and village-radius controls, document proposed defaults and shortfall behaviour, and bump both versions; verify no towns, zero counts, all-water maps, small crowded maps and invalid parameters.
+Owner sees: preview of a town at a river join and one on a coast.
 
-## 2. Entity JSON and pipeline integration
+- [ ] 1.1 Add the town lattice and major-tile choice for flat, wrapped and spherical worlds in `settlements.py`; verify tile addresses across the wrap join and cube faces, stream isolation and order independence.
+- [ ] 1.2 Add the two-step site choice and footprint mask; verify dry in-tile centres, slope and buildable limits, the same site under a wider water query and stable ties.
+- [ ] 1.3 Add `region-export --settlements` with `settlements.json`, `settlements.png` and a preview; verify overlapping regions agree, unchanged bytes without the switch, rejection without hydrology and repeat hashes, and report time and memory.
 
-- [ ] 2.1 Export settlements.json with unique kind-prefixed IDs, metre coordinates and requested/placed counts; verify schema, stable order, overlay coordinates and count shortfalls through CLI integration tests.
-- [ ] 2.2 Extend all-file determinism/golden tests and document Make examples and an inspected reference placement; verify settlement-only changes preserve all upstream hashes and make check passes.
+## 2. Villages and fortresses
+
+Owner sees: a preview of a 4 km area with all three kinds.
+
+- [ ] 2.1 Add village tiles with their suppression rule; verify town bytes unchanged and no overlapping footprints.
+- [ ] 2.2 Add fortresses with prominence scoring; verify one per town tile, the distance to the town and repeat hashes.
+
+## 3. Major towns on the overview
+
+Owner sees: overview maps of a 256 km, a 4000 km and an Earth-sized world.
+
+- [ ] 3.1 Add `world-overview --settlements`; verify that every listed town equals the one in a region of the same place, both export orders and untouched existing files.
+- [ ] 3.2 Extend the reference target with settlement maps; report counts and times, tune constants only with the owner.
 
 ## Workflow follow-up
 
-- After the final PR and owner visual confirmation, synchronize settlement-placement and archive.
-- Roads-and-bridges may begin after this implementation is merged.
+- After the last PR and owner visual confirmation, synchronize settlement-placement and archive.
+- Revise roads-and-bridges and border-generation for saved worlds before building them.

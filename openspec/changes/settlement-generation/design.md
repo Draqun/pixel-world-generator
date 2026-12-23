@@ -2,47 +2,168 @@
 
 ## Context
 
-Implementation depends on terrain, water and biome stages. Entity generation does not exist yet.
-The writer and metadata extensions are planned in water-generation; distance-to-freshwater is
-planned in biome-generation. Reuse those after merge rather than implementing parallel helpers.
+A saved world is described by `world.json`. The water backbone is coarse (about 250 m on a 16 km
+world, 4 km on 256 km, 62 km on 4000 km, about 200 km Earth-sized). Regions refine it on demand into
+fine rivers, and that fine water is the same whatever area asks for it. Land is low and smooth: the
+terrain has no true mountains.
+
+Figures below come from a throwaway prototype (seeds 42 and 7) on a 20-core machine that was heavily
+loaded, so times are upper values.
 
 ## Goals / Non-Goals
 
-**Goals:** safe settlement centres and stable entity references for roads and capitals.
-**Non-Goals:** interiors, streets, buildings, population, procedural names or lore.
+**Goals:** stable settlements at 1 m that the overview agrees with; stable references for roads and
+borders; cost that does not grow with world size for a region.
+**Non-Goals:** buildings, streets, interiors, population, names, lore, terrain levelling, roads.
 
 ## Decisions
 
-- Proposed `settlements.py` scores arrays and returns plain entity records. CLI/writer own I/O.
-  Use separate streams `settlements.towns`, `settlements.villages`, `settlements.fortresses`
-  for tie priorities. Stable IDs use a kind prefix and accepted placement order.
-- Place towns first, then villages, then fortresses. Greedy score-ranked candidates with a
-  spatial occupancy grid provide Poisson-disc-style minimum spacing without a new sampler
-  dependency. All ties have deterministic seeded priority then row-major index.
-- Candidate masks always exclude water, rock and snow for towns/villages. Default maximum slope
-  is 10 degrees for towns, 15 for villages and 25 for fortresses. Fortress candidates must still
-  be dry; use elevation and local prominence rather than the flatland score alone.
-- Proposed counts are 3 towns, 12 villages and 3 fortresses, default global centre spacing 64 m.
-  Town score combines flatness, freshwater proximity and a bonus for river mouths; village score
-  combines flatness, habitability and proximity to an existing town within default 512 m.
-  Fortress score combines elevation, local prominence and passable surrounding ground.
-  Score weights are fixed documented constants for the initial version; do not expose every
-  coefficient as a CLI flag. No road-junction bonus: roads do not exist at this pipeline stage.
-- JSON shape: `settlements` sorted records with `id`, `kind`, `x`, `y`, plus `counts` mapping each
-  kind to requested/placed totals. IDs and positions become input contracts for later changes.
-  Counts are upper requests, not a guarantee that invalid sites will be forced into existence.
-- Extend Params with counts, spacing and village radius; record thresholds used. Reject invalid
-  values before generation. Bump version, test every output hash twice and parameter isolation.
+### Where settlements live: a world lattice, not a world-wide list
+
+| | A: one set chosen on the backbone | B: lattice tiles, computed on demand |
+|---|---|---|
+| 16 km world | works (cells of 250 m) | works |
+| chance a 1 km region holds one of the set | 0.06 at 256 km, 0.0003 at 4000 km, 0.00005 Earth | normal density everywhere |
+| sees fine rivers | no | yes |
+| overview | complete | major towns only |
+
+A is rejected: on large worlds almost every region would be empty. B keeps A's strength through the
+major towns below.
+
+### Lattice
+
+- Town tiles are about 8 km. Flat worlds: `round(width / 8 km)` by `round(height / 8 km)` equal tiles
+  (at least 1), wrapping where the world wraps. Spheres: `round(face edge / 8 km)` tiles along each
+  cube-face edge with **equal-angle** spacing (`tan` of an even angle step). Plain cube coordinates
+  would make tiles at face corners 5 times smaller in area; equal-angle spacing limits this to about
+  1.4.
+- A town tile holds at most one town, at most one fortress, and 4 x 4 village tiles of about 2 km.
+- A footprint lies wholly inside its own tile, so settlements of different tiles never overlap.
+- A tile has a settlement with a fixed chance: town 0.5, village 0.4, fortress 0.25. A tile with no
+  fitting site stays empty.
+- A fortress within 600 m of its tile's town is dropped. A village within 500 m of its town tile's
+  town or fortress is dropped. Nothing outside the town tile is ever consulted.
+
+### Choosing the site, in two steps
+
+1. **Coarse, no refinement.** Candidate box centres in the middle 60% of the tile: 12 random ones
+   and up to 8 points on backbone rivers, joins first. Rank by level ground (fortress: height above
+   surroundings), backbone water, coast and river join.
+2. **Fine.** One box around the best centre: 1024 m for towns, 512 m otherwise. Query the refined
+   water for that box and score a 32 m grid of points.
+
+A point is eligible when it is above the sea, more than 24 m from lake or river water, its slope on
+the grid is at most 8 (town), 12 (village) or 25 degrees (fortress), and at least 70% (fortress 50%)
+of its footprint disc is dry and within the slope limit.
+
+| Kind | Score (higher wins; ties by grid order) |
+|---|---|
+| town, village | 1.5 water nearness + flatness + 0.7 coast + 0.7 river join + buildable share, minus 0.5 wetland, minus 1 snow |
+| fortress | 2 prominence + 0.5 each of water nearness, coast, river join, buildable share, minus 1 snow |
+
+Water nearness uses only distances up to 128 m, the context a water query always holds. A wider query
+therefore gives the same value: checked on 10 sites. A river mouth is coast plus fresh water. Snow is
+always the spring line, so a season never moves a settlement.
+
+Step 1 matters. Random boxes alone left major towns of 4000 km worlds within 128 m of fresh water in
+34% to 47% of cases and never at a join. With backbone river points it is 90% to 95%, with 42% to 51%
+at a join.
+
+### Major towns and the overview
+
+Town tiles are grouped into blocks: at most 16 blocks along the long axis of a flat world, 4 x 4 per
+cube face. Each block names one town tile as major, using backbone data only (water, coast within
+4 km, river joins, and a seeded tie-break). A major tile skips the 0.5 chance; if no site fits, the
+block has none. Its town is computed exactly like any other, so overview and region give the same
+position. A region can tell whether a tile is major without looking at any other output.
+
+| World | Major towns | Time to compute them |
+|---|---|---|
+| 16 km | every town tile (4) | all settlements in 11 to 21 s |
+| 256 km | 105 and 168 | 2.5 to 4.5 min |
+| 4000 km | 66 and 99 | about 2 min |
+| Earth-sized | 84 and 76 | 11 to 13 min |
+
+The cost is one water query per major town. Asking for all boxes in one query did not help.
+
+### How many
+
+| World (land, seed 42) | Towns | Villages | Fortresses |
+|---|---|---|---|
+| 16 km (80 km²) | 3 | 11 | 1 |
+| 256 km (20,000 km²) | 160 | 2,000 | 80 |
+| 4000 km (3 million km²) | 24,000 | 300,000 | 12,000 |
+| Earth-sized (245 million km²) | 1.9 million | 25 million | 1 million |
+
+The first row was generated; the others follow from the densities. Only major towns are ever listed
+for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
+
+### Footprint and files
+
+- Footprint radius: town 200 m (400 pixels across), village 100 m, fortress 50 m.
+- The footprint is the disc without water and without ground whose natural 1 m slope exceeds the
+  kind's limit.
+- **No levelling.** Ten exported sites were 99% to 100% buildable, with a slope under 7 degrees at the
+  95th percentile and 2 to 15 m of height difference (one unexported 16 km town had 23 m). Terrain stays
+  as it is; a consumer levels under its own buildings.
+- `settlements.png`: uint8 mask of the region, 0 none, 1 village, 2 town, 3 fortress.
+- `settlements.json`: every settlement whose footprint disc touches the region, sorted by ID:
+
+| Field | Meaning |
+|---|---|
+| `id` | `<kind>:<face>:<column>:<row>` of its own tile, for example `town:flat:3:5`; never a list position |
+| `kind` | `town`, `village`, `fortress` |
+| `major` | true for major towns |
+| `world` | `x_m`, `y_m` on flat worlds, `lon`, `lat` on spheres |
+| `x`, `y` | integer pixel of the centre in this export; may lie outside a region |
+| `radius_m` | footprint radius |
+| `ground_m` | exported height at the centre; null when the centre is outside the export |
+| `coast`, `fresh_water_m` | coast within 256 m; distance to lake or river water, capped at 128 |
+
+- `world-overview --settlements` publishes its own variant with the major towns in JSON and a preview
+  with markers. No overview mask: a footprint is far smaller than a pixel.
+
+### What roads and borders get
+
+- Stable IDs and world positions that do not depend on the export.
+- The tile in the ID: a road builder can list the neighbours of any town or village from the lattice
+  alone, and connect villages to towns inside one town tile without a world-wide pass.
+- Major towns: a complete, bounded list for long-distance roads and for capitals.
+- The footprint mask, so roads can end at a settlement and avoid cutting through it.
+
+### Code and streams
+
+- Pure `settlements.py`: arrays and seeded generators in, records and masks out. It reuses
+  `FreshWater`, natural terrain, `moisture_at` and `snow_at`.
+- Streams `settlements.majors`, `settlements.towns`, `settlements.villages` and
+  `settlements.fortresses`, each extended with the tile address. Villages never change towns.
+- Densities, radii, limits and weights are versioned constants recorded in metadata, not part of
+  `world.json`. No count or spacing flags.
 
 ## Risks / Trade-offs
 
-- [Small maps cannot meet default counts/spacing] → Return and expose shortfalls; test 64-pixel
-  and all-water fixtures without relaxing suitability. Do not retry indefinitely.
-- [Biome borders and numeric scores can tie] → Use stable priorities and fixed candidate order.
-- [Greedy sites are not globally optimal] → Deliberate bounded initial algorithm; document
-  representative output instead of adding optimization or a city-building simulation.
+- [Region cost] A 1 km region costs about 2 s more (Earth-sized about 8 s, worst 16 s). Measure per
+  slice; sharing the region's own water query is the first thing to try.
+- [Earth overview takes over 10 minutes] Opt-in, computed once per published variant.
+- [Fortresses have little high ground] On smooth terrain they stand about 1 m above their
+  surroundings. Accepted; terrain is not changed here.
+- [Densities and weights are first guesses] Review them on the reference maps with the owner.
+- [Major towns are spread evenly] One per block gives a slightly regular pattern on open land.
+- [Prototype differs] It used plain cube coordinates on spheres and rounded the block size (153
+  blocks on 4000 km instead of at most 128). Counts and times will shift somewhat.
+- [Not measured] The equal-angle lattice itself (only its tile areas), village and fortress quality on
+  large worlds, tile sizes other than 8 km and 2 km, and memory use.
 
 ## Migration Plan
 
-Start only after biome-generation is merged. Implement placement before integration, then add
-settlements.json and output contracts in its own PR. Keep all existing raster outputs unchanged.
+Additive and opt-in. Town positions, including the major rule, are final from the first slice.
+Changes to placement after release follow the generator version rule. Rollback removes the switch and
+`settlements.py`.
+
+## Rejected Alternatives
+
+- A world-wide list on the backbone: see above.
+- Tiles taken from the water refinement tree: their size differs by world, so density would too.
+- Requested counts with greedy spacing: needs every candidate of the world at once.
+- A coarse position on the overview and an exact one in regions: one settlement, two places.
+- Flattening the terrain: changes existing height bytes for little gain.

@@ -2,69 +2,108 @@
 
 ## Purpose
 
-Places towns, villages and fortresses using generated geography and exposes stable world-space
-entities for later transport, territory generation and external map consumers.
+Places towns, villages and fortresses on a saved world using its geography, and exposes stable
+entities for later roads, territories and external map consumers.
 
 ## ADDED Requirements
 
+### Requirement: Settlements are opt-in
+The `--settlements` switch SHALL be available on region and overview exports of worlds with
+hydrology. Without it, every exported file SHALL be byte-identical to before. With it, terrain,
+water and biome rasters SHALL not change.
+
+#### Scenario: Switch omitted
+- **WHEN** a region is exported without `--settlements`
+- **THEN** its files match the previous output byte for byte
+
+#### Scenario: World without hydrology
+- **WHEN** `--settlements` is used on a world without hydrology
+- **THEN** the request is rejected before anything is written
+
+### Requirement: Settlements belong to the world, not the request
+Each settlement SHALL be derived only from the world, the versioned constants and its own lattice
+tile and that tile's town tile. Its ID, kind and position SHALL be the same in every export that
+contains it, in any export order.
+
+#### Scenario: Overlapping regions
+- **WHEN** two regions that overlap are exported in either order
+- **THEN** every settlement touching the overlap has the same record apart from pixel coordinates
+
+#### Scenario: Season change
+- **WHEN** a sphere is exported in two seasons
+- **THEN** its settlements are identical
+
 ### Requirement: Settlements occupy suitable land
-Settlement centres SHALL lie on dry, in-bounds cells and satisfy recorded kind-specific slope
-and biome constraints. Town scoring SHALL favour flat ground with freshwater access; village
-scoring SHALL favour habitable land near towns; fortress scoring SHALL favour defensible elevation.
+A centre SHALL be above the sea and more than 24 m from lake or river water. Its slope on the site
+grid SHALL be within the limit of its kind, and the required share of its footprint disc SHALL be
+dry and within that limit. A tile with no such site SHALL stay empty.
 
-#### Scenario: Unsafe cell
-- **WHEN** a candidate lies in water or exceeds its kind's maximum slope
-- **THEN** it cannot become a settlement centre regardless of its score
+#### Scenario: Unfit tile
+- **WHEN** every candidate of a tile is wet or too steep
+- **THEN** the tile has no settlement and no constraint is relaxed
 
-#### Scenario: Geographic preference
-- **WHEN** otherwise comparable town candidates differ only in freshwater access
-- **THEN** the candidate with better access receives no lower suitability
+### Requirement: Site choice follows geography
+Town and village scoring SHALL favour fresh water nearby, level ground, coast and river joins, and
+SHALL penalise wetland and polar snow. Fortress scoring SHALL favour height above the surroundings.
+Water distance used in scoring SHALL not exceed 128 m.
 
-#### Scenario: Villages without towns
-- **WHEN** no town can be placed
-- **THEN** villages requiring a town are reported as unplaced
-- **AND** independent fortress placement can still proceed
+#### Scenario: Water preference
+- **WHEN** two town candidates differ only in distance to fresh water
+- **THEN** the nearer one scores no lower
 
-### Requirement: Counts and spacing are explicit
-Requested counts and minimum centre-to-centre distances SHALL be recorded and validated.
-Placed settlements SHALL satisfy their recorded pairwise spacing. If safe land cannot meet a
-request, generation SHALL return the valid subset and report requested and placed counts by kind.
+#### Scenario: Wider query
+- **WHEN** a site is scored with water queried for a larger area
+- **THEN** the chosen position is unchanged
 
-#### Scenario: Crowded small island
-- **WHEN** requested settlements exceed available safe, spaced positions
-- **THEN** no spacing or land constraint is violated
-- **AND** the count shortfall is explicit
+### Requirement: Density and separation are fixed
+Town, village and fortress tiles SHALL hold at most one settlement of their kind, present with the
+recorded chance. A footprint SHALL lie inside its own tile. A fortress within 600 m of its town,
+and a village within 500 m of its town tile's town or fortress, SHALL be dropped.
 
-#### Scenario: Zero counts
-- **WHEN** all requested counts are zero
-- **THEN** a valid empty settlement list is exported
+#### Scenario: No overlap
+- **WHEN** neighbouring tiles both hold settlements
+- **THEN** their footprint discs do not overlap
 
-### Requirement: Settlement JSON uses stable coordinates and references
-settlements.json SHALL contain unique stable IDs, kind, integer x and y coordinates for every
-settlement, plus requested/placed counts. Coordinates SHALL use the heightmap's one-metre,
-top-left origin. Entity ordering and serialization SHALL be stable across repeat runs.
+### Requirement: Major towns appear on the overview
+Every block of town tiles SHALL name at most one major tile from backbone data. The overview export
+SHALL list exactly the towns of those tiles that have a fitting site, at the same positions that
+regions give them.
 
-#### Scenario: Overlay a settlement
-- **WHEN** a JSON entity has x=12 and y=34
-- **THEN** its centre refers to heightmap row 34, column 12
+#### Scenario: Overview and region agree
+- **WHEN** a region is exported around a town listed on the overview
+- **THEN** the region lists the same ID and world position with `major` set
 
-#### Scenario: Unique IDs
-- **WHEN** multiple kinds of settlement are generated
-- **THEN** every ID is unique and can be referenced without list-position assumptions
+#### Scenario: Bounded list
+- **WHEN** an Earth-sized world is exported
+- **THEN** the overview lists no more than 96 towns
+
+### Requirement: Footprints are exported as a mask
+A region export SHALL write `settlements.png`, aligned with the heightmap, with 0 none, 1 village,
+2 town and 3 fortress. A footprint pixel SHALL be within the kind's radius, dry, and within the
+kind's natural slope limit. Heights SHALL not be levelled.
+
+#### Scenario: River through a town
+- **WHEN** a river crosses a town's disc
+- **THEN** its water pixels are 0 in the mask
+
+### Requirement: Settlement records are stable references
+`settlements.json` SHALL list, sorted by ID, every settlement whose footprint disc touches the
+export. A record SHALL hold ID, kind, major flag, world position, pixel position, radius, centre
+height, coast flag and fresh-water distance. The ID SHALL be made of kind and tile address.
+
+#### Scenario: Overlay
+- **WHEN** a record has pixel x=12 and y=34 inside the export
+- **THEN** its centre is heightmap row 34, column 12
+
+#### Scenario: Centre outside the region
+- **WHEN** only the edge of a footprint lies in the region
+- **THEN** the settlement is listed and its centre height is null
 
 ### Requirement: Placement is reproducible and isolated
-Placement SHALL use only independent named random streams and recorded parameters. Repeated
-runs SHALL produce byte-identical outputs. Changing settlement controls SHALL preserve terrain,
-water and biome layers. Invalid counts or spacing SHALL fail before any output is created.
+Placement SHALL use only named random streams extended with the tile address. Metadata SHALL record
+the constants used. Repeated exports SHALL be byte-identical, and a change to village or fortress
+rules SHALL not move any town.
 
-#### Scenario: Placement-only change
-- **WHEN** only a town count changes
-- **THEN** all upstream layer hashes remain identical
-
-#### Scenario: Repeat generation
-- **WHEN** identical generation inputs run twice
-- **THEN** every output file hash matches
-
-#### Scenario: Invalid count
-- **WHEN** a requested count is negative, fractional or boolean
-- **THEN** validation rejects it before writing output
+#### Scenario: Repeat export
+- **WHEN** the same export runs twice
+- **THEN** every file hash matches
