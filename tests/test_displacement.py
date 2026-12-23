@@ -186,10 +186,10 @@ def confluence():
     world = make("bounded")
     base, cells = water_model(world)
     d = Displacement(base)
-    x, y = d.positions(d.real(np.array(((3625.0, 12125.0),))))  # a backbone cell with two inflows
-    region = Region(int(x[0]) - 512, int(y[0]) - 512, 1024, 1024)
+    x, y = d.positions(d.real(np.array(((11875.0, 12625.0),))))  # a backbone cell with two inflows
+    region = Region(int(x[0]) - 480, int(y[0]) - 480, 960, 960)  # no other river in view
     water = query_water(base, water_windows(world, base, region), cells)
-    axis = np.arange(1024) + 0.5
+    axis = np.arange(960) + 0.5
     return (
         WaterConditioner(base, water, cells),
         region.x_m + axis[None, :],
@@ -275,6 +275,82 @@ def test_a_turning_river_is_bent_towards_its_chord(monkeypatch):
         assert gap < 0.7 * np.linalg.norm(centre - chord)
         turned += 1
     assert turned
+
+
+def _join_angles(world):
+    """Degrees between the largest inflow and each side river, port to join, where rivers meet."""
+    base = water_model(world)[0]
+    d, mesh, drainage = base.displacement, base.mesh, base.drainage
+    large = drainage.accumulation_m2 >= 8 * mesh.areas_m2.mean()
+    dry = ~drainage.sea & ~drainage.lake
+    inflows = {}
+    for i in np.flatnonzero(large & dry & (drainage.targets >= 0)):
+        if dry[drainage.targets[i]]:
+            inflows.setdefault(int(drainage.targets[i]), []).append(i)
+    axes = 3 if world.geometry == "sphere" else 2
+    ports = d.real(mesh.vertex_positions[drainage.outlet_ports][:, :axes])
+    centres = d.real(mesh.positions[:, :axes])
+    angles = []
+    for join, cells in inflows.items():
+        cells.sort(key=lambda i: -drainage.accumulation_m2[i])
+        arms = d._wrapped(ports[cells] - centres[join])
+        arms /= np.linalg.norm(arms, axis=1)[:, None]
+        angles += np.degrees(np.arccos(np.clip(arms[1:] @ arms[0], -1, 1))).tolist()
+    return angles
+
+
+def test_side_rivers_join_at_an_acute_angle():
+    angles = _join_angles(make("sphere", seed=8))
+    assert len(angles) > 300
+    # On the grid every join is 90 or 180 degrees; bend cuts of the stem alone leave about 82.
+    assert np.median(angles) < 72
+
+
+def test_smoothing_alone_turns_side_rivers_downstream(monkeypatch):
+    for warp in ("_bend", "_unbend"):
+        monkeypatch.setattr(Displacement, warp, lambda self, points: points)
+    monkeypatch.setattr(Displacement, "_octave", lambda self, points, length, salt: points)
+    # Smoothed towards the join itself instead of the stem above it: about 88.
+    assert np.median(_join_angles(make("sphere", seed=8))) < 86
+
+
+def test_a_bend_cut_is_inverted_to_the_millimetre_on_a_huge_world():
+    world = make("wrap_x", seed=3, width_m=4_000_000.0, height_m=4_000_000.0)
+    d = moved(world)
+    base = water_model(world)[0]
+    cells = np.repeat(np.flatnonzero(d._shifts.any(axis=1)), 40)
+    span = world.width_m / base.mesh.layout.columns
+    points = base.mesh.positions[cells, :2]
+    points = points + np.random.default_rng(1).uniform(-0.5, 0.5, points.shape) * span
+    points = points.clip(1, world.width_m - 1)
+    assert gap_m(world, d._bend(d._unbend(points)), points).max() < 0.001
+
+
+def test_a_side_river_meets_a_straight_reach_at_a_slant(monkeypatch):
+    monkeypatch.setattr(Displacement, "_octave", lambda self, points, length, salt: points)
+    monkeypatch.setattr(Displacement, "_smooth_courses", lambda self, points: points)
+    world = make("bounded")
+    base = water_model(world)[0]
+    mesh, drainage = base.mesh, base.drainage
+    d = Displacement(base)
+    cell = world.width_m / mesh.layout.columns
+    large = drainage.accumulation_m2 >= 4 * mesh.areas_m2.mean()
+    joined = 0
+    for join in np.flatnonzero(d._shifts.any(axis=1)):
+        centre = mesh.positions[join, :2]
+        out = mesh.vertex_positions[drainage.outlet_ports[join], :2] - centre
+        inflows = [i for i in np.flatnonzero(drainage.targets == join) if large[i]]
+        if len(inflows) < 2:
+            continue
+        main = max(inflows, key=lambda i: drainage.accumulation_m2[i])
+        if (mesh.vertex_positions[drainage.outlet_ports[main], :2] - centre) @ out >= 0:
+            continue  # the stem turns here: a bend cut
+        moved_m = d.real(centre[None])[0] - centre
+        # Straight downstream, so the stem stays straight and a square side river slants.
+        assert moved_m @ out / np.linalg.norm(out) > 0.15 * cell
+        assert np.linalg.norm(moved_m) == pytest.approx(moved_m @ out / np.linalg.norm(out))
+        joined += 1
+    assert joined
 
 
 def test_region_and_overview_agree_at_anchors():

@@ -78,11 +78,19 @@ export whose geometry would exceed 1,048,576 vertices fails. The format name is
 Known limits. The numbers were measured with default settings and seeds 42, 7, 1 and 2:
 
 - Rivers still follow the four-way backbone underneath, though much less visibly since generator
-  0.11.0: about 35% of river length on an Earth-sized overview and 29% on flat worlds runs within
-  10 degrees of a grid axis, against 22% for courses without a preferred direction (52% and 39%
-  before). Even slopes can still carry parallel rivers one cell apart with short tributaries that
-  join at right angles. Seen at 1 m, a course also has ruled stretches and some sharp corners.
+  0.12.0: about 33% of river length on an Earth-sized overview and 28 to 30% on flat worlds runs
+  within 10 degrees of a grid axis, against 22% for courses without a preferred direction (52% and
+  39% in 0.10.0). About a quarter of the joins, measured one cell up each river, still meet at 75 to
+  105 degrees, two side rivers entering
+  one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
+  apart. Seen at 1 m, a course also has ruled stretches and some sharp corners.
 - Small lakes made of a few child cells often look like rounded rectangles at 1 m.
+- Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
+  anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
+  strength of 0.02, none shows.
+- A 16 km world has little fine relief since the anchor pattern was removed, because most of it was
+  that pattern: the detail has a standard deviation of 0.16 m (1.07 m before) and the median dry slope
+  is 2.6 degrees (5.2 before).
 - At high latitudes of an Earth-sized equirectangular overview, river courses look zigzagged and
   stretched east to west: the projection widens them.
 - Lake shores come from the coarse cells, so large lakes are smooth blobs without small bays or
@@ -104,6 +112,108 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   island).
 - For seeds 42 and 7 the Earth-sized `water.json` is 1 to 2 MB and the 4,000 km flat examples
   under 1 MB.
+
+## Regional biome layers
+
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --biomes"`, or `write_region(..., biomes=True)`,
+adds `slope.png` to a region of an enabled world (worlds without hydrology are rejected before any
+write). It is `round(degrees / 90 * 255)` of the exported heightmap, from central differences one
+metre apart. The ring of samples around the region is evaluated in the same pass as the region, from
+the same water query, and counts against no sample budget; it changes no other raster and not
+`water.json`.
+
+`moisture.png` is `round(moisture * 255)`, with
+`moisture = clip(climate + 0.4 * w - 0.5 * (dryness - mean), 0, 1)`, where
+`w = min(1, max(0, 1 + n)) * max(0, 1 - d / 128 m) ** (2 ** (1 - n))` off the water and 1 on it,
+`mean` is the world's area-weighted mean dryness over land. It is an artistic proxy, not a
+climate simulation, and depends on the world and the position only.
+
+- `climate` is 0.5 plus seven octaves of 3D value noise from the stream `world.biomes.moisture`,
+  sampled at carrier points: lattice spacings of 1/4 and 1/16 of the world's long axis (or cube-face
+  edge) with weights 0.50 and 0.40, then 4096, 512, 128, 32 and 8 m with weights 0.04, 0.07, 0.04,
+  0.015 and 0.005. Flat worlds lie on a plane, wrapped worlds on a cylinder and spheres on their
+  surface; each octave is turned out of the map's axes. The short octaves roughen the edges of
+  patches at one metre. Samples kilometres apart see them as a little grain, so together they weigh
+  0.17.
+- `d` is the carrier distance to the nearest lake polygon or river course, less half the modelled
+  width. The sea is not fresh water: a course ends at the shore, although its geometry runs on
+  beneath the sea to the node it drains to. Water finer than the backbone counts with
+  `min(anchor_distance_m, 1)`, so overview anchors depend on backbone water alone. The 128 m reach
+  is the context the regional water query already has.
+- `n` is the noise of the wetland width at the same position, see below. Below 0 it weakens what
+  water adds, down to nothing at -1; above 0 it lets it reach further. At `n = 0`, `w` is
+  `max(0, 1 - d / 128 m) ** 2`. So a riverside wood in dry land widens, narrows and breaks off, and
+  goes where the wetland goes. Beyond 128 m `w` is 0 and moisture is what it is without water.
+
+- `dryness` is one field per world on the water backbone, built from its sea cells and cell heights
+  (heights below the sea count as sea level). A shortest way runs from the sea cells over land through
+  the eight neighbours of each cell. A step costs the distance between cell centres plus 16,000 km
+  times the height climbed as a share of the height range; only climbing costs. Then
+  `dryness = min(1, cost / 3500 km) * min(1, longest / 4000 km)`, `longest` being the longer side of
+  a flat world or a sphere's circumference. Cell values are averaged at shared corners and read
+  bilinearly at the carrier position, so wrap joins and cube edges are continuous. A world without
+  sea has none. Lakes are not sea. It is not wind or rain: a mountain has no wet and no dry side.
+- Taking `dryness - mean` moves forest from the interiors to the coasts instead of removing it. The
+  share of forest changes by 2 to 6 percent of the land on the worlds checked. The wetland width still follows `climate` alone.
+
+`biome.png` holds one ID per pixel, first match wins:
+
+| ID | Biome | Rule |
+| --- | --- | --- |
+| 0 | water | the physical water category of `water.png` is not dry, exported or not |
+| 4 | rock | natural slope of 15 degrees or more |
+| 5 | snow | spheres only: absolute latitude of at least the season's snow line plus the offset |
+| 3 | wetland | moisture 0.6 or more, within the wetland width of lake or river water, natural slope 10 or less |
+| 2 | forest | moisture 0.6 or more |
+| 1 | grassland | everything else |
+
+- Natural slope is measured like `slope.png`, but on relief and detail before erosion and water
+  carving, so carved banks are not rock. It is the field the export has already evaluated.
+- The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
+  are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
+  an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
+  line.
+- The snow lines are 66.5 degrees north and south in spring and autumn, 76.5 north and 56.5 south in
+  summer, 56.5 north and 76.5 south in winter (`--season`, northern names, spring by default). The
+  offset is read where the edge lies in spring, so a season moves the same edge. A season changes
+  snow only. It is recorded as `season` in metadata.
+- `biome-preview.png` colours the IDs under a light hillshade fixed in metres, so neighbouring
+  regions match. Water is not shaded.
+
+- The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + noise)`, at most
+  128 m: wetland is ground closer to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
+  0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
+  it off in others. The same value shapes what water adds to moisture.
+
+Known limit: today's terrain is gentle, so ground of 15 degrees or more is very rare. Rock covers
+almost nothing of a 16 km world and was not found on samples of 4000 km and Earth-sized worlds.
+
+## Biome overview
+
+`make world-overview PROJECT=path ARGS="--biomes"` publishes `overview-biomes-spring/`, or with
+`--season` `overview-biomes-<season>/`: the rules of
+[regional biome layers](#regional-biome-layers) at the pixel centres of the overview. It rewrites no
+other export and cannot be combined with `--water major`. It reads the carrier points and water
+categories of the overview's own heights, so no water is sampled twice for the data.
+
+- A region pixel whose centre is exactly an anchor has the same height, water, moisture and biome. On
+  default flat sizes anchors are whole metres and region pixel centres are half metres, so the
+  nearest region pixel is 0.7 m away.
+- Water is backbone water only. Natural slope takes its neighbours on the world lattice; on a sphere
+  they lie east and north, not along a region's projected grid.
+- `biome.png` holds every sample. `biome-preview.png` is presentation only: it draws the symbols of
+  major water, shades relief per pixel and, where samples are more than 128 m apart, replaces grass,
+  forest and wetland by the 3 x 3 majority of grass against the other two, and lone water samples by
+  the land around them.
+
+Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
+there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land of bounded flat
+and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mostly grassland. Rock does not appear on these overviews. Dryness is visible from about a thousand
+kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
+fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
+the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within
+10 degrees of its season's line. Seasons are a fixed shift of 10 degrees: nothing melts gradually,
+water never freezes, the sea is never white and vegetation does not change.
 
 ## Regional water
 
@@ -181,10 +291,12 @@ nor export edges create outlets.
 
 Every quadrilateral cell owns one routing site at its centre, its physical local source area
 and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. A cell drains
-to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop, so
-a slope at an angle to the grid gives a course at about that angle instead of long straight runs.
-The draw changes neither water levels nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This representation is directly
-used as the parent of a 4 by 4 refinement patch; incoming flux crosses its shared ports.
+to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop times
+the square root of the area that neighbour has gathered so far, from cells that flooded later. The drop makes a course follow a slope at
+an angle to the grid; the area makes it join a river beside it. The draw changes neither water levels
+nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
+representation is directly used as the parent of a 4 by 4 refinement patch; incoming flux crosses its
+shared ports.
 
 Integer cube coordinates identify shared sphere edges and corners exactly, using the same
 x-before-y-before-z ownership order as the existing atlas. The sphere has `6*n*n` parent cells
@@ -295,7 +407,7 @@ Routing, identities and saved geometry stay on the backbone and child grids, cal
 below. A position in the world is mapped onto the carrier before anything is evaluated there:
 noise displacements keyed by the coordinate, then a smoothing of the courses of larger rivers over
 several backbone cells with a small random bend, then a deformation of each backbone cell where a
-river turns, which makes the right angle a slant. All steps are reversible and never fold, so
+river turns or a larger side river joins, which makes the right angle a slant. All steps are reversible and never fold, so
 connections survive, and every export evaluates the same function. Fine terrain detail is read
 before the last two steps, so close-ups near rivers do not show stretched texture. The whole enabled world is
 displaced, relief included. World edges map onto themselves; the wrap join, cube seams and poles

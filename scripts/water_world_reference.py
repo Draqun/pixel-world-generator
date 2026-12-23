@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pixel_world.biomes import BIOMES
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.displacement import Displacement
 from pixel_world.png import read_png
@@ -212,11 +213,13 @@ def _command(project: Path, name: str, *args: object) -> tuple[dict, dict]:
     }
 
 
-def _export(project: Path, world: WorldDefinition, region: Region) -> tuple[Path, dict]:
+def _export(
+    project: Path, world: WorldDefinition, region: Region, *options: str
+) -> tuple[Path, dict]:
     args = ["--x", region.x_m, "--y", region.y_m, "--width", SIZE, "--height", SIZE]
     if region.anchor_lon is not None:
         args += ["--anchor-lon", repr(region.anchor_lon), "--anchor-lat", repr(region.anchor_lat)]
-    result, measured = _command(project, "region-export", *args)
+    result, measured = _command(project, "region-export", *args, *options)
     directory = Path(result["directory"])
     height = read_png(directory / "heightmap.png")[0]
     assert np.array_equal(height, generate_region(world, region)), "water changed the terrain"
@@ -232,6 +235,21 @@ def _export(project: Path, world: WorldDefinition, region: Region) -> tuple[Path
     assert_json_matches_png(world, region, directory)
     measured["artifact_bytes"] = sum(p.stat().st_size for p in directory.iterdir())
     return directory, measured
+
+
+def _shares(world: WorldDefinition, directory: Path) -> dict[str, float]:
+    """Percent of the land under each biome of biome.png, by area for a sphere's overview."""
+    ids = read_png(directory / "biome.png")[0]
+    weight = np.ones(ids.shape)
+    if world.geometry == "sphere" and directory.name.startswith("overview"):
+        latitude = 90 - (np.arange(ids.shape[0]) + 0.5) * 180 / ids.shape[0]
+        weight *= np.cos(np.radians(latitude))[:, None]
+    land = weight[ids != 0].sum()
+    return {
+        name: round(float(100 * weight[ids == code].sum() / land), 2) if land else 0.0
+        for code, name in enumerate(BIOMES)
+        if code
+    }
 
 
 def main(out: Path) -> None:
@@ -265,8 +283,35 @@ def main(out: Path) -> None:
                 f"| {directory} | [{image}]({name}/{directory}/{image}) | "
                 f"[README]({name}/{directory}/README.md) |"
             )
+        _, measured = _command(project, "world-overview", "--biomes")
+        directory = project / "overview-biomes-spring"
+        measurements.append({"project": name, "view": directory.name} | measured)
+        shares = [(directory.name, _shares(world, directory))]
+        path = f"{name}/{directory.name}"
+        rows.append(
+            f"| {directory.name} | [biome-preview.png]({path}/biome-preview.png) | "
+            f"[README]({path}/README.md) |"
+        )
+        # Flat worlds have no latitude, so only the sphere has seasons.
+        seasons = ("summer", "autumn", "winter") if world.geometry == "sphere" else ()
+        for season in seasons:
+            _, measured = _command(project, "world-overview", "--biomes", "--season", season)
+            made = project / f"overview-biomes-{season}"
+            measurements.append({"project": name, "view": made.name} | measured)
+            shares.append((made.name, _shares(world, made)))
+            path = f"{name}/{made.name}"
+            rows.append(
+                f"| {made.name} | [biome-preview.png]({path}/biome-preview.png) | "
+                f"[README]({path}/README.md) |"
+            )
+            same = ["heightmap.png", "moisture.png"]
+            if season == "autumn":
+                same += ["biome.png", "biome-preview.png"]
+            for raster in same:
+                assert (made / raster).read_bytes() == (directory / raster).read_bytes()
         plain = read_png(project / "overview/heightmap.png")[0]
-        assert np.array_equal(plain, read_png(project / "overview-major/heightmap.png")[0])
+        for other in ("overview-major", "overview-biomes-spring"):
+            assert np.array_equal(plain, read_png(project / other / "heightmap.png")[0])
         for kind, (region, work) in crops.items():
             directory, measured = _export(project, world, region)
             measurements.append({"project": name, "view": kind} | measured | work)
@@ -276,7 +321,22 @@ def main(out: Path) -> None:
                 f"[README]({path}/README.md) |"
             )
             print(f"{name} {kind}: {measured}", flush=True)
-        assert len(load_project(project).coverage) == 2 + len(crops)
+            # The same crop with --biomes is a separate export with the same terrain and water.
+            plain_crop = directory
+            directory, measured = _export(project, world, region, "--biomes")
+            for raster in ("heightmap.png", "water.png"):
+                assert (directory / raster).read_bytes() == (plain_crop / raster).read_bytes()
+            measurements.append({"project": name, "view": f"{kind}-biomes"} | measured)
+            shares.append((kind, _shares(world, directory)))
+            path = directory.relative_to(out).as_posix()
+            rows.append(
+                f"| {kind} biomes | [biome-preview.png]({path}/biome-preview.png) | "
+                f"[README]({path}/README.md) |"
+            )
+        assert len(load_project(project).coverage) == 3 + 2 * len(crops) + len(seasons)
+        rows += ["", "Biomes, percent of the land of each view:", ""]
+        rows += [f"| View | {' | '.join(BIOMES[1:])} |", f"|{' --- |' * len(BIOMES)}"]
+        rows += [f"| {view} | {' | '.join(map(str, found.values()))} |" for view, found in shares]
         if skipped:
             rows += ["", "Candidates refused by the model while searching:", ""]
             rows += [f"- {s['kind']} at {s['position']}: {s['error']}" for s in skipped]
@@ -286,16 +346,16 @@ def main(out: Path) -> None:
         f"""# World water reference suite
 
 Bounded and wrapped flat worlds of 4000 x 4000 km and an Earth-sized sphere. Each has a
-terrain-only and a major-water overview and {SIZE} x {SIZE} m detailed crops of a major river, a
-river mouth, a confluence and a small lake; the wrapped world adds the wrapped join, the sphere a
-cube-face seam and the river port closest to a pole. Crop previews shade each crop by its own
-relief.
+terrain-only, a major-water and a biome overview (the sphere one per season) and {SIZE} x {SIZE} m
+detailed crops of a major river, a river mouth, a confluence and a small lake; the wrapped world
+adds the wrapped join, the sphere a cube-face seam and the river port closest to a pole. Crop
+previews shade each crop by its own relief. Each crop is also exported with --biomes.
 
 {(chr(10) * 2).join(sections)}
 
 ## Checks and measurements
 
-The script asserts that both overviews share their height samples, that every crop's terrain is
+The script asserts that all three overviews share their height samples, that every crop's terrain is
 the same with and without water, that its water equals two independently generated halves and
 that its water.json outlines match its water.png within the tolerance water.json states.
 [measurements.json](measurements.json) holds wall time, peak RSS of each export process, artifact

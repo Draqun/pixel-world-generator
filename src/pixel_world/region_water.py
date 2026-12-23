@@ -111,7 +111,7 @@ def region_water_metadata(world: WorldDefinition, metadata: dict) -> dict:
 
 
 def generate_region_water(
-    world: WorldDefinition, region: Region
+    world: WorldDefinition, region: Region, *, margin: int = 0, kept: dict | None = None
 ) -> tuple[NDArray[np.uint16], NDArray[np.uint8], RefinedWater]:
     """Terrain, aligned categories (0 dry, 1 sea, 2 lake, 3 river) and the water behind both."""
     category = np.zeros((region.height, region.width), dtype=np.uint8)
@@ -121,7 +121,7 @@ def generate_region_water(
         category[start : start + len(rows)] = rows
         used[:] = [water]
 
-    pixels = generate_region(world, region, observe=observe)
+    pixels = generate_region(world, region, observe=observe, margin=margin, kept=kept)
     return pixels, category, used[0]
 
 

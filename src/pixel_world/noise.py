@@ -6,6 +6,7 @@ from numpy.typing import NDArray
 from pixel_world.seeds import step_rng
 
 BASE_CELLS = 4  # lattice cells across the map in the first octave, independent of size
+_PRIMES = (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9)  # one per axis
 
 
 def _fade(t: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -45,16 +46,6 @@ def fbm(seed: int, size: int, octaves: int, step: str = "noise") -> NDArray[np.f
     return total / norm
 
 
-def _hash_keys(indices: tuple, salt: np.uint64) -> NDArray[np.uint64]:
-    key = np.full(np.broadcast_shapes(*(i.shape for i in indices)), salt, dtype=np.uint64)
-    with np.errstate(over="ignore"):
-        for index, prime in zip(
-            indices, (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9), strict=False
-        ):
-            key ^= index.astype(np.uint64) * np.uint64(prime)
-    return _mix(key)
-
-
 def _mix(key: NDArray[np.uint64]) -> NDArray[np.uint64]:
     with np.errstate(over="ignore"):
         key = key ^ (key >> np.uint64(30))
@@ -65,25 +56,29 @@ def _mix(key: NDArray[np.uint64]) -> NDArray[np.uint64]:
     return key
 
 
-def _hash_noise(indices: tuple, salt: np.uint64) -> NDArray[np.float64]:
-    return (_hash_keys(indices, salt) >> np.uint64(11)).astype(np.float64) / 2**52 - 1
-
-
 def value_noise(coordinates: tuple, salt: np.uint64, period: int | None) -> NDArray:
     """Smooth noise in [-1, 1] at lattice coordinates; `period` wraps the first axis."""
-    lower = tuple(np.floor(c).astype(np.int64) for c in coordinates)
-    blends = tuple(
-        (c - i) ** 2 * (3 - 2 * (c - i)) for c, i in zip(coordinates, lower, strict=True)
-    )
+    keys, weights = [salt], [1.0]
+    with np.errstate(over="ignore"):
+        # Each side of an axis is prepared once and shared by all corners that use it.
+        for axis, (c, prime) in enumerate(zip(coordinates, _PRIMES, strict=False)):
+            low = np.floor(c).astype(np.int64)
+            t = c - low
+            blend = t**2 * (3 - 2 * t)
+            high = low + 1
+            if axis == 0 and period is not None:
+                low, high = low % period, high % period
+            sides = (
+                (low.astype(np.uint64) * np.uint64(prime), 1 - blend),
+                (high.astype(np.uint64) * np.uint64(prime), blend),
+            )
+            keys, weights = (
+                [key ^ part for part, _ in sides for key in keys],
+                [weight * share for _, share in sides for weight in weights],
+            )
     noise = np.zeros_like(coordinates[0])
-    for corner in range(2 ** len(coordinates)):
-        indices, weight = [], np.ones_like(noise)
-        for axis, (index, blend) in enumerate(zip(lower, blends, strict=True)):
-            upper = (corner >> axis) & 1
-            value = index + upper
-            indices.append(value % period if axis == 0 and period is not None else value)
-            weight *= blend if upper else 1 - blend
-        noise += weight * _hash_noise(tuple(indices), salt)
+    for key, weight in zip(keys, weights, strict=True):
+        noise += weight * ((_mix(key) >> np.uint64(11)).astype(np.float64) / 2**52 - 1)
     return noise
 
 
@@ -96,13 +91,7 @@ def value_noise_channels(
     """
     keys, weights = [salt], [1.0]
     with np.errstate(over="ignore"):
-        for axis, (c, prime) in enumerate(
-            zip(
-                coordinates,
-                (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9),
-                strict=False,
-            )
-        ):
+        for axis, (c, prime) in enumerate(zip(coordinates, _PRIMES, strict=False)):
             floor = np.floor(c)
             fraction = c - floor
             blend = fraction * fraction * (3 - 2 * fraction)
