@@ -562,7 +562,7 @@ and guides name the season.
 
 ```sh
 make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
-make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -139.101 --anchor-lat 66.5149 --biomes --season winter"
+make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -110 --anchor-lat 52.6382 --biomes --season winter"
 ```
 
 ### World commands and location selection
