@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,14 +17,18 @@ from pixel_world.biomes import (
     SNOW,
     WATER,
     WATER_REACH_M,
+    WET_MOISTURE,
     WETLAND,
     FreshWater,
+    _moisture,
     classify,
     climate,
     encode_slope,
     fresh_water,
     moisture_at,
+    overview_layers,
     region_layers,
+    shore_noise,
     slope_degrees,
     snow_at,
     water_proximity,
@@ -31,14 +36,31 @@ from pixel_world.biomes import (
 )
 from pixel_world.cli import main
 from pixel_world.conditioning import _closest, _directions, water_model
+from pixel_world.overview import generate_overview
 from pixel_world.png import read_png
 from pixel_world.region_water import generate_region_water
 from pixel_world.regional import Region, _carrier, _terrain_field, generate_region
 from pixel_world.water_refinement import WaterFootprint, query_water
-from pixel_world.writer import create_project, write_region
+from pixel_world.world_overview_water import draw_major_water, major_water
+from pixel_world.writer import (
+    create_project,
+    load_project,
+    write_biome_overview,
+    write_overview,
+    write_region,
+)
 from test_output_readmes import assert_file_table
 from test_regional import hashes
-from test_world_terrain_water import NORTH, SEAM, disabled, make, positions, whole_world
+from test_world_terrain_water import (
+    NORTH,
+    SEAM,
+    disabled,
+    make,
+    overview_samples,
+    positions,
+    region_on,
+    whole_world,
+)
 
 WORLDS = {
     "flat": (make("flat", seed=7), Region(2656, 1424, 48, 40)),
@@ -163,6 +185,7 @@ def test_biomes_add_slope_and_leave_every_other_layer(tmp_path, name, water):
     assert meta.pop("omitted_layers") == [
         name for name in original.pop("omitted_layers") if name != "biomes"
     ]
+    assert meta.pop("season") == "spring"
     assert meta == original
     assert "degrees = value / 255 * 90" in assert_file_table(added)
     assert "moisture.png" in assert_file_table(added)
@@ -198,10 +221,11 @@ def test_command_exports_biome_layers(capsys, tmp_path):
     assert read_png(f"{directory}/moisture.png")[0].shape == (16, 16)
 
 
-def layers(world, region):
+def layers(world, region, season="spring"):
     kept = {}
-    ringed, category, water = generate_region_water(world, region, margin=1, kept=kept)
-    return region_layers(world, region, ringed, category, water, kept)
+    margin = biomes.ROCK_STEP_M
+    ringed, category, water = generate_region_water(world, region, margin=margin, kept=kept)
+    return region_layers(world, region, ringed, category, water, kept, season)
 
 
 def moisture(world, region):
@@ -406,6 +430,8 @@ def test_finer_water_fades_out_at_an_overview_anchor(monkeypatch):
     world = make("flat", seed=7)
     base, _ = water_model(world)
     monkeypatch.setattr(biomes, "climate", lambda base, points: np.zeros(len(points)))
+    monkeypatch.setattr(biomes, "DRYNESS_WEIGHT", 0.0)
+    monkeypatch.setattr(biomes, "shore_noise", lambda base, points, near: np.zeros(len(points)))
     anchor = 1501.5  # the centre of overview cell (1, 1): 1001 m apart
     x = anchor + np.array([0.0, 0.25, 1.0, 40.0])
     y = np.full(4, anchor)
@@ -520,12 +546,10 @@ def test_preview_shades_land_alike_in_every_row_batch():
     assert (image == image[:1]).all() and (image[0, 1] != biomes.COLOURS[GRASSLAND]).any()
 
 
-def test_wetland_widens_with_the_climate_within_the_water_reach(monkeypatch):
-    base, _ = water_model(make("flat", seed=7))
-    monkeypatch.setattr(biomes, "WETLAND_OCTAVES", ((96.0, 0.0),))  # no noise
+def test_wetland_widens_with_the_climate_within_the_water_reach():
     near = water_proximity(np.array([31.9, 32.1, 51.9, 52.1, 0.0, 63.9, 64.1]))
     dampness = np.array([0.6, 0.6, 0.7, 0.7, 0.4, 1.0, 1.0])
-    found = wetland_shore(base, np.zeros((7, 2)), near, dampness)
+    found = wetland_shore(near, dampness, np.zeros(7))
     assert found.tolist() == [True, False, True, False, False, True, False]
 
 
@@ -534,22 +558,47 @@ def test_the_ground_widens_and_breaks_the_wetland_strip():
     x = np.arange(0.0, 4000.0, 4.0)
     points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
 
+    noise = shore_noise(base, points, np.ones(x.size))
+
     def wet_at(distance_m, damp=0.6):
         near = water_proximity(np.full(x.size, distance_m))
-        return wetland_shore(base, points, near, np.full(x.size, damp))
+        return wetland_shore(near, np.full(x.size, damp), noise)
 
     assert 0 < wet_at(1.0).mean() < 1  # breaks off
     assert wet_at(48.0).any()  # and passes its width without noise
     assert 0 < wet_at(100.0, damp=1.0).mean() < 0.3  # the noise, not a limit, ends the widest strip
 
 
+def test_the_ground_widens_and_breaks_the_wood_beside_water():
+    base, _ = water_model(make("flat", seed=7))
+    x = np.arange(0.0, 4000.0, 4.0)
+    points = np.stack((x, np.full(x.size, 1000.0)), axis=1)
+    noise = shore_noise(base, points, np.ones(x.size))
+
+    def moisture_beside(distance_m):
+        near = water_proximity(np.full(x.size, distance_m))
+        return _moisture(np.full(x.size, 0.4), near, noise, 0.0)  # dry land
+
+    def forest_at(distance_m):
+        return moisture_beside(distance_m) >= WET_MOISTURE
+
+    assert 0 < forest_at(0.5).mean() < 1  # breaks off, even at the water's edge
+    assert forest_at(60.0).any()  # and reaches past the 37 m it has without noise
+    assert (moisture_beside(10.0) >= moisture_beside(11.0)).all()
+    assert (moisture_beside(WATER_REACH_M) == 0.4).all()
+    assert (moisture_beside(0.0) == 0.8).all()  # the water itself stays whole
+
+
 def test_wetland_has_its_own_stream(monkeypatch):
     world, region = WET["flat"]
     first = layers(world, region)
+    weight = biomes.WATER_WEIGHT
+    monkeypatch.setattr(biomes, "WATER_WEIGHT", 0.0)  # else the noise shapes moisture beside water
+    without_water = moisture(world, region)
     monkeypatch.setattr(biomes, "WETLAND_STREAM", "world.biomes.other")
-    second = layers(world, region)
-    assert not np.array_equal(first["biome.png"], second["biome.png"])
-    assert np.array_equal(first["moisture.png"], second["moisture.png"])
+    assert np.array_equal(moisture(world, region), without_water)
+    monkeypatch.setattr(biomes, "WATER_WEIGHT", weight)
+    assert not np.array_equal(layers(world, region)["biome.png"], first["biome.png"])
 
 
 @pytest.mark.parametrize("name", WET)
@@ -644,19 +693,6 @@ def test_both_caps_have_an_irregular_edge_within_the_bound():
     assert not np.array_equal(*edges)
 
 
-def test_a_season_can_move_the_snow_lines():
-    base, _ = water_model(make("sphere", seed=4))
-    longitude = np.tile(np.arange(-180.0, 180.0), 700)
-    latitude = np.repeat(np.arange(55.0, 90.0, 0.05), 360)
-    points = base.displacement.carrier(longitude, latitude)
-    spring = snow_at(base, longitude, latitude, points)
-    summer = snow_at(base, longitude, latitude, points, north_line=76.5, south_line=56.5)
-    assert summer.any() and not (summer & ~spring).any() and summer.sum() < spring.sum()
-    south = base.displacement.carrier(longitude, -latitude)
-    winter_south = snow_at(base, longitude, -latitude, south, north_line=76.5, south_line=56.5)
-    assert winter_south.sum() > snow_at(base, longitude, -latitude, south).sum()
-
-
 def test_a_season_keeps_the_shape_of_the_edge():
     base, _ = water_model(make("sphere", seed=4))
     longitude = np.tile(np.arange(-180.0, 180.0), 400)
@@ -690,3 +726,430 @@ def test_snow_and_climate_have_their_own_streams(tmp_path, monkeypatch):
     assert not np.array_equal(first["biome.png"], second["biome.png"])
     for name in ("slope.png", "moisture.png"):
         assert np.array_equal(first[name], second[name])
+
+
+# Spacing 4004 / 52 = 77 m: an odd number, so every overview anchor is a region pixel centre.
+ANCHORED = {
+    "flat": (replace(make("flat", seed=7), overview_resolution=52), Region(2464, 1232, 462, 385)),
+    "wrap": (replace(make("wrap", seed=4), overview_resolution=52), Region(2695, 2772, 385, 385)),
+}
+
+
+def overview_arrays(world, season="spring"):
+    kept = {}
+    pixels = generate_overview(world, kept=kept)
+    symbols = np.zeros(pixels.shape, dtype=bool)
+    return pixels, overview_layers(world, pixels, kept, symbols, season)
+
+
+def assert_agrees_at_anchors(world, region):
+    """Height, water, moisture and biome at every anchor inside `region`; returns the biomes."""
+    pixels, overview = overview_arrays(world)
+    step = 4004 // world.overview_resolution
+    columns = np.arange(world.overview_resolution)
+    x = columns[(columns * step + step // 2 >= region.x_m)]
+    x = x[x * step + step // 2 < region.x_m + region.width]
+    y = columns[(columns * step + step // 2 >= region.y_m)]
+    y = y[y * step + step // 2 < region.y_m + region.height]
+    at = np.ix_(y * step + step // 2 - region.y_m, x * step + step // 2 - region.x_m)
+    found = layers(world, region)
+    height = generate_region_water(world, region)[0]
+    assert np.array_equal(height[at], pixels[np.ix_(y, x)])
+    for name in ("moisture.png", "biome.png"):
+        assert np.array_equal(found[name][at], overview[name][np.ix_(y, x)]), name
+    return overview["biome.png"][np.ix_(y, x)]
+
+
+@pytest.mark.parametrize("kind", ANCHORED)
+def test_the_overview_agrees_with_a_region_at_its_anchors(kind):
+    ids = assert_agrees_at_anchors(*ANCHORED[kind])
+    assert {WATER, FOREST} <= set(ids.ravel().tolist())
+
+
+@pytest.mark.parametrize("step, degrees", [(1, 9.0), (8, 7.0)])
+def test_either_rock_rule_agrees_at_anchors(monkeypatch, step, degrees):
+    monkeypatch.setattr(biomes, "ROCK_STEP_M", step)
+    monkeypatch.setattr(biomes, "ROCK_SLOPE_DEG", degrees)
+    world, region = ANCHORED["flat"]
+    steep = replace(world, height_range_m=4 * world.height_range_m)
+    assert ROCK in assert_agrees_at_anchors(steep, region)
+
+
+def test_a_wider_rock_step_leaves_slope_png_alone(monkeypatch):
+    world, region = WORLDS["flat"]
+    before = layers(world, region)
+    monkeypatch.setattr(biomes, "ROCK_STEP_M", 8)
+    after = layers(world, region)
+    assert np.array_equal(before["slope.png"], after["slope.png"])
+    assert np.array_equal(before["moisture.png"], after["moisture.png"])
+
+
+@pytest.mark.parametrize("season", ["spring", "winter"])
+def test_spherical_anchors_agree_with_one_pixel_regions(season):
+    world = make("sphere", seed=4)
+    pixels, overview = overview_arrays(world, season)
+    seen = set()
+    for row, column, position in overview_samples(world)[1::5]:
+        region = region_on(world, position)
+        found = layers(world, region, season)
+        assert generate_region_water(world, region)[0][0, 0] == pixels[row, column]
+        for name in ("moisture.png", "biome.png"):
+            assert found[name][0, 0] == overview[name][row, column], name
+        seen.add(int(overview["biome.png"][row, column]))
+    assert len(seen) > 2
+
+
+@pytest.mark.parametrize("resolution, coarse", [(52, False), (26, True)])  # 77 m and 154 m
+def test_the_preview_draws_symbols_and_is_calm_only_when_coarse(resolution, coarse):
+    world = replace(make("wrap", seed=4), overview_resolution=resolution)
+    kept = {}
+    pixels = generate_overview(world, kept=kept)
+    symbols = np.zeros(pixels.shape, dtype=bool)
+    symbols[:, 5] = True
+    found = overview_layers(world, pixels, kept, symbols)
+    ids = found["biome.png"]
+    calm = biomes._calm(ids, True)
+    assert (calm != ids).any()
+    ring = np.pad(np.pad(pixels, ((1, 1), (0, 0)), "edge"), ((0, 0), (1, 1)), "wrap")
+    shown = np.where(symbols, WATER, calm if coarse else ids).astype(np.uint8)
+    expected = biomes.biome_preview(shown, ring * (biomes._OVERVIEW_RELIEF / 65535))
+    assert np.array_equal(found["biome-preview.png"], expected)
+
+
+def test_the_coarse_preview_has_no_lone_pixels():
+    ids = np.full((5, 6), GRASSLAND, dtype=np.uint8)
+    ids[1, 1], ids[3, 4] = FOREST, WATER
+    ids[1, 4] = WETLAND
+    assert set(biomes._calm(ids, False).ravel().tolist()) == {GRASSLAND}
+    wood = np.full((5, 6), FOREST, dtype=np.uint8)
+    wood[2, 2], wood[1, 4] = WETLAND, GRASSLAND
+    assert set(biomes._calm(wood, False).ravel().tolist()) == {FOREST}
+    lake = np.full((7, 8), SNOW, dtype=np.uint8)
+    lake[3, 4:6] = WATER  # two samples of water stay; a lone one in snow does not
+    lake[1, 1] = WATER
+    assert np.flatnonzero(biomes._calm(lake, False) == WATER).tolist() == [28, 29]
+    assert biomes._calm(lake, False)[1, 1] == SNOW
+    joined = np.full((5, 6), GRASSLAND, dtype=np.uint8)
+    joined[2, [0, -1]] = WATER  # neighbours across the join
+    assert (biomes._calm(joined, True) == WATER).sum() == 2
+
+
+BIOME_OVERVIEW = [
+    "README.md",
+    "biome-preview.png",
+    "biome.png",
+    "heightmap.png",
+    "metadata.json",
+    "moisture.png",
+]
+
+
+@pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
+def test_biome_overview_coexists_with_other_exports_in_either_order(tmp_path, kind):
+    world = make(kind, seed=4)
+    region = Region(0, 0, 8, 8, *((0.0, 0.0) if kind == "sphere" else ()))
+    others = [
+        lambda path: write_region(path, world, region, biomes=True),
+        lambda path: write_overview(path, world, generate_overview(world)),
+        lambda path: write_overview(path, world, generate_overview(world), water="major"),
+    ]
+    for name, order in (
+        ("first", [*others, lambda path: write_biome_overview(path, world)]),
+        ("second", [lambda path: write_biome_overview(path, world), *others]),
+    ):
+        path = tmp_path / name
+        create_project(path, world)
+        for publish in order:
+            before = hashes(path)
+            publish(path)
+            after = hashes(path)
+            assert all(after[k] == v for k, v in before.items() if k != "coverage.json")
+    one = tmp_path / "first"
+    assert hashes(one) == hashes(tmp_path / "second")
+
+    directory = one / "overview-biomes-spring"
+    assert sorted(p.name for p in directory.iterdir()) == BIOME_OVERVIEW
+    record = {r.area_id: dict(r.artifacts) for r in load_project(one).coverage}
+    assert sorted(record["overview-biomes-spring"]) == [
+        f"overview-biomes-spring/{name}" for name in BIOME_OVERVIEW
+    ]
+    assert (directory / "heightmap.png").read_bytes() == (
+        one / "overview/heightmap.png"
+    ).read_bytes()
+    meta = json.loads((directory / "metadata.json").read_bytes())
+    assert "biomes" not in meta["omitted_layers"] and "slope" not in meta
+    assert meta["biome"]["thresholds"]["rock_slope_step_metres"] == biomes.ROCK_STEP_M
+    assert meta["moisture"]["dryness"]["weight"] == biomes.DRYNESS_WEIGHT
+    for name in ("moisture.png", "biome.png"):
+        image, depth, colour = read_png(directory / name)
+        assert (depth, colour) == (8, 0) and image.shape == generate_overview(world).shape
+    preview = read_png(directory / "biome-preview.png")[0]
+    drawn = np.zeros(preview.shape[:2], dtype=np.uint8)
+    draw_major_water(world, major_water(world), drawn)
+    if kind == "flat":
+        assert (drawn[read_png(directory / "biome.png")[0] != WATER] != 0).any()
+    assert (preview[drawn != 0] == biomes.COLOURS[WATER]).all()
+    assert_file_table(directory)
+
+    before = hashes(tmp_path)
+    with pytest.raises(FileExistsError):
+        write_biome_overview(one, world)
+    assert hashes(tmp_path) == before
+
+
+def test_cli_rejects_biomes_with_major_water_or_without_hydrology(tmp_path, capsys):
+    for name, world, options in (
+        ("wet", make("flat"), ["--biomes", "--water", "major"]),
+        ("dry", disabled(make("flat")), ["--biomes"]),
+    ):
+        path = tmp_path / name
+        create_project(path, world)
+        before = hashes(path)
+        with pytest.raises(SystemExit) as error:
+            main(["world-overview", "--project", str(path), *options])
+        assert error.value.code == 2
+        assert "biome" in capsys.readouterr().err.lower()
+        assert hashes(path) == before
+    assert main(["world-overview", "--project", str(tmp_path / "wet"), "--biomes"]) == 0
+    assert "overview-biomes-spring" in capsys.readouterr().out
+
+
+def plain(world, sea_columns=(0,), ridge=None):
+    """A backbone of flat ground 20 m above the sea, with the sea in whole columns."""
+    base, _ = water_model(world)
+    columns = base.mesh.layout.columns
+    column = np.arange(len(base.mesh.cell_ids)) % columns
+    sea = np.isin(column, sea_columns)
+    ground = np.where(sea, 0.0, 100.0)
+    if ridge is not None:
+        ground[column == ridge] = 300.0
+    return replace(base, drainage=replace(base.drainage, sea=sea, ground_m=ground))
+
+
+def continent(width_m=4_000_000.0):
+    world = replace(
+        make("flat", seed=7),
+        width_m=width_m,
+        height_m=width_m,
+        hydrology=replace(make("flat").hydrology, backbone_resolution=16),
+    )
+    return world
+
+
+def test_dryness_grows_with_the_way_from_the_sea():
+    dry = biomes.dryness_cells(plain(continent())).reshape(16, 16)
+    assert (dry[:, 0] == 0).all() and (np.diff(dry, axis=1) >= 0).all()  # capped at 1
+    assert (np.diff(dry[:, :8], axis=1) > 0).all()
+    assert np.array_equal(dry, biomes.dryness_cells(plain(continent())).reshape(16, 16))
+
+
+def test_land_behind_a_ridge_is_drier_than_as_far_from_the_sea_without_one():
+    dry = biomes.dryness_cells(plain(continent(), (0, 15), ridge=3)).reshape(16, 16)
+    assert (dry[:, 4:7] > dry[:, 11:8:-1] + 0.2).all()
+
+
+def test_only_climbing_costs_and_the_way_may_be_diagonal(monkeypatch):
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 1e9)  # nothing reaches the cap
+    base = plain(continent(), ridge=3)
+    dry = biomes.dryness_cells(base).reshape(16, 16)
+    step = dry[8, 2] - dry[8, 1]
+    assert dry[8, 4] - dry[8, 3] == pytest.approx(step)  # down again: the distance alone
+    one = np.arange(256) == 0
+    corner = biomes.dryness_cells(replace(base, drainage=replace(base.drainage, sea=one)))
+    assert corner[17] == pytest.approx(dry[8, 1] + (np.sqrt(2) - 1) * step)
+
+
+def test_the_way_from_the_sea_crosses_the_wrap_join():
+    world = replace(continent(), boundary="wrap_x")
+    dry = biomes.dryness_cells(plain(world)).reshape(16, 16)
+    assert dry[:, 15] == pytest.approx(dry[:, 1])
+
+
+def test_dryness_moves_moisture_but_keeps_the_average_of_the_land(harsh, monkeypatch):
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 1e7)  # nothing reaches the cap
+    base, _ = water_model(make("sphere", seed=4))
+    land = ~base.drainage.sea
+    dry = biomes.dryness_cells(base)[land]
+    mean = np.average(dry, weights=base.mesh.areas_m2[land])
+    assert biomes._dryness(base.world)[1] == pytest.approx(mean) and mean != pytest.approx(
+        dry.mean()
+    )
+    taken = biomes._drying(base, base.mesh.positions[land])
+    assert taken.min() < 0 < taken.max()
+
+
+def test_a_world_without_sea_is_not_dry_and_a_small_one_hardly():
+    assert not biomes.dryness_cells(plain(continent(), ())).any()
+    small = biomes.dryness_cells(plain(continent(16_000.0), ridge=3))
+    assert 0 < small.max() <= 16 / 4000
+
+
+@pytest.fixture
+def harsh(monkeypatch):
+    """Make the 4 km test worlds as dry as continents."""
+    monkeypatch.setattr(biomes, "DRY_WORLD_M", 1000.0)
+    monkeypatch.setattr(biomes, "DRY_FULL_M", 3000.0)
+    biomes._dryness.cache_clear()
+    yield
+    biomes._dryness.cache_clear()
+
+
+@pytest.mark.parametrize("kind", ANCHORED)
+def test_dry_regions_agree_with_the_overview_at_anchors(harsh, kind):
+    world, region = ANCHORED[kind]
+    base, _ = water_model(world)
+    x, y = np.meshgrid(np.linspace(1, 4000, 50), np.linspace(1, 4000, 50))
+    dry = biomes.dryness_at(base, base.displacement.carrier(x, y))
+    assert dry.max() - dry.min() > 0.3
+    assert_agrees_at_anchors(world, region)
+
+
+def test_dryness_joins_the_wrap_and_does_not_depend_on_order(harsh):
+    base, _ = water_model(make("wrap", seed=4))
+    y = np.linspace(1, 4000, 200)
+    east = np.stack((np.full(200, 4004 - 1e-7), y), axis=1)
+    west = np.stack((np.full(200, 1e-7), y), axis=1)
+    values = biomes.dryness_at(base, east)
+    assert values.max() > 0.3
+    assert values == pytest.approx(biomes.dryness_at(base, west), abs=1e-6)
+    assert np.array_equal(values[::-1], biomes.dryness_at(base, east[::-1]))
+
+
+def test_dryness_joins_the_cube_edges_and_the_poles(harsh):
+    base, _ = water_model(make("sphere", seed=4))
+    rng = np.random.default_rng(1)
+    points = rng.normal(size=(4000, 3))
+    # Onto the twelve cube edges: two coordinates of equal size.
+    points[:, 1] = np.sign(points[:, 1]) * np.abs(points[:, 0])
+    points[:, 2] *= np.abs(points[:, 0]) / np.abs(points[:, 2]).max()
+    points = np.concatenate((points, points[:, (2, 0, 1)], points[:, (1, 2, 0)]))
+    points /= np.linalg.norm(points, axis=1)[:, None]
+    values = biomes.dryness_at(base, points)
+    assert values.max() > 0.3
+    step = rng.normal(size=points.shape) * 1e-9
+    assert values == pytest.approx(biomes.dryness_at(base, points + step), abs=1e-6)
+    for pole in (1, -1):
+        near = np.array([(a * 1e-9, b * 1e-9, pole) for a in (1, -1) for b in (1, -1)])
+        assert np.ptp(biomes.dryness_at(base, near)) < 1e-6
+
+
+# A sphere gentle enough for no rock, with overview samples on both sides of both snow lines.
+SEASONAL = replace(make("sphere", seed=4), radius_m=200_000.0, overview_resolution=48)
+BOTH_CAPS = replace(SEASONAL, seed=2)  # with land under both snow lines
+SNOWY = Region(-48, -40, 96, 80, -180.0, 61.0)  # snow in northern winter only
+
+
+def test_a_flat_world_overview_has_no_summer(tmp_path):
+    create_project(tmp_path / "world", make("flat"))
+    with pytest.raises(ValueError, match="latitude"):
+        write_biome_overview(tmp_path / "world", make("flat"), "summer")
+
+
+def test_snow_lines_of_the_seasons():
+    assert [biomes.snow_lines(s) for s in ("spring", "summer", "autumn", "winter")] == [
+        (66.5, 66.5),
+        (76.5, 56.5),
+        (66.5, 66.5),
+        (56.5, 76.5),
+    ]
+
+
+def test_seasons_of_the_overview_move_snow_only_and_coexist_in_any_order(tmp_path):
+    seasons = ("spring", "summer", "autumn", "winter")
+    for name, order in (("first", seasons), ("second", seasons[::-1])):
+        create_project(tmp_path / name, BOTH_CAPS)
+        for season in order:
+            before = hashes(tmp_path / name)
+            write_biome_overview(tmp_path / name, BOTH_CAPS, season)
+            after = hashes(tmp_path / name)
+            assert all(after[k] == v for k, v in before.items() if k != "coverage.json")
+    assert hashes(tmp_path / "first") == hashes(tmp_path / "second")
+
+    found = {}
+    for season in seasons:
+        directory = tmp_path / "first" / f"overview-biomes-{season}"
+        files = {n: read_png(directory / n)[0] for n in ("heightmap.png", "moisture.png")}
+        found[season] = files | {"biome": read_png(directory / "biome.png")[0]}
+        meta = json.loads((directory / "metadata.json").read_bytes())
+        guide = assert_file_table(directory)
+        north, south = biomes.snow_lines(season)
+        assert meta["biome"]["snow"]["north_line_degrees"] == north
+        assert meta["biome"]["snow"]["south_line_degrees"] == south
+        assert meta["season"] == season and f"Season: {season}" in guide
+        assert f"near {north} degrees north and {south} south" in guide.replace("\n", " ")
+    spring = found["spring"]
+    rows = spring["biome"].shape[0]
+    north, south = slice(0, rows // 2), slice(rows // 2, rows)
+    counts = {
+        s: [int((v["biome"][half] == SNOW).sum()) for half in (north, south)]
+        for s, v in found.items()
+    }
+    assert counts["summer"][0] < counts["spring"][0] < counts["winter"][0]
+    assert counts["winter"][1] < counts["spring"][1] < counts["summer"][1]
+    for season, layer in found.items():
+        for name in ("heightmap.png", "moisture.png"):
+            assert np.array_equal(layer[name], spring[name]), (season, name)
+        changed = layer["biome"] != spring["biome"]
+        assert ((layer["biome"] == SNOW) | (spring["biome"] == SNOW))[changed].all()
+    assert np.array_equal(found["autumn"]["biome"], spring["biome"])
+
+
+def test_seasons_of_a_region_move_snow_only_and_spring_is_the_default(tmp_path):
+    path = tmp_path / "world"
+    create_project(path, SEASONAL)
+    default = write_region(path, SEASONAL, SNOWY, biomes=True)
+    made = {
+        s: write_region(path, SEASONAL, SNOWY, biomes=True, season=s)
+        for s in ("summer", "autumn", "winter")
+    }
+    with pytest.raises(FileExistsError):  # spring keeps the area of a request without a season
+        write_region(path, SEASONAL, SNOWY, biomes=True, season="spring")
+    assert len({default, *made.values()}) == 4
+    assert json.loads((default / "metadata.json").read_bytes())["season"] == "spring"
+    same = ("heightmap.png", "heightmap.r16", "water.png", "water.json", "water-preview.png")
+    for season, directory in made.items():
+        for name in (*same, "slope.png", "moisture.png"):
+            assert (directory / name).read_bytes() == (default / name).read_bytes(), (season, name)
+        assert json.loads((directory / "metadata.json").read_bytes())["season"] == season
+        assert f"Season: {season}" in (directory / "README.md").read_text()
+    for name in ("biome.png", "biome-preview.png"):
+        assert (made["autumn"] / name).read_bytes() == (default / name).read_bytes()
+    snow = {s: int((read_png(d / "biome.png")[0] == SNOW).sum()) for s, d in made.items()}
+    assert snow["winter"] > snow["summer"] == 0
+
+
+@pytest.mark.parametrize(
+    "kind, options, message",
+    [
+        ("flat", ["--biomes", "--season", "summer"], "latitude"),
+        ("flat", ["--biomes", "--season", "autumn"], "latitude"),
+        ("sphere", ["--season", "winter"], "--biomes"),
+        ("sphere", ["--biomes", "--season", "summr"], "unknown season"),
+    ],
+)
+@pytest.mark.parametrize("command", ["world-overview", "region-export"])
+def test_cli_rejects_a_season_before_any_write(tmp_path, capsys, command, kind, options, message):
+    path = tmp_path / "world"
+    create_project(path, make(kind))
+    before = sorted(tmp_path.rglob("*")), hashes(tmp_path)
+    grid = [] if command == "world-overview" else ["--x", "0", "--y", "0"]
+    if grid and kind == "sphere":
+        grid += ["--anchor-lon", "0", "--anchor-lat", "0"]
+    with pytest.raises(SystemExit) as error:
+        main([command, "--project", str(path), *grid, *options])
+    assert error.value.code == 2 and message in capsys.readouterr().err
+    assert (sorted(tmp_path.rglob("*")), hashes(tmp_path)) == before
+
+
+def test_cli_publishes_a_season(tmp_path, capsys):
+    path = tmp_path / "world"
+    create_project(path, make("sphere"))
+    command = ["world-overview", "--project", str(path), "--biomes", "--season", "winter"]
+    assert main(command) == 0
+    assert "overview-biomes-winter" in capsys.readouterr().out
+    command = ["region-export", "--project", str(path), "--x", "0", "--y", "0", "--width", "16"]
+    command += ["--height", "16", "--anchor-lon", "0", "--anchor-lat", "0", "--biomes"]
+    assert main([*command, "--season", "winter"]) == 0
+    directory = json.loads(capsys.readouterr().out)["directory"]
+    assert json.loads(Path(directory, "metadata.json").read_bytes())["season"] == "winter"
+    assert "overview-biomes-<season>/" in (path / "README.md").read_text()

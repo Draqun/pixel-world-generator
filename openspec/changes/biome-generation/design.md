@@ -52,9 +52,17 @@ distance transform and no noise sampled over the output array.
 
 ### Moisture
 
-`moisture = clip(climate + 0.4 * proximity - 0.35 * dryness, 0, 1)`
+`moisture = clip(climate + 0.4 * w - 0.5 * (dryness - mean), 0, 1)`
 
-`dryness` arrives with its own slice and is zero before that.
+`w = min(1, max(0, 1 + n)) * max(0, 1 - d / 128 m) ** (2 ** (1 - n))` off the water and 1 on it, where
+`n` is the noise of the wetland width (see Classification). With `n = 0` it is `proximity`. Without the
+noise, dry land had an even strip of forest along every river.
+
+`dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
+the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,
+already at weight 0.35). With it, the share of forest changes by 2 to 6 percent of the land, coasts get
+wetter and interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
+The wetland width follows the climate alone.
 
 - `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
   terrain detail: periodic on wrapped worlds, 3D on spheres. Two octaves span 4 and 16 cells of the
@@ -86,6 +94,7 @@ world's long axis or a cube-face edge), built from its sea cells and cell height
 - `dryness = min(1, cost / 3500 km) * min(1, longest / 4000 km)`, where `longest` is the longer side
   of a flat world or the circumference of a sphere. Without the second factor, 60 m hills on a 16 km
   world made deserts (18% of its land cells above 0.75 on seed 7).
+- Ground below the sea level counts as sea level when climbing.
 - A world without sea gets 0 everywhere. Lakes do not count as sea.
 - Cell values are averaged at shared corners and interpolated bilinearly inside the cell, at the
   carrier position, as relief is. Shared corners make the field continuous across the wrap join and
@@ -174,7 +183,14 @@ the world definition, so `world.json`, world identity and model identity do not 
 - `world-overview --biomes` publishes `overview-biomes-<season>/` (heightmap, moisture, biome,
   preview, metadata, guide) and rewrites no other variant. Combining it with `--water major` is rejected.
   `biome.png` holds the category of each sample centre. Most rivers are far narrower than a pixel, so
-  only the preview draws the major-water symbols on top.
+  only the preview draws the major-water symbols on top. Above 128 m per pixel the preview also
+  shows the 3 x 3 majority of grassland against forest and wetland, and hides single water samples:
+  one sample stands for kilometres there and forest edges looked like speckle. `biome.png` keeps
+  every sample. The hillshade of the overview is per pixel, not per metre.
+- An overview sample equals the region pixel whose centre lies exactly on the anchor. The nearest
+  pixel of a default flat world is up to 0.7 m away; there heights differ by at most 0.134 m, moisture
+  by at most 64 of 255 (finer water counts as zero only at the anchor) and the biome in 2 of 60
+  sampled places on an Earth-sized world, none on smaller ones.
 - The overview has no `slope.png`: a one-metre slope at samples kilometres apart says nothing about
   the pixel.
 
@@ -188,7 +204,7 @@ the world definition, so `world.json`, world identity and model identity do not 
 - [Thresholds are first guesses] Tune them on the reference maps in the moisture and biome slices.
 - [Dryness constants were picked from four worlds] Review the before and after world maps in that
   slice.
-- [Seasonal shift of 10 degrees and 6 degree edge are guesses] Review them on the season maps.
+- [Seasonal shift of 10 degrees and 10 degree edge are guesses] Review them on the season maps.
 - [Cost] Natural slope needs terrain samples again. Measure and report time and memory per slice.
 - [Not measured] Distance to water on spheres, the noise-based climate field, the snow edge and the
   combined moisture and biome maps have no prototype.

@@ -481,7 +481,10 @@ gets its own directory.
 
 The same switch adds `moisture.png` (value / 255), an artistic moisture proxy and not a climate
 simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of lake and river water.
-The sea adds nothing.
+How far that wet ground reaches varies from place to place, so a wood along a river in dry land
+widens, narrows and breaks off. The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
+the climate is raised by as much as this takes from the average land, so forests move to the coasts
+and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
 
 It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
@@ -489,7 +492,7 @@ land before water carving is 15 degrees or steeper; snow, on spheres only, polew
 line near 66.5 degrees; wetland on wet ground beside lake or river water, about 32 m wide, wider in
 damp zones, broken or absent in dry ones, never past 128 m and at most 10 degrees steep; forest
 where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is rare.
-There is no season switch yet.
+`--season` changes where the snow lies, see [seasons](#seasons).
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
@@ -523,6 +526,44 @@ Limits of this stage:
 - Creation fails before writing if the world is too large to reach that span in 16 refinements,
   the backbone exceeds 1,048,576 cells or vertices, or the sea datum is less than one height step
   above the encoded minimum.
+
+#### Biome overview
+
+`world-overview --biomes`, for worlds with hydrology, writes `overview-biomes-<season>/`
+(`overview-biomes-spring/` by default) with
+`heightmap.png`, `moisture.png`, `biome.png` and `biome-preview.png`; other overviews keep their
+bytes. It cannot be combined with `--water major`. Every pixel is the sample at its centre under the
+rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
+Only backbone water exists here, and most rivers are far narrower than a pixel: the preview alone
+draws major water on top. Where samples are more than 128 m apart, the preview also smooths forest
+edges and hides lone samples.
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--biomes"
+```
+
+#### Seasons
+
+`--season spring|summer|autumn|winter`, with `--biomes` on `region-export` or `world-overview`,
+moves the snow lines of a spherical world. Names are northern-hemisphere ones; spring is the
+default.
+
+| Season | North snow line | South snow line |
+| --- | --- | --- |
+| spring, autumn | 66.5 | 66.5 |
+| summer | 76.5 | 56.5 |
+| winter | 56.5 | 76.5 |
+
+Only snow and what it covers change: terrain, water, slope and moisture stay. The edge keeps its
+shape and moves with the line. Autumn rasters equal spring rasters. Flat worlds have no latitude and
+reject any season but spring, as does a command without `--biomes`. Seasons of one world live side
+by side in one project: each overview has its own directory and each region its own area. Metadata
+and guides name the season.
+
+```sh
+make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
+make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -110 --anchor-lat 52.6382 --biomes --season winter"
+```
 
 ### World commands and location selection
 

@@ -17,8 +17,11 @@ from pixel_world.biomes import (
     BIOMES,
     MOISTURE_LAYER,
     PREVIEW_LAYER,
+    ROCK_STEP_M,
     SLOPE_LAYER,
     check_region_biomes,
+    overview_biome_metadata,
+    overview_layers,
     region_biome_metadata,
     region_layers,
 )
@@ -43,6 +46,7 @@ from pixel_world.world import (
 )
 from pixel_world.world_overview_water import (
     check_overview_water,
+    draw_major_water,
     major_water,
     overview_water_document,
     overview_water_metadata,
@@ -130,13 +134,14 @@ def _project_readme(world: WorldDefinition) -> str:
         ),
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
-    absent = "World-linked water, biomes" if world.hydrology.model == "none" else "Biomes"
+    absent = "World-linked water, biomes, settlements"
     if world.hydrology.model != "none":
         absent = (
             "The optional `overview-major/` directory holds the same terrain with a generalised\n"
             "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
             "unless exported with --water none.\n"
-            f"{absent}"
+            "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
+            "Settlements"
         )
     return f"""# World project
 
@@ -151,7 +156,7 @@ may not exist yet. Consult coverage.json for what has actually been generated.
 Each export belongs to this saved definition, regardless of export order.
 Area guides are generated, hash-indexed artifacts: editing one invalidates its
 coverage hash. Older projects without guides remain readable and are not retrofitted.
-{absent}, settlements, roads and borders are absent.
+{absent}, roads and borders are absent.
 """
 
 
@@ -179,6 +184,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         )
     if "slope" in meta:
         files[SLOPE_LAYER] = "Uint8 slope of heightmap.png, aligned with it."
+    if "biome" in meta:
         files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
         files[BIOME_LAYER] = "Categorical uint8 biome IDs, aligned with heightmap.png."
         files[PREVIEW_LAYER] = "Biome colours under a light hillshade; preview only."
@@ -284,6 +290,17 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "smaller water is unresolved."
         )
         preview = ""
+    elif "biome" in meta:
+        shading = (
+            "## Reading this overview\n\n"
+            "Each pixel is the sample at its centre, under the rules of --biomes regions, so it\n"
+            "shows the same moisture and biome as a region that samples the same point. Only\n"
+            "backbone water exists here. Most rivers are far narrower than a pixel: only\n"
+            "biome-preview.png draws major water on top, and biome.png does not hold those\n"
+            "symbols. Where samples are more than 128 m apart, the preview also smooths forest\n"
+            "edges and lone samples; biome.png keeps every sample."
+        )
+        preview = ""
     else:
         shading = "Sea-datum height shading does not supply a water mask or river network."
         preview = " No preview image is exported here."
@@ -306,19 +323,22 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "moisture.png = value / 255 is an artistic moisture proxy, not a climate simulation:\n"
             "a climate field fixed to the world, wetter within "
             f"{meta['moisture']['water_reach_m']:.0f} m of lake and river water\n"
-            "(not the sea)."
+            "(not the sea), unevenly, and drier where the way from the sea is long or climbs high\n"
+            "ground. Small worlds are hardly affected."
         )
     if "biome" in meta:
         legend = ", ".join(f"{code} = {name}" for code, name in enumerate(BIOMES))
         limits = meta["biome"]["thresholds"]
+        snow = meta["biome"]["snow"]
+        north, south = snow["north_line_degrees"], snow["south_line_degrees"]
         shading += (
             "\n\n## Biomes\n\n"
             f"biome.png labels: {legend}.\n"
             "The first matching rule wins: water (any water of this world, exported or not);\n"
             f"rock, natural slope of {limits['rock_slope_degrees']:.0f} "
             "degrees or more; snow,\n"
-            "spheres only, poleward of an irregular line near "
-            f"{meta['biome']['snow']['north_line_degrees']} degrees;\n"
+            f"spheres only, poleward of irregular lines near {north} degrees north and {south} "
+            "south;\n"
             "wetland, wet ground beside lake or river water, wider in damp zones, broken in dry "
             "ones\n"
             f"and never past {meta['moisture']['water_reach_m']:.0f} m, at most "
@@ -328,7 +348,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "Natural slope is that of the land before erosion and water carve it, so river banks\n"
             "are not rock. biome-preview.png is for looking at: water blue, grassland light "
             "olive,\n"
-            "forest dark green, wetland grey-green, rock grey-brown, snow white."
+            "forest dark green, wetland grey-green, rock grey-brown, snow white.\n\n"
+            f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
     return f"""# {kind}
 
@@ -567,6 +588,37 @@ def write_overview(
     _publish(out, project, area_id, directory, files)
 
 
+def write_biome_overview(out: Path, definition: WorldDefinition, season: str = "spring") -> Path:
+    """Publish `overview-biomes-<season>/` once and index it; other overviews keep their bytes."""
+    from pixel_world.overview import generate_overview, overview_metadata
+    from pixel_world.png import encode_png
+
+    check_region_biomes(definition, True, season)
+    project = load_project(out, expected=definition)
+    area_id = f"overview-biomes-{season}"
+    directory = out / area_id
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
+    kept = {}
+    pixels = generate_overview(definition, kept=kept)
+    drawn = np.zeros_like(kept["category"])
+    draw_major_water(definition, major_water(definition), drawn)
+    arrays = overview_layers(definition, pixels, kept, drawn != 0, season)
+    meta = overview_biome_metadata(overview_metadata(definition, pixels), season)
+    files = {
+        "heightmap.png": encode_png(pixels),
+        **{name: encode_png(array) for name, array in arrays.items()},
+        "metadata.json": canonical_json(meta),
+        "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
 def write_region(
     out: Path,
     definition: WorldDefinition,
@@ -574,18 +626,19 @@ def write_region(
     *,
     water: str = "auto",
     biomes: bool = False,
+    season: str = "spring",
 ) -> Path:
     """Publish complete region artifacts once, then register their hashes atomically."""
     from pixel_world.png import encode_png
 
     water = check_region_water(definition, water)
-    check_region_biomes(definition, biomes)
+    check_region_biomes(definition, biomes, season)
     project = load_project(out, expected=definition)
     meta = region_metadata(definition, region)
     if water == "detailed":
         meta = region_water_metadata(definition, meta)
     if biomes:
-        meta = region_biome_metadata(meta)
+        meta = region_biome_metadata(meta, season)
     metadata = canonical_json(meta)
     area_id = "region-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "regions" / area_id
@@ -597,7 +650,7 @@ def write_region(
         directory,
         "region already exists; select another area or use a fresh project",
     )
-    margin = int(biomes)  # slope needs one sample beyond the region
+    margin = ROCK_STEP_M if biomes else 0  # both slopes read samples beyond the region
     kept = {} if biomes else None
     if water == "detailed" or biomes:  # biomes read the region's water and its categories
         ringed, category, found = generate_region_water(
@@ -615,7 +668,7 @@ def write_region(
     else:
         layers = {}
     if biomes:
-        arrays = region_layers(definition, region, ringed, category, found, kept)
+        arrays = region_layers(definition, region, ringed, category, found, kept, season)
         layers |= {name: encode_png(array) for name, array in arrays.items()}
     files = {
         "heightmap.png": encode_png(pixels),
