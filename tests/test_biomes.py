@@ -11,6 +11,7 @@ import pytest
 
 from pixel_world import biomes
 from pixel_world.biomes import (
+    DESERT,
     FOREST,
     GRASSLAND,
     ROCK,
@@ -22,6 +23,7 @@ from pixel_world.biomes import (
     WETLAND,
     FreshWater,
     _moisture,
+    bands_at,
     classify,
     climate,
     encode_slope,
@@ -32,7 +34,6 @@ from pixel_world.biomes import (
     shore_noise,
     slope_degrees,
     snow_at,
-    tundra_at,
     water_proximity,
     wetland_shore,
 )
@@ -539,8 +540,8 @@ def test_climate_has_its_own_stream(tmp_path, monkeypatch):
 
 
 def test_every_sample_has_one_biome_in_the_recorded_order():
-    def one(water=0, natural=0.0, snow=False, shore=False, moisture=0.0, tundra=False):
-        values = (np.array([v]) for v in (water, natural, snow, shore, moisture, tundra))
+    def one(water=0, natural=0.0, snow=False, shore=False, moisture=0.0, tundra=False, warm=False):
+        values = (np.array([v]) for v in (water, natural, snow, shore, moisture, tundra, warm))
         return int(classify(*values)[0])
 
     everything = {"natural": 40.0, "snow": True, "shore": True, "moisture": 1.0}
@@ -562,6 +563,14 @@ def test_every_sample_has_one_biome_in_the_recorded_order():
     assert one(**wet | cold) == WETLAND  # bog
     assert one(moisture=1.0, **cold) == TUNDRA
     assert one(**cold) == TUNDRA
+    dry = {"warm": True}
+    assert one(moisture=0.2999, **dry) == DESERT
+    assert one(moisture=0.3, **dry) == GRASSLAND
+    assert one(moisture=0.0) == GRASSLAND  # not warm enough
+    assert one(water=1, **dry) == WATER
+    assert one(natural=15.0, **dry) == ROCK
+    assert one(snow=True, **dry) == SNOW
+    assert one(tundra=True, **dry) == TUNDRA
 
 
 def test_a_surface_exactly_at_the_limit_over_16_metres_is_rock():
@@ -572,7 +581,7 @@ def test_a_surface_exactly_at_the_limit_over_16_metres_is_rock():
         height = np.tile(np.linspace(0, rise, 2 * step + 1), (2 * step + 1, 1))
         natural = slope_degrees(height, step)
         dry, no = np.zeros((1, 1), np.uint8), np.zeros((1, 1), bool)
-        assert classify(dry, natural, no, no, np.zeros((1, 1)), no)[0, 0] == expected
+        assert classify(dry, natural, no, no, np.zeros((1, 1)), no, no)[0, 0] == expected
 
 
 def test_fine_noise_alone_is_not_rock():
@@ -689,7 +698,7 @@ def test_biomes_align_with_water_and_natural_ground(name):
     assert np.array_equal(found["biome-preview.png"], shaded)
     biome = found["biome.png"]
     assert np.array_equal(biome == WATER, category != 0)
-    assert biome.dtype == np.uint8 and biome.max() <= SNOW
+    assert biome.dtype == np.uint8 and set(np.unique(biome).tolist()) <= set(biomes.BIOMES)
     assert found["biome-preview.png"].shape == (region.height, region.width, 3)
     # The natural ground is relief and detail alone: what an uneroded world without water is.
     base, _ = water_model(world)
@@ -747,9 +756,10 @@ def test_water_layers_change_no_biome_byte(tmp_path):
         assert legend in guide
     meta = json.loads((first / "metadata.json").read_bytes())["biome"]
     assert meta["legend"]["5"] == "snow" and meta["thresholds"]["rock_slope_degrees"] == 7
-    assert meta["legend"]["7"] == "tundra" and "6" not in meta["legend"]
-    assert "7 = tundra" in guide and "6 = " not in guide
-    assert meta["precedence"][2:5] == ["snow", "wetland", "tundra"]
+    assert meta["legend"]["6"] == "desert" and meta["legend"]["7"] == "tundra"
+    assert "6 = desert, 7 = tundra" in guide
+    assert meta["precedence"][2:] == ["snow", "wetland", "tundra", "forest", "desert", "grassland"]
+    assert meta["desert"]["max_moisture"] == 0.3 and meta["desert"]["max_degrees"] == 45
     assert meta["tundra"]["min_degrees"] == 56 and meta["tundra"]["offset_bound_degrees"] == 8
 
 
@@ -814,7 +824,7 @@ def tundra_edge(base, north=True):
     longitude = np.arange(-180.0, 180.0)
     latitude = np.arange(40.0, 75.0, 0.05) * (1 if north else -1)
     first, second = (v.ravel() for v in np.meshgrid(longitude, latitude))
-    cold = tundra_at(base, second, base.displacement.carrier(first, second))
+    cold = bands_at(base, second, base.displacement.carrier(first, second))[1]
     cold = cold.reshape(latitude.size, longitude.size)
     assert cold[-1].all() and not cold[0].any()
     return np.abs(latitude)[cold.argmax(axis=0)]
@@ -862,7 +872,7 @@ def test_the_band_offset_has_its_own_stream(tmp_path, monkeypatch):
     for _ in range(30):
         edge = (low + high) / 2
         at = np.array([edge])
-        cold = tundra_at(base, at, base.displacement.carrier(np.zeros(1), at))[0]
+        cold = bands_at(base, at, base.displacement.carrier(np.zeros(1), at))[1][0]
         low, high = (low, edge) if cold else (edge, high)
     region = Region(-48, -40, 96, 80, 0.0, edge)
     first = export(tmp_path / "first", world, region, biomes=True)
@@ -873,8 +883,14 @@ def test_the_band_offset_has_its_own_stream(tmp_path, monkeypatch):
     monkeypatch.setattr(biomes, "BAND_STREAM", "world.biomes.other")
     other = export(tmp_path / "other", world, region, biomes=True)
     changed = {name for name, value in hashes(first).items() if hashes(other)[name] != value}
-    assert "biome.png" in changed
-    assert changed <= {"biome.png", "biome-preview.png", "metadata.json", "README.md"}
+    assert {"biome.png", "moisture.png"} <= changed
+    assert changed <= {
+        "moisture.png",
+        "biome.png",
+        "biome-preview.png",
+        "metadata.json",
+        "README.md",
+    }
     moved = read_png(other / "biome.png")[0] != ids
     assert not (ids[moved] == SNOW).any()
 
@@ -892,6 +908,96 @@ def test_snow_lies_over_tundra_in_every_season():
     melted = (ids["spring"] == SNOW) & (ids["summer"] != SNOW)
     assert set(ids["summer"][melted].tolist()) <= {TUNDRA, WETLAND, ROCK}
     assert (ids["summer"][melted] == TUNDRA).any()
+
+
+def no_offset(monkeypatch):
+    """The band value is the latitude itself."""
+    monkeypatch.setattr(
+        biomes, "_edge_noise", lambda w, s, b, points, f=None: np.zeros(len(points))
+    )
+
+
+def test_latitude_adds_the_tabled_moisture(monkeypatch):
+    base, _ = water_model(make("sphere", seed=4))
+    no_offset(monkeypatch)
+    latitude = np.array([0.0, 10, 25, 40, 50, 65, 90, 17.5, -25])
+    points = base.displacement.carrier(np.zeros(latitude.size), latitude)
+    added = bands_at(base, latitude, points)[0]
+    assert added == pytest.approx([0.22, 0.15, -0.2, 0, 0.08, 0, 0, -0.025, -0.2])
+    zero = np.zeros(latitude.size)
+    moisture = _moisture(zero + 0.5, zero, zero, zero, added)
+    assert moisture[0] > 0.5 > moisture[2]
+
+
+def test_desert_ends_below_45_and_tundra_starts_at_56_degrees(monkeypatch):
+    base, _ = water_model(make("sphere", seed=4))
+    no_offset(monkeypatch)
+    latitude = np.array([44.999, 45.0, -45.0, 55.999, 56.0])
+    points = base.displacement.carrier(np.zeros(latitude.size), latitude)
+    _, tundra, warm = bands_at(base, latitude, points)
+    assert warm.tolist() == [True, False, False, False, False]
+    assert tundra.tolist() == [False, False, False, False, True]
+
+
+def test_the_band_lines_read_every_octave():
+    world = replace(make("sphere", seed=4), radius_m=6_371_000.0)  # nine octaves, four coarse
+    moved = water_model(make("sphere", seed=4))[0].displacement  # directions have no radius
+    base = SimpleNamespace(world=world, displacement=moved)
+    rng = np.random.default_rng(2)
+    longitude = rng.uniform(-180, 180, 40_000)
+    for line, index in ((45.0, 2), (56.0, 1)):
+        latitude = line + rng.uniform(-8, 8, 40_000)
+        near = line - band_offset(base, longitude, np.full(40_000, line))  # about on the line
+        latitude[::2] = near[::2] + rng.uniform(-0.05, 0.05, 20_000)
+        t = latitude + band_offset(base, longitude, latitude)
+        found = bands_at(base, latitude, base.displacement.carrier(longitude, latitude))
+        reached = ~found[index] if index == 2 else found[index]
+        assert np.array_equal(reached, t >= line)
+
+
+def test_wrapped_and_flat_worlds_have_no_bands(monkeypatch):
+    before = {name: layers(*WORLDS[name]) for name in ("flat", "wrap join")}
+    monkeypatch.setattr(biomes, "BAND_MOISTURE", ((0, 90), (0.5, 0.5)))
+    monkeypatch.setattr(biomes, "DESERT_MOISTURE", 2.0)
+    monkeypatch.setattr(biomes, "DESERT_DEG", 200.0)
+    monkeypatch.setattr(biomes, "TUNDRA_DEG", -90.0)
+    for name, expected in before.items():
+        found = layers(*WORLDS[name])
+        for layer in expected:
+            assert np.array_equal(found[layer], expected[layer]), (name, layer)
+
+
+def test_bands_leave_the_wetland_width_alone(monkeypatch):
+    world, region = WET["sphere"]
+    seen = []
+
+    def spy(*args):
+        seen.append(wetland_shore(*args))
+        return seen[-1]
+
+    monkeypatch.setattr(biomes, "wetland_shore", spy)
+    banded = layers(world, region)["moisture.png"]
+    monkeypatch.setattr(biomes, "BAND_MOISTURE", ((0, 90), (0.0, 0.0)))
+    plain = layers(world, region)["moisture.png"]
+    assert not np.array_equal(banded, plain)
+    half = len(seen) // 2  # one call per row batch
+    first, second = np.concatenate(seen[:half]), np.concatenate(seen[half:])
+    assert np.array_equal(first, second) and first.any()
+
+
+def test_desert_regions_equal_their_tiles():
+    world = make("sphere", seed=4)
+    ids = overview_arrays(world)[1]["biome.png"]
+    sand = [s for s in overview_samples(world) if ids[s[0], s[1]] == DESERT]
+    assert sand
+    centre = region_on(world, sand[len(sand) // 2][2])
+    region = Region(-32, -24, 64, 48, centre.anchor_lon, centre.anchor_lat)
+    whole = layers(world, region)
+    assert (whole["biome.png"] == DESERT).any()
+    for left in (32, 0):
+        tile = layers(world, replace(region, x_m=region.x_m + left, width=32))
+        for name in ("moisture.png", "biome.png"):
+            assert np.array_equal(tile[name], whole[name][:, left : left + 32]), name
 
 
 # Spacing 4004 / 52 = 77 m: an odd number, so every overview anchor is a region pixel centre.
@@ -960,11 +1066,14 @@ def test_spherical_anchors_agree_with_one_pixel_regions(season):
             assert found[name][0, 0] == overview[name][row, column], name
         seen.add(int(overview["biome.png"][row, column]))
     assert len(seen) > 2
-    cold = [s for s in overview_samples(world) if overview["biome.png"][s[0], s[1]] == TUNDRA]
-    assert cold or season == "winter"  # winter snow covers this world's tundra
-    for row, column, position in cold[:: max(len(cold) // 12, 1)]:
-        found = layers(world, region_on(world, position), season)
-        assert found["biome.png"][0, 0] == TUNDRA, (row, column)
+    for code in (DESERT, TUNDRA):
+        some = [s for s in overview_samples(world) if overview["biome.png"][s[0], s[1]] == code]
+        # winter snow covers this world's tundra
+        assert some or (code, season) == (TUNDRA, "winter")
+        for row, column, position in some[:: max(len(some) // 12, 1)]:
+            found = layers(world, region_on(world, position), season)
+            assert found["biome.png"][0, 0] == code, (row, column)
+            assert found["moisture.png"][0, 0] == overview["moisture.png"][row, column]
 
 
 @pytest.mark.parametrize("resolution, coarse", [(52, False), (26, True)])  # 77 m and 154 m
@@ -998,6 +1107,12 @@ def test_the_coarse_preview_has_no_lone_pixels():
     cold[cold == TUNDRA] = GRASSLAND
     cold[3, 3] = TUNDRA
     assert set(biomes._calm(cold, False).ravel().tolist()) == {GRASSLAND}
+    sand = np.full((7, 8), DESERT, dtype=np.uint8)
+    sand[3, 3], sand[1, 5], sand[5, 1] = GRASSLAND, FOREST, TUNDRA
+    assert set(biomes._calm(sand, False).ravel().tolist()) == {DESERT}
+    sand[sand == DESERT] = TUNDRA
+    sand[3, 3] = DESERT
+    assert set(biomes._calm(sand, False).ravel().tolist()) == {TUNDRA}
     lake = np.full((7, 8), SNOW, dtype=np.uint8)
     lake[3, 4:6] = WATER  # two samples of water stay; a lone one in snow does not
     lake[1, 1] = WATER

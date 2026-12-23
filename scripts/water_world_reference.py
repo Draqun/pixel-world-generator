@@ -335,7 +335,8 @@ def main(out: Path) -> None:
             )
         assert len(load_project(project).coverage) == 3 + 2 * len(crops) + len(seasons)
         rows += ["", "Biomes, percent of the land of each view:", ""]
-        rows += [f"| View | {' | '.join(BIOMES[1:])} |", f"|{' --- |' * len(BIOMES)}"]
+        names = list(BIOMES.values())[1:]  # without water
+        rows += [f"| View | {' | '.join(names)} |", f"|{' --- |' * len(BIOMES)}"]
         rows += [f"| {view} | {' | '.join(map(str, found.values()))} |" for view, found in shares]
         if skipped:
             rows += ["", "Candidates refused by the model while searching:", ""]
