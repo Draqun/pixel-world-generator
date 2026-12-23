@@ -18,7 +18,13 @@ from pixel_world.overview import (
 from pixel_world.regional import Region, region_context, regional_controls
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_overview_water import check_overview_water
-from pixel_world.writer import create_project, load_project, write_overview, write_region
+from pixel_world.writer import (
+    create_project,
+    load_project,
+    write_biome_overview,
+    write_overview,
+    write_region,
+)
 
 PROJECT_OPTION = typer.Option(..., "--project")
 HYDROLOGY_MODELS = {"none": "none", "hierarchical": "hierarchical-v1"}
@@ -119,15 +125,26 @@ def world_overview(
     water: str = typer.Option(
         "none", help="none (terrain only) or major (adds generalised major water)"
     ),
+    biomes: bool = typer.Option(
+        False, "--biomes", help="Publish the biome map of the whole world (hydrology worlds only)"
+    ),
 ) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
         world = load_project(project).definition
         check_overview_water(world, water)
-        write_overview(project, world, generate_overview(world), water=water)
+        if biomes and water != "none":
+            raise ValueError(
+                "--biomes cannot be combined with --water major: the biome preview already draws "
+                "major water"
+            )
+        if biomes:
+            directory = write_biome_overview(project, world)
+        else:
+            write_overview(project, world, generate_overview(world), water=water)
+            directory = project / ("overview" if water == "none" else "overview-major")
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
-    directory = project / ("overview" if water == "none" else "overview-major")
     typer.echo(
         json.dumps({"directory": str(directory), "world_id": world.world_id}, sort_keys=True)
     )

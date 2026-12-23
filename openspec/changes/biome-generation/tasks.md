@@ -31,8 +31,8 @@ Owner sees: `biome-preview.png` of a lake shore, a river valley and hills.
 
 Owner sees: a biome map of the whole world next to region crops of the same places.
 
-- [ ] 4.1 Add `world-overview --biomes` publishing `overview-biomes-spring/` with major-water symbols on the preview only; verify anchor agreement with regions on flat, wrapped and spherical worlds, both export orders and untouched existing files.
-- [ ] 4.2 Extend `make water-world-reference` with biome overviews and crops; report the biome shares, tune thresholds only with the owner and document the limits.
+- [x] 4.1 Add `world-overview --biomes` publishing `overview-biomes-spring/` with major-water symbols on the preview only; verify anchor agreement with regions on flat, wrapped and spherical worlds, both export orders and untouched existing files.
+- [x] 4.2 Extend `make water-world-reference` with biome overviews and crops; report the biome shares, tune thresholds only with the owner and document the limits.
 
 ## 5. Drier land behind mountains
 

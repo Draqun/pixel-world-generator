@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.displacement import Displacement
-from pixel_world.overview import overview_shape
+from pixel_world.overview import overview_shape, sample_positions
 from pixel_world.water_refinement import WaterFootprint, polygon_area
 from pixel_world.world import WorldDefinition
 from pixel_world.world_water import LIMITS, WaterFeature, WorldBackbone
@@ -250,7 +250,7 @@ def _line_pixels(world: WorldDefinition, segments: NDArray) -> tuple[NDArray, ND
 
 def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[np.uint8]:
     """Categories (0 dry, 1 sea, 2 lake, 3 river) on the overview lattice, sea > lake > river."""
-    rows, columns = overview_shape(world)
+    rows = overview_shape(world)[0]
     base, cells = water_model(world)
     shown = {f.feature_id for f in major.features}
     cells = tuple(
@@ -261,15 +261,18 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
         )
         for cell in cells
     )
-    x, y = (np.arange(columns) + 0.5) / columns, (np.arange(rows) + 0.5) / rows
-    if world.geometry == "sphere":
-        first, second = -180 + 360 * x[None, :], 90 - 180 * y[:, None]
-    else:
-        first, second = x[None, :] * world.width_m, y[:, None] * world.height_m
+    first, second = sample_positions(world, 0, rows)
     # Physical footprint at pixel centres; the symbols below make subpixel water visible.
     conditioner = WaterConditioner(base, cells=cells)
     water = conditioner.sample(first, second)[0]
-    moved = conditioner.displacement
+    draw_major_water(world, major, water)
+    return water
+
+
+def draw_major_water(world: WorldDefinition, major: MajorWater, water: NDArray[np.uint8]) -> None:
+    """Add the symbols of subpixel water to a category raster of the overview, in place."""
+    base = water_model(world)[0]
+    moved = base.displacement
 
     # A pixel at every sea and lake node, lakes also joined along their drainage links.
     for code, kind in ((_SEA, "sea"), (_LAKE, "lake")):
@@ -295,7 +298,6 @@ def overview_water_raster(world: WorldDefinition, major: MajorWater) -> NDArray[
     stem_area = river_thresholds(base)["main_stem_drainage_area_m2"]
     stems = _main_stem_segments(base, major, stem_area)
     _draw_rivers(world, moved, water, stems, _STEM_OFFSETS)
-    return water
 
 
 def _main_stem_segments(base: WorldBackbone, major: MajorWater, area: float) -> list[tuple]:

@@ -333,7 +333,7 @@ def test_readme_hydrology_examples_run(tmp_path, args):
 def test_readme_overview_water_examples_run(tmp_path):
     readme = Path("README.md").read_text(encoding="utf-8")
     variants = re.findall(r'world-overview PROJECT=out/water-flat ARGS="([^"]*)"', readme)
-    assert variants == ["--water none", "--water major"]
+    assert variants == ["--water none", "--water major", "--biomes"]
     path = tmp_path / "w"
 
     def make(target, args):
@@ -347,7 +347,7 @@ def test_readme_overview_water_examples_run(tmp_path):
     for variant in variants:
         make("world-overview", variant)
     areas = [record.area_id for record in load_project(path).coverage]
-    assert areas == ["overview", "overview-major"]
+    assert areas == ["overview", "overview-biomes-spring", "overview-major"]
 
 
 def test_world_help_lists_commands(capsys):

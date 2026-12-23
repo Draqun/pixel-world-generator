@@ -17,8 +17,11 @@ from pixel_world.biomes import (
     BIOMES,
     MOISTURE_LAYER,
     PREVIEW_LAYER,
+    ROCK_STEP_M,
     SLOPE_LAYER,
     check_region_biomes,
+    overview_biome_metadata,
+    overview_layers,
     region_biome_metadata,
     region_layers,
 )
@@ -43,6 +46,7 @@ from pixel_world.world import (
 )
 from pixel_world.world_overview_water import (
     check_overview_water,
+    draw_major_water,
     major_water,
     overview_water_document,
     overview_water_metadata,
@@ -179,6 +183,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         )
     if "slope" in meta:
         files[SLOPE_LAYER] = "Uint8 slope of heightmap.png, aligned with it."
+    if "biome" in meta:
         files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
         files[BIOME_LAYER] = "Categorical uint8 biome IDs, aligned with heightmap.png."
         files[PREVIEW_LAYER] = "Biome colours under a light hillshade; preview only."
@@ -282,6 +287,17 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "Routing and water features are resolved down to "
             f"{water['resolution_m']} m cells;\n"
             "smaller water is unresolved."
+        )
+        preview = ""
+    elif "biome" in meta:
+        shading = (
+            "## Reading this overview\n\n"
+            "Each pixel is the sample at its centre, under the rules of --biomes regions, so it\n"
+            "shows the same moisture and biome as a region that samples the same point. Only\n"
+            "backbone water exists here. Most rivers are far narrower than a pixel: only\n"
+            "biome-preview.png draws major water on top, and biome.png does not hold those\n"
+            "symbols. Where samples are more than 128 m apart, the preview also smooths forest\n"
+            "edges and lone samples; biome.png keeps every sample."
         )
         preview = ""
     else:
@@ -567,6 +583,37 @@ def write_overview(
     _publish(out, project, area_id, directory, files)
 
 
+def write_biome_overview(out: Path, definition: WorldDefinition) -> Path:
+    """Publish `overview-biomes-spring/` once and index it; other overviews keep their bytes."""
+    from pixel_world.overview import generate_overview, overview_metadata
+    from pixel_world.png import encode_png
+
+    check_region_biomes(definition, True)
+    project = load_project(out, expected=definition)
+    area_id = "overview-biomes-spring"
+    directory = out / area_id
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
+    kept = {}
+    pixels = generate_overview(definition, kept=kept)
+    drawn = np.zeros_like(kept["category"])
+    draw_major_water(definition, major_water(definition), drawn)
+    arrays = overview_layers(definition, pixels, kept, drawn != 0)
+    meta = overview_biome_metadata(overview_metadata(definition, pixels))
+    files = {
+        "heightmap.png": encode_png(pixels),
+        **{name: encode_png(array) for name, array in arrays.items()},
+        "metadata.json": canonical_json(meta),
+        "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
 def write_region(
     out: Path,
     definition: WorldDefinition,
@@ -597,7 +644,7 @@ def write_region(
         directory,
         "region already exists; select another area or use a fresh project",
     )
-    margin = int(biomes)  # slope needs one sample beyond the region
+    margin = ROCK_STEP_M if biomes else 0  # both slopes read samples beyond the region
     kept = {} if biomes else None
     if water == "detailed" or biomes:  # biomes read the region's water and its categories
         ringed, category, found = generate_region_water(

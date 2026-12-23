@@ -167,6 +167,29 @@ climate simulation, and depends on the world and the position only.
 Known limit: today's terrain is gentle, so ground of 15 degrees or more is very rare. Rock covers
 almost nothing of a 16 km world and was not found on samples of 4000 km and Earth-sized worlds.
 
+## Biome overview
+
+`make world-overview PROJECT=path ARGS="--biomes"` publishes `overview-biomes-spring/`: the rules of
+[regional biome layers](#regional-biome-layers) at the pixel centres of the overview. It rewrites no
+other export and cannot be combined with `--water major`. It reads the carrier points and water
+categories of the overview's own heights, so no water is sampled twice for the data.
+
+- A region pixel whose centre is exactly an anchor has the same height, water, moisture and biome. On
+  default flat sizes anchors are whole metres and region pixel centres are half metres, so the
+  nearest region pixel is 0.7 m away.
+- Water is backbone water only. Natural slope takes its neighbours on the world lattice; on a sphere
+  they lie east and north, not along a region's projected grid.
+- `biome.png` holds every sample. `biome-preview.png` is presentation only: it draws the symbols of
+  major water, shades relief per pixel and, where samples are more than 128 m apart, replaces grass,
+  forest and wetland by the 3 x 3 majority of grass against the other two, and lone water samples by
+  the land around them.
+
+Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
+there. The share of forest follows the climate field of the seed: on overviews of seeds 42 and 7 it
+covers 27 to 48 percent of the land, the rest being mostly grassland. Rock does not appear on these
+overviews. The snow edge stays within 6 degrees of 66.5, usually within 2, so on an Earth-sized
+overview it reads as a gently waving line.
+
 ## Regional water
 
 `region-export --water auto|none|detailed`, or `write_region(..., water=...)`; `auto` is the

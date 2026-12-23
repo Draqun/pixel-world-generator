@@ -524,6 +524,20 @@ Limits of this stage:
   the backbone exceeds 1,048,576 cells or vertices, or the sea datum is less than one height step
   above the encoded minimum.
 
+#### Biome overview
+
+`world-overview --biomes`, for worlds with hydrology, writes `overview-biomes-spring/` with
+`heightmap.png`, `moisture.png`, `biome.png` and `biome-preview.png`; other overviews keep their
+bytes. It cannot be combined with `--water major`. Every pixel is the sample at its centre under the
+rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
+Only backbone water exists here, and most rivers are far narrower than a pixel: the preview alone
+draws major water on top. Where samples are more than 128 m apart, the preview also smooths forest
+edges and hides lone samples.
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--biomes"
+```
+
 ### World commands and location selection
 
 Each command reads the saved definition; continuation does not accept seed, geography, dimensions
