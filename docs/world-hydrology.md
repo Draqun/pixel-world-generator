@@ -162,7 +162,8 @@ climate simulation, and depends on the world and the position only.
 - The wetland width is
   `max(0, 32 m + 200 m * (climate - 0.6)) * (1 + noise)`, at most 128 m: wetland is ground closer
   to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
-  0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks it off in others.
+  0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
+  it off in others.
 
 Known limit: today's terrain is gentle, so ground of 15 degrees or more is very rare. Rock covers
 almost nothing of a 16 km world and was not found on samples of 4000 km and Earth-sized worlds.

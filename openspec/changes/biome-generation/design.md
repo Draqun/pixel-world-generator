@@ -15,8 +15,10 @@ Measured on seeds 42 and 7 with default settings (400 m height range, sea at 80 
 
 - The highest land on 16 world samples is 0.58 of the height range (152 m above sea), and 0.46 with
   hydrology. A snow rule at 0.8 never fires. A "below 0.35" wetland rule covers 57% to 100% of land.
-- Natural 1 m slopes reach about 26 degrees on 16 km worlds, 15 on a 4000 km world and 10 on an
-  Earth-sized one. Only carved river banks exceed 40 degrees (up to 71).
+- With generator 0.13.0 and seeds 42, 7 and 1, natural 1 m slopes reach at most 11.7 to 15.5 degrees
+  on 16 km worlds, 10.2 to 11.9 on 4000 km and 7.7 to 8.6 on Earth-sized ones; the 99.9th percentile
+  is 10.5, 8.4 and 6.1. Earlier maxima (26, 15 and 10) came from the anchor pattern of the old
+  terrain. Only carved river banks exceed 40 degrees (up to 71).
 - Moisture from water distance alone, `0.7 * exp(-d / 128 m) + 0.3 * noise`, makes 0.24% of dry
   land anchors of a 4000 km world forest.
 
@@ -143,10 +145,19 @@ IDs: 0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow. First match wins
 1. water: the physical water category of the position is not dry;
 2. rock: natural slope >= 15 degrees;
 3. snow: the seasonal snow rule above (spheres only);
-4. wetland: proximity >= 0.5625 (within 32 m of fresh water), moisture >= 0.6 and natural slope
-   <= 5 degrees;
+4. wetland: closer to fresh water than the local wetland width, moisture >= 0.6 and natural slope
+   <= 10 degrees (at 5 degrees the shore strip was speckled);
 5. forest: moisture >= 0.6;
 6. grassland.
+
+The wetland width is `max(0, 32 m + 200 m * (climate - 0.6)) * (1 + n)`, at most 128 m, where `n` is
+value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
+`world.biomes.wetland`. A constant width looked like a tube around every river.
+
+At 15 degrees rock covers at most 0.001% of the sampled dry land. The owner still has to choose
+between this and a lower limit. At the same area, a slope over 16 m gives connected patches where
+the 1 m slope gives scattered dashes; 7 degrees over 16 m covers up to 0.44% of 16 km worlds and
+nothing on large ones.
 
 The thresholds are versioned constants recorded in every biome metadata file. They are not part of
 the world definition, so `world.json`, world identity and model identity do not change.
@@ -166,8 +177,8 @@ the world definition, so `world.json`, world identity and model identity do not 
 
 ## Risks / Trade-offs
 
-- [Rock is rare or absent on large worlds] Terrain there is smooth, and the detail fades to zero at
-  anchors, so a large-world overview shows no rock. Documented; terrain is not changed here.
+- [Rock is almost absent] Terrain is gentle, also on small worlds. Documented; terrain is not changed
+  here. See Classification for the open choice.
 - [Finer water has no moisture within 1 m of an anchor] A dot of at most 1 m radius can differ in
   category from its surroundings. Accepted, like the terrain taper.
 - [Moisture is an artistic proxy] Name it as such; claim no climate realism.
