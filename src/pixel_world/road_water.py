@@ -148,9 +148,10 @@ class RoadWater:
         ends = zip(local.min(axis=0) - 8, local.max(axis=0) + 8, strict=True)
         x, y = (np.linspace(low, high, 24) for low, high in ends)
         box = self._placed(np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2), points[0])
-        first, second = self._moved.positions(box)
-        carrier = self._moved.carrier(first, second)
-        return carrier_windows(self._world, self._base, carrier, first)
+        carrier = self._moved.carrier(*self._moved.positions(box))
+        # Not wrapped at a join, or the window would reach round the world.
+        beside = points[0, 0] + self._moved._wrapped(box - points[0])[:, 0]
+        return carrier_windows(self._world, self._base, carrier, beside)
 
     # Metres right and down of a centre
 

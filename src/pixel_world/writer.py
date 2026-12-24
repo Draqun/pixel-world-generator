@@ -685,6 +685,8 @@ def write_coverage(out: Path, project: WorldProject) -> None:
     if any(records.get(record.area_id) != record for record in existing.coverage):
         raise ValueError("existing coverage cannot be removed or replaced")
     for record in project.coverage:
+        if record.area_id in (COUNTRIES_AREA, MAJOR_ROADS_AREA):  # says how to repair them
+            _check_stored(out, record, record.area_id.replace("-", " "))
         for name, digest in record.artifacts:
             path = out / name
             if not path.resolve().is_relative_to(out.resolve()):
