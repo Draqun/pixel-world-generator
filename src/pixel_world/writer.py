@@ -27,6 +27,17 @@ from pixel_world.biomes import (
     region_biome_metadata,
     region_layers,
 )
+from pixel_world.borders import (
+    BORDER_LAYER,
+    BORDER_PREVIEW_LAYER,
+    BORDER_RECORDS_LAYER,
+    border_document,
+    border_metadata,
+    border_preview,
+    border_raster,
+    check_borders,
+    world_countries,
+)
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.globe import (
     BACKGROUND,
@@ -169,7 +180,7 @@ def _project_readme(world: WorldDefinition) -> str:
         ),
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
-    absent = "World-linked water, biomes, settlements, roads"
+    absent = "World-linked water, biomes, settlements, roads and borders are absent."
     if world.hydrology.model != "none":
         absent = (
             "The optional `overview-major/` directory holds the same terrain with a generalised\n"
@@ -178,7 +189,8 @@ def _project_readme(world: WorldDefinition) -> str:
             "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
             "Regional exports with --settlements add towns, villages and fortresses,\n"
             "with --roads also the roads between towns. `overview-settlements/` shows the\n"
-            "major towns of the world.\nBridges"
+            "major towns of the world, `overview-borders/` its countries.\n"
+            "Bridges are absent, and regional exports have no borders."
         )
     return f"""# World project
 
@@ -193,7 +205,7 @@ may not exist yet. Consult coverage.json for what has actually been generated.
 Each export belongs to this saved definition, regardless of export order.
 Area guides are generated, hash-indexed artifacts: editing one invalidates its
 coverage hash. Older projects without guides remain readable and are not retrofitted.
-{absent} and borders are absent.
+{absent}
 """
 
 
@@ -236,6 +248,10 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         files[ROAD_RECORDS_LAYER] = "Roads that show in this region, as lines."
         files[ROADS_LAYER] = "Categorical uint8 roads, aligned with heightmap.png."
         files[ROADS_PREVIEW_LAYER] = "Roads over the settlement preview; preview only."
+    if "borders" in meta:
+        files[BORDER_RECORDS_LAYER] = "Countries of the world: value, capital and neighbours."
+        files[BORDER_LAYER] = "Categorical uint8 countries, aligned with heightmap.png."
+        files[BORDER_PREVIEW_LAYER] = "Countries, borders and capitals over relief; preview only."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -338,6 +354,19 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "smaller water is unresolved."
         )
         preview = ""
+    elif "borders" in meta:
+        shading = (
+            "## Countries\n\n"
+            "borders.png = 0 on the sea, else the value of a country in borders.json. Lakes and\n"
+            "rivers belong to a country. A border is where two neighbouring values above 0\n"
+            "differ. Capitals are major towns of the world (their IDs are those of settlements);\n"
+            "neighbours are the countries that share a land border. Countries belong to the\n"
+            "world: a value means the same country in every export that has borders.\n"
+            "borders-preview.png is for looking at: countries tinted, borders dark, capitals\n"
+            "white with a dark centre, major water blue. Borders are as coarse as the water\n"
+            "backbone."
+        )
+        preview = ""
     elif "biome" in meta:
         shading = (
             "## Reading this overview\n\n"
@@ -413,14 +442,17 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             f"forest, moisture {limits['wetland_and_forest_min_moisture']} or more; "
             "desert, spheres only, moisture below "
             f"{meta['biome']['desert']['max_moisture']} and nearer the equator than\n"
-            f"irregular lines near {meta['biome']['desert']['max_degrees']:.0f} degrees; "
+            f"irregular lines near {meta['biome']['desert']['max_degrees']:.0f} degrees;\n"
+            "savanna, spheres only, nearer the equator than irregular lines near "
+            f"{meta['biome']['savanna']['max_degrees']:.0f} degrees;\n"
+            f"steppe, moisture below {meta['biome']['steppe']['max_moisture']}; "
             "grassland, the rest.\n"
             "Natural slope is that of the land before erosion and water carve it, so river banks\n"
             "are not rock. Rock compares its heights "
             f"{limits['rock_slope_step_metres']} m to each side, not as slope.png does.\n"
             "biome-preview.png is for looking at: water blue, grassland light olive,\n"
             "forest dark green, wetland grey-green, rock grey-brown, snow white, tundra pale "
-            "grey-khaki, desert sand.\n\n"
+            "grey-khaki, desert sand,\nsavanna dark yellow, steppe pale olive.\n\n"
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
     if "settlements" in meta and regional:
@@ -765,6 +797,43 @@ def write_settlement_overview(
         "heightmap.png": encode_png(pixels),
         RECORDS_LAYER: canonical_json(document),
         SETTLEMENT_PREVIEW_LAYER: encode_png(preview),
+        "metadata.json": canonical_json(meta),
+        "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
+def write_border_overview(
+    out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
+) -> Path:
+    """Publish `overview-borders/` once and index it; other overviews keep their bytes."""
+    from pixel_world.overview import generate_overview, overview_metadata
+    from pixel_world.png import encode_png
+
+    check_borders(definition, True)
+    project = load_project(out, expected=definition)
+    area_id = "overview-borders"
+    directory = out / area_id
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
+    countries = world_countries(definition, progress)
+    kept = {}
+    pixels = generate_overview(definition, kept=kept)
+    values = border_raster(water_model(definition)[0], countries, kept["carrier"], kept["category"])
+    water = kept["category"].copy()
+    draw_major_water(definition, major_water(definition), water)
+    meta = border_metadata(overview_metadata(definition, pixels))
+    preview = border_preview(definition, countries, pixels, values, water)
+    files = {
+        "heightmap.png": encode_png(pixels),
+        BORDER_LAYER: encode_png(values),
+        BORDER_RECORDS_LAYER: canonical_json(border_document(definition, countries)),
+        BORDER_PREVIEW_LAYER: encode_png(preview),
         "metadata.json": canonical_json(meta),
         "README.md": _area_readme(definition, meta).encode("utf-8"),
     }
