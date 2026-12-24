@@ -335,8 +335,9 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit roads and borders, and biomes and
-settlements unless you ask for them ([biome layers](#biome-layers), [settlements](#settlements));
+There is no per-region normalization. These exports omit borders, and biomes, settlements
+and roads unless you ask for them ([biome layers](#biome-layers), [settlements](#settlements),
+[roads](#roads));
 worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
 Regional edges are not ocean outlets.
 
@@ -542,6 +543,36 @@ make region-export PROJECT=out/water-flat ARGS="--x 1600 --y 2400 --width 1024 -
 
 In Python, `write_region(..., settlements=True)`.
 
+#### Roads
+
+`region-export --settlements --roads` adds the roads between towns. `--roads` needs
+`--settlements`.
+
+- `roads.json`: every road that shows in the region, with a stable `id`, its `class` (`road`), the
+  tiles it joins as `from` and `to` (`town:<tile>` in `settlements.json` is the town there) and its
+  `lines`: `[x, y]` points about 8 m apart, in metres from the top left corner of the image. The first
+  and last point of a line may lie outside. Roads that share ground each list it;
+- `roads.png`: aligned with `heightmap.png`: 0 none, 2 road, 5 m wide. The other values are kept for
+  lanes, major roads, bridges and fords;
+- `roads-preview.png`: roads over the settlement preview, for viewing only.
+
+Roads join neighbouring large tiles. They end at the edge of the town's footprint; in a tile without a
+town they meet at a crossroads on open land. They wander over gentle ground, keep off steep slopes, the
+sea and the lakes that the whole world knows, and run together where they share the way. Where there
+is no dry way there is no road. Every region shows the same roads, in any order
+([rules](docs/world-hydrology.md#regional-roads)). All other layers are identical with and without the
+switch.
+
+Not made yet: bridges and fords (a road stops at the bank and goes on beyond the water, while its line
+runs on), ways round small lakes, lanes to villages, and major roads.
+
+```sh
+make region-export PROJECT=out/water-sphere \
+  ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon 15.4841 --anchor-lat 35.3913 --settlements --roads"
+```
+
+In Python, `write_region(..., settlements=True, roads=True)`.
+
 #### Major-water overview
 
 `world-overview --water none` (the default) writes `overview/` with terrain only.
@@ -742,5 +773,5 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and roads and borders are not offered for this workflow yet. For towns,
-villages and fortresses see [settlements](#settlements).
+ocean flooding, and borders are not offered for this workflow yet. For towns,
+villages and fortresses see [settlements](#settlements), for the roads between towns [roads](#roads).

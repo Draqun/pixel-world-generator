@@ -709,7 +709,8 @@ class Sites:
     """The settlements of a world, each found when first asked for."""
 
     def __init__(self, geo: _Geography, known: RefinedWater | None = None) -> None:
-        self._geo, self._known = geo, known
+        self.geography = self._geo = geo
+        self._known = known
         self._centres, self._placed = {}, {}
 
     def _major(self, kind: Kind, tile: tuple[int, int, int]) -> bool:
@@ -754,6 +755,11 @@ class Sites:
         return float(_gap_m(self._geo.base, point[None], other)[0])
 
 
+def world_sites(world: WorldDefinition, water: RefinedWater | None = None) -> Sites:
+    """The settlements of a world. `water`, such as a region's own query, only saves time."""
+    return Sites(_geography(world), water)
+
+
 def _region_points(world: WorldDefinition, base: WorldBackbone, region: Region):
     """Undisplaced points of the pixel centres, a batch of rows at a time."""
     x = region.x_m + np.arange(region.width, dtype=float) + 0.5
@@ -778,15 +784,13 @@ def region_settlements(
     pixels: NDArray[np.uint16],
     category: NDArray[np.uint8],
     natural: NDArray[np.float64],
-    water: RefinedWater | None = None,
+    sites: Sites,
 ) -> tuple[list[dict], NDArray[np.uint8], NDArray[np.uint8]]:
     """The records, footprint mask and preview of a region, from what its export is made of.
 
-    `natural` is the field kept by `generate_region` with a margin of at least one sample, and
-    `water` is the region's own query, which only saves time.
+    `natural` is the field kept by `generate_region` with a margin of at least one sample.
     """
-    geo = _geography(world)
-    sites = Sites(geo, water)
+    geo = sites.geography
     # A footprint lies inside its tile, so only tiles with a pixel here can show one.
     finest = max(kind.split for kind in KINDS.values())
     tiles, sample = set(), []
