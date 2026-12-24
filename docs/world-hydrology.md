@@ -135,13 +135,18 @@ the same water query, and counts against no sample budget; it changes no other r
 `mean` is the world's area-weighted mean dryness over land. It is an artistic proxy, not a
 climate simulation, and depends on the world and the position only.
 
-- `climate` is 0.5 plus seven octaves of 3D value noise from the stream `world.biomes.moisture`,
+- `climate` is 0.5 plus seven octaves of 3D gradient noise from the stream `world.biomes.moisture`,
   sampled at carrier points: lattice spacings of 1/4 and 1/16 of the world's long axis (or cube-face
   edge) with weights 0.50 and 0.40, then 4096, 512, 128, 32 and 8 m with weights 0.04, 0.07, 0.04,
   0.015 and 0.005. Flat worlds lie on a plane, wrapped worlds on a cylinder and spheres on their
   surface; each octave is turned out of the map's axes. The short octaves roughen the edges of
   patches at one metre. Samples kilometres apart see them as a little grain, so together they weigh
   0.17.
+- All biome noise (climate, wetland width, snow and band offsets) is gradient noise: every lattice
+  corner holds a random slope, not a value. Level lines of value noise run along their lattice twice
+  as often as across it, so biomes got straight edges and square corners. The slopes are scaled to
+  the spread of value noise, and the rare values beyond -1 to 1 are clipped. Its lattice is 1.5
+  times the spacings listed here, which gives patches as large as value noise drew at those spacings.
 - `d` is the carrier distance to the nearest lake polygon or river course, less half the modelled
   width. The sea is not fresh water: a course ends at the shore, although its geometry runs on
   beneath the sea to the node it drains to. Water finer than the backbone counts with
@@ -190,7 +195,7 @@ climate simulation, and depends on the world and the position only.
   not rock. Unlike `slope.png` it compares heights 8 m to each side (16 m apart): over one metre the
   fine detail alone would decide, and rock would be scattered dashes. A region generates 8 m of
   margin for it.
-- The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
+- The snow offset is gradient noise on carrier directions from the stream `world.biomes.snow`. Octaves
   are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
   an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
   line.
@@ -208,7 +213,7 @@ climate simulation, and depends on the world and the position only.
   regions match. Water is not shaded.
 
 - The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + noise)`, at most
-  128 m: wetland is ground closer to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
+  128 m: wetland is ground closer to lake or river water than that. The noise is gradient noise of 96, 40, 16 and 6 m (weights 0.9,
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
   it off in others. The same value shapes what water adds to moisture.
 

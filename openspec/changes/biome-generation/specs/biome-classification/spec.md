@@ -24,7 +24,12 @@ version change. Biome layers SHALL NOT change terrain, water, `world.json` or wo
 ### Requirement: Biomes depend only on the world and the position
 Slope, moisture and biome values SHALL NOT depend on region bounds, request order, caches or other
 exports. Identical inputs, including the season, SHALL produce byte-identical files. Climate noise
-and snow-edge noise SHALL come from their own named random streams.
+and snow-edge noise SHALL come from their own named random streams. Biome noise SHALL have no
+preferred direction, so that no lattice shows as straight edges or square corners.
+
+#### Scenario: Edges follow no lattice
+- **WHEN** level lines of the biome noise are compared with the lattice it is drawn on
+- **THEN** they run along the lattice about as often as across it
 
 #### Scenario: Adjacent and overlapping regions
 - **WHEN** an area is exported whole, as adjacent tiles and as overlapping requests

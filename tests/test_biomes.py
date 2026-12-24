@@ -414,7 +414,7 @@ def test_climate_is_pinned():
     raster = np.rint(climate(base, np.stack((x.ravel(), y.ravel()), axis=1)) * 255).astype(np.uint8)
     assert (
         sha256(raster.tobytes()).hexdigest()
-        == "6bfad30c49a5dcd84525a82161d65bddcb988a7ec152a0695e21878c404777fe"
+        == "6469c4d75eca4ba2f928f06bcb7e4e1de796ba8b30eb5ad285e5a9809d3e4692"
     )
 
 
@@ -809,7 +809,7 @@ def test_flat_worlds_have_no_snow():
 
 def test_snow_and_climate_have_their_own_streams(tmp_path, monkeypatch):
     world = replace(make("sphere", seed=4), radius_m=200_000.0)  # gentle enough for no rock
-    region = Region(-48, -40, 96, 80, 0.0, 65.445)
+    region = Region(-48, -40, 96, 80, 0.0, 61.8643)
     first = layers(world, region)
     assert (first["biome.png"] == SNOW).any() and not (first["biome.png"] == SNOW).all()
     monkeypatch.setattr(biomes, "SNOW_STREAM", "world.biomes.other")
@@ -986,7 +986,7 @@ def test_bands_leave_the_wetland_width_alone(monkeypatch):
 
 
 def test_desert_regions_equal_their_tiles():
-    world = make("sphere", seed=4)
+    world = make("sphere", seed=5)
     ids = overview_arrays(world)[1]["biome.png"]
     sand = [s for s in overview_samples(world) if ids[s[0], s[1]] == DESERT]
     assert sand
@@ -1002,8 +1002,8 @@ def test_desert_regions_equal_their_tiles():
 
 # Spacing 4004 / 52 = 77 m: an odd number, so every overview anchor is a region pixel centre.
 ANCHORED = {
-    "flat": (replace(make("flat", seed=7), overview_resolution=52), Region(2464, 1232, 462, 385)),
-    "wrap": (replace(make("wrap", seed=4), overview_resolution=52), Region(2695, 2772, 385, 385)),
+    "flat": (replace(make("flat", seed=7), overview_resolution=52), Region(2464, 1309, 462, 385)),
+    "wrap": (replace(make("wrap", seed=4), overview_resolution=52), Region(2618, 2772, 385, 385)),
 }
 
 
@@ -1055,7 +1055,7 @@ def test_the_rock_step_leaves_slope_png_alone(monkeypatch):
 
 @pytest.mark.parametrize("season", ["spring", "winter"])
 def test_spherical_anchors_agree_with_one_pixel_regions(season):
-    world = make("sphere", seed=4)
+    world = make("sphere", seed=5)  # its few overview samples hold desert and tundra
     pixels, overview = overview_arrays(world, season)
     seen = set()
     for row, column, position in overview_samples(world)[1::5]:

@@ -26,7 +26,7 @@ invented one. Their rasters stay identical; only the recorded generator version 
 
 ### One temperature-like value
 
-`t = abs(latitude) + offset`, in degrees. `offset` is value noise on the carrier direction from the new
+`t = abs(latitude) + offset`, in degrees. `offset` is gradient noise on the carrier direction from the new
 stream `world.biomes.bands`, built like the snow offset (octaves a quarter apart, spacing 1.8 times the
 height as an arc, down to 7 m), within 8 degrees in total.
 
