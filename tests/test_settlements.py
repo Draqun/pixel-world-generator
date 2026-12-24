@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from pixel_world import regional, settlements
-from pixel_world.biomes import DESERT, ROCK, TUNDRA
+from pixel_world.biomes import DESERT, GRASSLAND, ROCK, TUNDRA, WETLAND, snow_at
 from pixel_world.cli import main
 from pixel_world.conditioning import WaterConditioner
 from pixel_world.overview import generate_overview, world_to_overview
@@ -293,6 +293,76 @@ def test_only_fortresses_stand_on_desert_or_tundra(towns, monkeypatch, biome):
     assert all(site_of(geo, kind, tile) is not None for kind in settled)
 
 
+def test_tundra_under_snow_is_still_tundra(towns):
+    geo, _, _ = towns["sphere"]
+    lattice = geo.lattice
+    u, v = (at.ravel() for at in np.meshgrid(*(np.linspace(0.45, 0.55, 8) * lattice.columns,) * 2))
+    for pole in "+z", "-z":
+        points = lattice.points(lattice.faces.index(pole), u, v)
+        positions = geo.base.displacement.positions(points)
+        carrier = geo.base.displacement.carrier(*positions)
+        assert snow_at(geo.base, *positions, carrier).all()
+        land = settlements._land_biome(geo.base, (geo.fresh, None), points, carrier)
+        assert (land == TUNDRA).any() and np.isin(land, (TUNDRA, WETLAND)).all()
+
+
+def test_enough_of_the_disc_must_be_buildable(towns, monkeypatch):
+    assert [kind.buildable for kind in (TOWN, VILLAGE, FORTRESS)] == [0.7, 0.7, 0.5]
+    geo, tile, _ = towns["flat"]
+    centre = settlements._box_centre(geo, TOWN, tile, True)
+
+    def striped(geo, points):  # three of five columns of the grid are land: about 60% of a disc
+        height, land, carrier = dry_level(ground)(geo, points)
+        return height, land & (np.arange(len(points)) % 32 % 5 < 3), carrier
+
+    ground = settlements._ground
+    monkeypatch.setattr(settlements, "_ground", striped)
+    assert settlements._best_site(geo, TOWN, tile, True, centre) is None
+    half = replace(TOWN, buildable=0.5)
+    assert settlements._best_site(geo, half, tile, True, centre) is not None
+
+
+def test_snow_and_wetland_count_against_a_site(towns, monkeypatch):
+    geo, tile, _ = towns["flat"]
+    centre = settlements._box_centre(geo, TOWN, tile, True)
+    monkeypatch.setattr(settlements, "_ground", dry_level(settlements._ground))
+
+    def upper(count):  # the half of the grid that comes first and so wins a tie
+        return np.arange(count) < count // 2
+
+    def in_upper_half(term):
+        weights = dict.fromkeys(TOWN.weights, 0.0) | {term: TOWN.weights[term]}
+        site = settlements._best_site(geo, replace(TOWN, weights=weights), tile, True, centre)
+        return site.point[1] < centre[1]
+
+    def land(base, sources, points, carrier):
+        return np.where(upper(len(points)), WETLAND, GRASSLAND)
+
+    assert in_upper_half("snow") and in_upper_half("wetland")
+    monkeypatch.setattr(settlements, "snow_at", lambda *at: upper(len(at[-1])))
+    monkeypatch.setattr(settlements, "_land_biome", land)
+    assert not in_upper_half("snow") and not in_upper_half("wetland")
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_the_mask_leaves_out_ground_too_steep_for_the_kind(towns, monkeypatch, name):
+    kind, (geo, _, town) = KINDS[name], towns["flat"]
+    world, region = geo.base.world, around(geo.base.world, town, width=40, height=30)
+    placed = replace(town, kind=kind)
+    monkeypatch.setattr(
+        settlements, "_box_centre", lambda geo, own, *_: town.point if own is kind else None
+    )
+    monkeypatch.setattr(settlements, "_best_site", lambda *_: placed)
+    # One degree within the limit on the left, one beyond it on the right, all inside the disc.
+    rise = np.tan(np.radians(np.where(np.arange(42) < 21, -1, 1) + kind.slope_deg))
+    natural = np.tile(np.cumsum(rise) / world.height_range_m, (32, 1))
+    flat = np.zeros((30, 40))
+    _, mask, _ = settlements.region_settlements(
+        world, region, flat.astype(np.uint16), flat.astype(np.uint8), natural
+    )
+    assert (mask[:, :19] == settlements.LEGEND[name]).all() and not mask[:, 21:].any()
+
+
 def only(*kinds):
     """All kinds, of which just these ever try to hold a settlement."""
     chosen = {kind.name: kind for kind in kinds}
@@ -335,6 +405,9 @@ def test_crowded_tiles_hold_fitting_places_that_never_overlap(towns, crowded, ki
                 assert land[0] and height[0] > world.sea_level_m
                 assert 24 < site.fresh_water_m <= 128
                 assert lattice.margin_m((face, i, j), site.point[None])[0] >= own.radius_m
+                assert [site.coast] == settlements._coast(
+                    geo, site.point[None], settlements.COAST_M
+                )
                 assert site.settlement_id == f"{own.name}:{lattice.faces[face]}:{i}:{j}"
     assert sum(site.kind.name == "village" for site in placed) >= 3
     for k, one in enumerate(placed):
