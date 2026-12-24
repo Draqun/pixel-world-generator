@@ -49,7 +49,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |
 | settlement-generation | ✅ 7/7 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
 | roads-and-bridges | 🚧 2/7 tasks; 3 slices remaining | Deliver bridges, fords and lake detours |
-| border-generation | 📝 0/5 tasks; 3 slices remaining | Owner review of the plan, then deliver countries on the overview |
+| border-generation | 🚧 2/5 tasks; 2 slices remaining | Deliver natural lines and regions |
 | grassland-kinds | ✅ 2/2 tasks; 0 slices remaining | Owner accepts the plan and the maps; then synchronize the spec and archive after climate-bands |
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived

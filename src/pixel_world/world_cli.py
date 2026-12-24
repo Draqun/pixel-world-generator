@@ -9,6 +9,7 @@ import click
 import typer
 
 from pixel_world.biomes import check_region_biomes
+from pixel_world.borders import check_borders
 from pixel_world.coordinates import lonlat_to_local
 from pixel_world.overview import (
     generate_overview,
@@ -24,6 +25,7 @@ from pixel_world.writer import (
     create_project,
     load_project,
     write_biome_overview,
+    write_border_overview,
     write_globe,
     write_overview,
     write_region,
@@ -139,6 +141,9 @@ def world_overview(
         "--settlements",
         help="Publish the major towns of the whole world (hydrology worlds only; takes minutes)",
     ),
+    borders: bool = typer.Option(
+        False, "--borders", help="Publish the countries of the whole world (hydrology worlds only)"
+    ),
 ) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
@@ -151,12 +156,20 @@ def world_overview(
                 "--settlements cannot be combined with --biomes or --water major: its preview "
                 "already draws both"
             )
+        check_borders(world, borders)
+        if borders and (biomes or settlements or water != "none"):
+            raise ValueError(
+                "--borders cannot be combined with --biomes, --settlements or --water major"
+            )
         if biomes and water != "none":
             raise ValueError(
                 "--biomes cannot be combined with --water major: the biome preview already draws "
                 "major water"
             )
-        if biomes:
+        if borders:
+            typer.echo("placing the capitals, then drawing the map", err=True)
+            directory = write_border_overview(project, world, _report_capitals)
+        elif biomes:
             directory = write_biome_overview(project, world, season)
         elif settlements:
             typer.echo("drawing the map, then placing the major towns", err=True)
@@ -175,6 +188,12 @@ def _report_towns(done: int, total: int) -> None:
     """One line before the first town and about ten in all; standard output stays JSON."""
     if done == total or done % math.ceil(total / 10) == 0:
         typer.echo(f"major towns: {done} of {total} tiles searched", err=True)
+
+
+def _report_capitals(done: int, total: int) -> None:
+    """Like `_report_towns`; fewer than `total` capitals are found where sites run out."""
+    if total and (done == total or done % math.ceil(total / 10) == 0):
+        typer.echo(f"capitals: {done} of {total} placed", err=True)
 
 
 def world_globe(

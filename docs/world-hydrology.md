@@ -415,6 +415,38 @@ finer water than the backbone is not looked at when a way is searched, so a road
 small lake and goes on beyond it. `roads.json` keeps the whole line. Positions are metres from the top
 left corner of the export, so a pixel is their whole part.
 
+## Countries
+
+`make world-overview PROJECT=path ARGS="--borders"` publishes `overview-borders/`. Countries depend on
+the world alone. They are built once from the water backbone, whose mesh has eight triangles per
+cell.
+
+- **Capitals** are major towns: the major tile of each block, as under
+  [regional settlements](#regional-settlements). Their number is
+  `min(major, max(2, min(round(sqrt(land_km2 / 500)), round(0.6 * major))))`, where `major` counts the
+  major tiles. They are shared among landmasses by area, largest remainder first. On a landmass the
+  first is drawn from `borders.capitals` and each next one is the farthest from those chosen. Only a
+  chosen tile gets its fine-water site search; where no site fits, the next farthest takes its place,
+  on another landmass if its own has none left.
+- **Growth.** All capitals grow at once over the triangles. Crossing an edge costs the distance,
+  scaled by noise (`borders.terrain`), plus the height difference, plus a penalty for crossing a
+  backbone river of 4 m or more or a divide between large sub-basins; over sea six times as much.
+  Each country has its own speed (`borders.sizes`). A triangle with two neighbours of one other
+  country then joins it, unless such a river parts them. Every country is one piece, and an island
+  without a capital belongs to the country that reaches it most cheaply.
+- **The line.** Triangle labels alone give stairs. Each mesh corner holds the share of every country
+  around it, averaged with its neighbours six times; a position takes the country with the largest
+  weight, interpolated between the corners of its triangle, at the displaced position water is read
+  at. Where a border runs along a backbone river the line is the river course.
+- `borders.png` is 0 on the sea and elsewhere the `value` in `borders.json`; lakes and rivers belong
+  to a country. `neighbours` are countries whose line meets on land, sampled four times per triangle
+  edge, so a contact shorter than that may be missed.
+
+All constants are in `metadata.json`. Known limits: the line is as coarse as the backbone and has no
+detail below it, so it will look smooth in a one-metre region; capitals chosen farthest apart often
+sit near coasts and world edges; setting up takes a fine-water search per capital (about 10 s each on
+an Earth-sized world on a busy machine).
+
 ## Globe picture
 
 `make world-globe PROJECT=path ARGS="--biomes"` draws a saved overview of a spherical world as four

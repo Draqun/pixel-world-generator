@@ -845,6 +845,18 @@ def region_settlements(
     return records, mask, preview
 
 
+def major_tiles(geo: _Geography) -> list[tuple[int, int, int]]:
+    """The major tile of every block that has one, from backbone data only."""
+    lattice, size = geo.lattice, geo.lattice.block
+    blocks = (
+        (face, column, row)
+        for face in range(len(lattice.faces))
+        for column in range(0, lattice.columns, size)
+        for row in range(0, lattice.rows, size)
+    )
+    return [tile for block in blocks if (tile := major_tile(geo, block)) is not None]
+
+
 def major_towns(
     world: WorldDefinition, progress: Callable[[int, int], None] | None = None
 ) -> list[Settlement]:
@@ -853,14 +865,7 @@ def major_towns(
     `progress` is told how many of the major tiles are done, first none of them.
     """
     geo = _geography(world)
-    lattice, size = geo.lattice, geo.lattice.block
-    blocks = [
-        (face, column, row)
-        for face in range(len(lattice.faces))
-        for column in range(0, lattice.columns, size)
-        for row in range(0, lattice.rows, size)
-    ]
-    tiles = [tile for block in blocks if (tile := major_tile(geo, block)) is not None]
+    tiles = major_tiles(geo)
     sites, towns = Sites(geo), []
     for done, tile in enumerate(tiles):
         if progress:
