@@ -309,6 +309,11 @@ def major_lines(
     return lines
 
 
+def tiles_without_a_line(world: WorldDefinition, lines: list[MajorLine]) -> int:
+    joined = {tile for line in lines for tile in (line.start, line.end)}
+    return len(set(major_tiles(_geography(world))) - joined)
+
+
 def followed(world: WorldDefinition, lines: list[MajorLine]) -> Major:
     """The town tiles that the lines lead through, for the roads of regions.
 

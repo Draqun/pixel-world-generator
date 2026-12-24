@@ -36,17 +36,15 @@ TWICE = 2 * (APPROACH + LEAD)  # wet stretches with fewer points between them ar
 BESIDE_M = 4.0  # water this near to the line of a road touches it
 LOOK_M = 0.5
 STATION_M = 6.0  # along a river, between the places a road can cross it
-USUAL, UNUSUAL_COST = (
-    4,
-    30.0,
-)  # every so many are preferred, so that roads near each other share one
+USUAL, UNUSUAL_COST = 4, 30.0  # every so many are preferred: roads near each other share one
 JOIN_CLEAR_M = 20.0
-DECK_M = 80.0  # the longest
+DECK_M = 100.0  # the longest
 BANK_M = 3.0  # of a deck on dry ground at both ends
 STRAIGHT_M = 6.0  # of a road before and after a deck
 FORD_M = 2.0  # the widest river that is crossed on foot
 BRIDGE_COST, FORD_COST, DECK_COST = 60.0, 15.0, 6.0  # metres of level road; the last per metre
 SLOPE_DEG, MAX_SLOPE_DEG, SHORE_COST = 6.0, 30.0, 2.0  # as between the towns
+SOURCE_M, SOURCE_COST = 120.0, 10.0  # upstream of a source: how far, and more per metre across
 FINE_STEP_M = 4.0
 FINE_ROUND_M = 16.0  # standard deviation of the rounding of a way round water
 _SEA, _LAKE, _RIVER = 1, 2, 3
@@ -65,6 +63,7 @@ WATER_RULES = {
     "straight_beside_deck_m": STRAIGHT_M,
     "widest_ford_m": FORD_M,
     "cost_m": {"bridge": BRIDGE_COST, "ford": FORD_COST, "per_metre_of_water": DECK_COST},
+    "upstream_of_sources": {"length_m": SOURCE_M, "cost_per_metre": SOURCE_COST},
     "rounding_m": FINE_ROUND_M,
 }
 
@@ -99,6 +98,15 @@ class _Water:
             if f.kind in ("river", "world-outlet") and f.width_m > 0 and len(f.geometry) > 1
         ]
         self.rivers = [(f, _model_points(world, f.geometry)) for f in channels]
+        ends = {tuple(np.round(f.geometry[-1], 6)) for f in channels}
+        # Where a river begins that is not another's end, and a point of its course below.
+        begins = [
+            (f, line[[0, min(8, len(line) - 1)]])
+            for f, line in self.rivers
+            if tuple(np.round(f.geometry[0], 6)) not in ends
+        ]
+        real = self._moved.real(np.concatenate([p for _, p in begins]), 0.01) if begins else []
+        self.sources = {f.feature_id: real[2 * k : 2 * k + 2] for k, (f, _) in enumerate(begins)}
 
     def at(self, points: NDArray) -> NDArray[np.uint8]:
         """What a region paints at these places: 0 dry, 1 sea, 2 lake, 3 river."""
@@ -200,6 +208,9 @@ class RoadWater:
         places = self._places(water, carrier, centre, local)
         for middle, _, half, *_ in places:
             cost[np.hypot(*(local - middle).T) <= half + 1.5 * STATION_M] = np.inf
+        met = [(at, river.feature_id) for at, *_, river in places]
+        met = [(at, name) for at, name in met if np.hypot(*(track - at).T).min() < POINT_M]
+        above = self._above_sources(water, met, local, centre)
         for at, next_ in zip(anchors, (-1, 1), strict=True):  # no turning back on the road itself
             behind = min(max(at + next_ * LEAD, 0), last)
             back = track[behind - old.start] - track[at - old.start]
@@ -222,9 +233,13 @@ class RoadWater:
         jumps = {}
         for (one, two), (_, price) in decks.items():
             jumps.setdefault(one, []).append((two, price / FINE_CELL_M))
-        way = self._search(cost.reshape(shape), ends[0][0], {ends[1][0]}, jumps)[::-1]
+        aim = ends[0][0], {ends[1][0]}, jumps
+        way = self._search(cost.reshape(shape), *aim)[::-1]
         if not way:
             return None
+        if above.any():  # a ford is better than a way round the source, unless that is shorter
+            ford = self._search((cost + above).reshape(shape), *aim)[::-1]
+            way = min(ford, way, key=lambda w: np.hypot(*np.diff(local[w], axis=0).T).sum())
         used = {
             pair: places[decks[pair][0]]
             for pair in zip(way[:-1], way[1:], strict=True)
@@ -235,6 +250,24 @@ class RoadWater:
         rest = track[anchors[1] - old.start :] if ends[1][1] else track[:0]
         drawn = self._drawn(lead, way, rest, local, used)
         return old, self._placed(drawn, centre), [self._deck(p, centre) for p in used.values()]
+
+    def _above_sources(
+        self, water: _Water, met: list, local: NDArray, centre: NDArray
+    ) -> NDArray[np.float64]:
+        """What a metre costs besides just upstream of the sources of the rivers that a road meets
+        not far below, to find the fords that are shorter than the way round a source."""
+        more = np.zeros(len(local))
+        for name in sorted({name for _, name in met} & set(water.sources)):
+            start, below = self._local(water.sources[name], centre)
+            if min(np.hypot(*(at - start)) for at, river in met if river == name) > SOURCE_M:
+                continue
+            up = (start - below) / max(np.hypot(*(start - below)), 1e-9)
+            begins = self._placed(np.stack((start, start + FINE_CELL_M * up)), centre)
+            if np.isin(water.at(begins), (_SEA, _LAKE)).any():
+                continue  # in a lake
+            along = np.clip((local - start) @ up, 0, SOURCE_M)[:, None]
+            more[np.hypot(*(local - start - along * up).T) < FINE_CELL_M] = SOURCE_COST
+        return more
 
     def _costs(self, water: _Water, cells: NDArray, shape: tuple) -> tuple[NDArray, NDArray]:
         """What a metre costs in each cell, infinite in and beside lakes and the sea, and the
@@ -273,14 +306,21 @@ class RoadWater:
             rows = np.flatnonzero(shows)
             if not rows.size:
                 continue
+            # Counted from the start of the river, so that every region has the same places.
+            far = np.concatenate(([0.0], np.cumsum(_gap_m(self._base, line[:-1], line[1:]))))
+            count = max(math.ceil(far[-1] / STATION_M), 1)
+            every = far[-1] / count
             for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
-                part = line[run[0] : run[-1] + 2]
-                part = self._divided(part, _gap_m(self._base, part[:-1], part[1:]), USUAL)[0]
+                from_, to_ = far[run[0]] / every, far[run[-1] + 1] / every
+                k = np.arange(math.floor(from_ + 1e-6), min(math.ceil(to_ - 1e-6), count) + 1)
+                i = np.clip(np.searchsorted(far, k * every, "right") - 1, 0, len(step) - 1)
+                share = (k * every - far[i]) / np.maximum(far[i + 1] - far[i], 1e-9)
+                part = self._moved._step(line[i], np.clip(share, 0, 1)[:, None] * step[i])
                 # The bent land stretches a river, in places several times over.
                 real = self._moved.real(part, 0.01)
                 part, at = self._divided(part, _gap_m(self._base, real[:-1], real[1:]))
                 extra = np.full(len(part), UNUSUAL_COST)
-                extra[at[::USUAL]] = 0.0
+                extra[at[k % USUAL == 0]] = 0.0
                 chains.append((river, extra))
                 nodes.append(part)
         if not nodes:
@@ -307,7 +347,11 @@ class RoadWater:
         reach = DECK_M / 2 + STRAIGHT_M + BANK_M
         t = np.arange(-reach, reach + LOOK_M / 2, LOOK_M)
         across = (middles[:, None] + t[:, None] * over[:, None]).reshape(-1, 2)
-        wet = water.at(self._placed(across, centre)).reshape(len(found), len(t))
+        # A river is looked at to twice its width, with the rims; all beyond counts as wet.
+        widths = np.array([f[2].width_m for f in found])
+        looked = abs(t) <= (widths + BANK_M + STRAIGHT_M + BESIDE_M)[:, None]
+        wet = np.full(looked.shape, _LAKE)
+        wet[looked] = water.at(self._placed(across[looked.ravel()], centre))
         joins = self._local(water.joins, centre) if len(water.joins) else np.empty((0, 2))
         places, zero = [], len(t) // 2
         for (point, normal, river, extra), row in zip(found, wet, strict=True):
@@ -334,10 +378,10 @@ class RoadWater:
             places.append((point, normal, half, extra if fits else math.inf, river))
         return places
 
-    def _divided(self, line: NDArray, gaps: NDArray, times: int = 1) -> tuple[NDArray, NDArray]:
+    def _divided(self, line: NDArray, gaps: NDArray) -> tuple[NDArray, NDArray]:
         """A line with points between its own, so that none of its gaps is over STATION_M, and
-        where its own are in it. Each gap is divided into a multiple of `times`."""
-        counts = times * np.maximum(np.ceil(gaps / STATION_M / times), 1).astype(int)
+        where its own are in it."""
+        counts = np.maximum(np.ceil(gaps / STATION_M), 1).astype(int)
         first = np.repeat(np.arange(len(gaps)), counts)
         at = np.concatenate(([0], np.cumsum(counts)))
         share = (np.arange(len(first)) - at[first]) / counts[first]

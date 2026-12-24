@@ -62,6 +62,7 @@ from pixel_world.major_roads import (
     overview_road_document,
     overview_roads,
     stored_major_roads,
+    tiles_without_a_line,
 )
 from pixel_world.params import Params
 from pixel_world.png import encode_png, read_png, write_png8, write_png16
@@ -883,7 +884,9 @@ def _check_stored(out: Path, record: CoverageRecord, what: str) -> None:
         path = out / name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(
-                f"stored {what} are missing or changed: {name} does not match coverage.json"
+                f"stored {what} are missing or changed: {name} does not match coverage.json; "
+                f"restore the file, or delete {record.area_id}/ and its entry in coverage.json, "
+                "and the next export that needs it stores the same again"
             )
 
 
@@ -1003,6 +1006,7 @@ def write_road_overview(
     project = load_project(out, expected=definition)  # the lines may be new to the index
     records, mask, preview = overview_roads(definition, lines, pixels, water)
     meta = major_road_metadata(overview_metadata(definition, pixels))
+    meta["roads"]["major_tiles_without_a_line"] = tiles_without_a_line(definition, lines)
     document = overview_road_document(definition, pixels.shape, records)
     files = {
         "heightmap.png": encode_png(pixels),

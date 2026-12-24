@@ -568,7 +568,7 @@ Roads join neighbouring large tiles. They end at the edge of the town's footprin
 town they meet at a crossroads on open land. They wander over gentle ground, keep off steep slopes, the
 sea and the lakes that the whole world knows, and run together where they share the way. Where there
 is no dry way there is no road. Small lakes are walked round. A river is crossed square to its course,
-at a narrow place near by: up to 2 m wide by a ford, else by a bridge of at most 80 m. A lane leads
+at a narrow place near by: up to 2 m wide by a ford, else by a bridge of at most 100 m. A lane leads
 from each village to the nearest road of its large tile, and lanes that go the same way become one.
 Every region shows the same roads, in any order ([rules](docs/world-hydrology.md#regional-roads)). All
 other layers are identical with and without the switch.
@@ -657,8 +657,8 @@ bytes. It cannot be combined with `--biomes`, `--settlements`, `--borders` or `-
 Major roads join neighbouring major towns, or the crossroads of a major tile without a town. They keep
 off the sea and lakes and run together where they share the way. Town roads and lanes show only in
 regions. The lines are stored in the project's `major-roads/` and indexed in `coverage.json`; later
-exports read them. A stored file that was changed or belongs to another world is refused, never replaced
-([rules](docs/world-hydrology.md#major-roads)).
+exports read them. A stored file that was changed or belongs to another world is refused, never replaced;
+the error says how to repair a changed one ([rules](docs/world-hydrology.md#major-roads)).
 
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--roads"
@@ -704,7 +704,8 @@ their countries' colours (with `--roads`, the roads as well).
 The first export with borders, of either kind, stores the countries in the project's `countries/`
 and indexes them in `coverage.json`; later exports read them. It searches fine water once per
 capital, so on large worlds it takes minutes (about 10 on an Earth-sized one). A stored file that
-was changed or belongs to another world is refused, never replaced.
+was changed or belongs to another world is refused, never replaced; the error says how to repair a
+changed one.
 How countries are chosen: [countries](docs/world-hydrology.md#countries).
 
 ```sh
