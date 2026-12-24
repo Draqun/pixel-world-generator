@@ -11,6 +11,7 @@ import typer
 from pixel_world.biomes import check_region_biomes
 from pixel_world.borders import check_borders
 from pixel_world.coordinates import lonlat_to_local
+from pixel_world.major_roads import check_road_overview
 from pixel_world.overview import (
     generate_overview,
     overview_scale,
@@ -29,6 +30,7 @@ from pixel_world.writer import (
     write_globe,
     write_overview,
     write_region,
+    write_road_overview,
     write_settlement_overview,
 )
 
@@ -144,6 +146,9 @@ def world_overview(
     borders: bool = typer.Option(
         False, "--borders", help="Publish the countries of the whole world (hydrology worlds only)"
     ),
+    roads: bool = typer.Option(
+        False, "--roads", help="Publish the major roads of the whole world (hydrology worlds only)"
+    ),
 ) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
@@ -161,6 +166,12 @@ def world_overview(
             raise ValueError(
                 "--borders cannot be combined with --biomes, --settlements or --water major"
             )
+        check_road_overview(world, roads)
+        if roads and (biomes or settlements or borders or water != "none"):
+            raise ValueError(
+                "--roads cannot be combined with --biomes, --settlements, --borders or "
+                "--water major"
+            )
         if biomes and water != "none":
             raise ValueError(
                 "--biomes cannot be combined with --water major: the biome preview already draws "
@@ -169,6 +180,9 @@ def world_overview(
         if borders:
             typer.echo("placing the capitals, then drawing the map", err=True)
             directory = write_border_overview(project, world, _report_capitals)
+        elif roads:
+            typer.echo("drawing the map, then searching the major towns", err=True)
+            directory = write_road_overview(project, world, _report_towns)
         elif biomes:
             directory = write_biome_overview(project, world, season)
         elif settlements:

@@ -85,11 +85,12 @@ Natural shapes come from five rules:
   256 km world and 9 for an Earth-sized one. The same neighbourhood rule thins the links. This is complete, bounded by the overview size
   and the same for every export.
 - The overview draws these lines, smoothed. It shows no town roads or lanes.
-- A region follows them: in a town tile that a line crosses, the node moves onto the line, consecutive
-  tiles of the line are always joined, and their road is `major`. So a major road meets the overview
-  line at least once per tile. Town roads nearby merge into it.
-- `--roads` needs the major tiles and their nodes of the whole world once per export, but none of their
-  towns, plus 7 s for the search on 256 km. The time for all nodes is not measured yet.
+- A region follows them: consecutive town tiles of a line are always joined, and their road is `major`.
+  If the town area of a tile is within 1024 m of the line, the node stays and the road leads into the
+  town; else the node moves onto the line. Tiles that the line only clips are passed by. Town roads
+  nearby merge into the major road.
+- Finding the lines takes about a minute, on 256 km as on an Earth-sized world, so the project stores
+  them once in `major-roads/`, as it stores countries.
 
 ### Files
 

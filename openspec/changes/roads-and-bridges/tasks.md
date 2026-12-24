@@ -31,8 +31,8 @@ Owner sees: a preview of one town tile with its lanes.
 
 Owner sees: an overview of major roads beside region crops of the same places.
 
-- [ ] 4.1 Add major lines between the nodes of major tiles and `world-overview --roads`; verify no line on sea or lake pixels and repeat hashes.
-- [ ] 4.2 Make regions follow the lines; verify agreement per tile, report the distance between both and the cost on 256 km and Earth-sized worlds.
+- [x] 4.1 Add major lines between the nodes of major tiles and `world-overview --roads`; verify no line on sea or lake pixels and repeat hashes.
+- [x] 4.2 Make regions follow the lines; verify agreement per tile, report the distance between both and the cost on 256 km and Earth-sized worlds.
 
 ## Workflow follow-up
 

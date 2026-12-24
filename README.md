@@ -561,7 +561,7 @@ bridges and fords. `--roads` needs `--settlements`.
     `world_ends`), `length_m`, `width_m`, `river_id`, `river_width_m`, and the height of the ground at
     the ends, `ground_m` (`null` outside the image);
 - `roads.png`: aligned with `heightmap.png`: 0 none, 1 lane (3 m wide), 2 road (5 m wide),
-  4 bridge, 5 ford. 3 is kept for major roads. Only bridges and fords cover water;
+  3 major road (7 m wide), 4 bridge, 5 ford. Only bridges and fords cover water;
 - `roads-preview.png`: roads over the settlement preview, for viewing only.
 
 Roads join neighbouring large tiles. They end at the edge of the town's footprint; in a tile without a
@@ -573,7 +573,9 @@ from each village to the nearest road of its large tile, and lanes that go the s
 Every region shows the same roads, in any order ([rules](docs/world-hydrology.md#regional-roads)). All
 other layers are identical with and without the switch.
 
-Not made yet: major roads.
+Major roads (class `major`) follow the lines of the [road overview](#road-overview). They lead through
+towns near the line; a town farther away has a road to it. The first region with roads finds these lines
+for the whole world, which takes about a minute, and stores them in `major-roads/`.
 
 ```sh
 make region-export PROJECT=out/water-sphere \
@@ -644,6 +646,23 @@ make world-overview PROJECT=out/water-flat ARGS="--settlements"
 ```
 
 In Python, `write_settlement_overview(Path("out/water-flat"), world)`.
+
+#### Road overview
+
+`world-overview --roads`, for worlds with hydrology, writes `overview-roads/` with `heightmap.png`,
+`roads.png` (3 where a major road passes through a pixel, else 0), `roads.json` (every major road with the
+two large tiles it joins and its line in pixels) and `roads-preview.png`; other overviews keep their
+bytes. It cannot be combined with `--biomes`, `--settlements`, `--borders` or `--water major`.
+
+Major roads join neighbouring major towns, or the crossroads of a major tile without a town. They keep
+off the sea and lakes and run together where they share the way. Town roads and lanes show only in
+regions. The lines are stored in the project's `major-roads/` and indexed in `coverage.json`; later
+exports read them. A stored file that was changed or belongs to another world is refused, never replaced
+([rules](docs/world-hydrology.md#major-roads)).
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--roads"
+```
 
 #### Seasons
 

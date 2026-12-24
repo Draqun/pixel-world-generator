@@ -45,11 +45,12 @@ from pixel_world.world import WorldDefinition
 ROADS_LAYER = "roads.png"
 ROAD_RECORDS_LAYER = "roads.json"
 ROADS_PREVIEW_LAYER = "roads-preview.png"
-ROAD_LEGEND = {"none": 0, "lane": 1, "road": 2, "bridge": 4, "ford": 5}  # 3: major roads
-ROAD_WIDTH_M, LANE_WIDTH_M = 5.0, 3.0
+ROAD_LEGEND = {"none": 0, "lane": 1, "road": 2, "major": 3, "bridge": 4, "ford": 5}
+MAJOR_WIDTH_M, ROAD_WIDTH_M, LANE_WIDTH_M = 7.0, 5.0, 3.0
 ROAD_COLOURS = {
     "lane": (150, 92, 48),
     "road": (96, 52, 24),
+    "major": (128, 16, 24),
     "bridge": (255, 236, 170),
     "ford": (120, 220, 230),
 }
@@ -65,6 +66,7 @@ MAX_SLOPE_DEG = 30.0
 RIVER_M, RIVER_COST = 24.0, 6.0  # beside backbone water
 SHORE_COST = 2.0  # in cells next to one that no road can use
 DETOUR_M = 2000.0  # how far a way may go beyond its two nodes, along the sides of a tile
+MAJOR_DETOUR_M = 6000.0  # of a major road, which must get through
 DRY_STEP_M = 128.0
 NODE_CELLS = 6  # how far a node may move to dry ground
 TOWN_REACH_M = 768.0  # from the node; nearer, a road heads for the town itself
@@ -114,6 +116,14 @@ class _Road:
     gaps: list[NDArray[np.float64]]
     before: NDArray[np.float64]  # the line without a look at fine water
     led: list[tuple[int, int]]  # which points of that were drawn anew
+
+
+@dataclass(frozen=True)
+class Major:
+    """Where the major roads of the overview lead: what the roads of a region follow."""
+
+    places: dict[Tile, NDArray[np.float64]]  # per tile without a major town, the line, middle first
+    pairs: frozenset[tuple[Tile, Tile]]  # tiles in a row on a line, lower address first
 
 
 def _search(
@@ -183,7 +193,14 @@ class Network:
     that water.
     """
 
-    def __init__(self, sites: Sites, near: Callable, around: NDArray | None = None) -> None:
+    def __init__(
+        self,
+        sites: Sites,
+        near: Callable,
+        around: NDArray | None = None,
+        major: Major | None = None,
+    ) -> None:
+        self._major = major or Major({}, frozenset())
         self._sites, self._geo, self._near = sites, sites.geography, near
         self._base, self._lattice = self._geo.base, self._geo.lattice
         world = self._world = self._base.world
@@ -192,6 +209,7 @@ class Network:
             tile = (world.radius_m * math.pi / 2 / self._lattice.columns,) * 2
         else:
             tile = world.width_m / self._lattice.columns, world.height_m / self._lattice.rows
+        self.tile_m = tile
         self._split = tuple(max(2, round(side / CELL_M)) for side in tile)
         self._cell_m = tuple(side / n for side, n in zip(tile, self._split, strict=True))
         salts = step_rng(world.seed, ROADS_STREAM).integers(0, 2**64, 5, np.uint64)
@@ -296,7 +314,10 @@ class Network:
     # The mesh
 
     def node(self, tile: Tile) -> _Node | None:
-        """The middle of the box a town of this tile lies in, moved off water; None without land."""
+        """The middle of the box a town of this tile lies in, moved off water; None without land.
+
+        In a tile that a major road leads through far from there, a place on that road.
+        """
         if tile not in self._nodes:
             self._nodes[tile] = self._find_node(tile)
         return self._nodes[tile]
@@ -306,8 +327,21 @@ class Network:
             centre = _box_centre(self._geo, kind, tile, True)
             if centre is not None:
                 break
-        else:
-            return None
+        line = self._major.places.get(tile)
+        # A town this near to the line has the major road lead through it.
+        if line is not None and (centre is None or self._gap(line, centre).min() > NODE_REACH_M):
+            spare = None
+            for place in line:
+                node, clear = self._open_cell(tile, place)
+                if clear:
+                    return node
+                spare = spare or node
+            if spare is not None:
+                return spare
+        return None if centre is None else self._open_cell(tile, centre)[0]
+
+    def _open_cell(self, tile: Tile, centre: NDArray) -> tuple[_Node | None, bool]:
+        """The cell nearest to a place that a road can use, and whether it is off the rivers."""
         _, u, v = self._lattice.locate(centre[None])
         ranges = []
         for t, own, n in zip((u, v), tile[1:], self._split, strict=True):
@@ -319,9 +353,23 @@ class Network:
         far = self._gap(places, centre) + np.where(cost < RIVER_COST, 0, 1e6)
         best = int(np.where(np.isfinite(cost), far, np.inf).argmin())
         if not math.isfinite(cost[best]):
-            return None
+            return None, False
         row, column = divmod(best, len(ranges[0]))
-        return _Node((ranges[0][column], ranges[1][row]), points[best], places[best])
+        node = _Node((ranges[0][column], ranges[1][row]), points[best], places[best])
+        return node, bool(cost[best] < RIVER_COST)
+
+    def _aside(self, tile: Tile) -> bool:
+        """Whether a town of this tile would lie too far from its node, which a major road moved."""
+        if tile not in self._major.places:
+            return False
+        centre, node = self._sites.box_centre(TOWN, tile), self.node(tile)
+        if centre is None or node is None:
+            return False
+        return bool(self._gap(node.place[None], centre)[0] > NODE_CELLS * CELL_M)
+
+    def _town(self, tile: Tile) -> Settlement | None:
+        """The town that the roads of a tile lead to."""
+        return None if self._aside(tile) else self._sites.at(TOWN, tile)
 
     def _dry_line(self, a: NDArray, b: NDArray) -> bool:
         step = self._base.displacement._wrapped((b - a)[None])
@@ -333,7 +381,10 @@ class Network:
         return bool((land & ~self._geo.fresh._lakes.contain(carrier)).all())
 
     def joined(self, a: Tile, b: Tile) -> bool:
-        """Whether two neighbours are joined: no third tile next to both lies between them."""
+        """Whether two neighbours are joined: no third tile next to both lies between them.
+
+        Tiles in a row on a major road always are.
+        """
         a, b = sorted((a, b))
         if (a, b) not in self._joined:
             self._joined[a, b] = self._join(a, b)
@@ -343,6 +394,8 @@ class Network:
         ends = [self.node(a), self.node(b)]
         if None in ends:
             return False
+        if (a, b) in self._major.pairs:
+            return True
         one, two = (end.place for end in ends)
         gap = self._gap(one[None], two)[0]
         for tile in set(self.neighbours(a).values()) & set(self.neighbours(b).values()):
@@ -399,8 +452,9 @@ class Network:
                 divmod(int(self._gap(points, node.point).argmin()), len(tiles[0]))[::-1]
                 for node in (start, end)
             ]
+            more = MAJOR_DETOUR_M if (a, b) in self._major.pairs else DETOUR_M
             self._boxes[a, b] = tuple(
-                own[max(min(at) - round(DETOUR_M / m), 0) : max(at) + round(DETOUR_M / m) + 1]
+                own[max(min(at) - round(more / m), 0) : max(at) + round(more / m) + 1]
                 for own, at, m in zip(tiles, zip(*nodes, strict=True), self._cell_m, strict=True)
             )
         return self._boxes[a, b]
@@ -448,12 +502,13 @@ class Network:
 
         All head for the town. Without one the two that lie most straight ahead of each other are
         led past the node as one road and the others join it, so that none turns sharply on open
-        land. Each uses the ways found before it where it can.
+        land; if major roads meet there, two of those. Each uses the ways found before it where it
+        can.
         """
         if tile in self._met:
             return self._met[tile]
         node, paths = self.node(tile), self._paths(tile)
-        town = self._sites.at(TOWN, tile)
+        town = self._town(tile)
         self._met[tile] = met = {pair: (path, False) for pair, path in paths.items()}
         if town is None and len(paths) < 2:
             return met
@@ -481,7 +536,8 @@ class Network:
             def turn(two: tuple) -> float:
                 return float(sides[two[0]] @ sides[two[1]])
 
-            main = min(combinations(paths, 2), key=turn)
+            major = [pair for pair in paths if pair in self._major.pairs]
+            main = min(combinations(major if len(major) > 1 else paths, 2), key=turn)
             if turn(main) > SAME_SIDE:
                 return met
             order.sort(key=lambda pair: pair not in main)
@@ -537,7 +593,7 @@ class Network:
             if more:  # past the node it is the other road's line, which it has long joined
                 inside = np.flatnonzero(self._gap(line, place) < NODE_REACH_M - CELL_M)
                 stop = inside[-1] + 1 if inside.size else stop
-            elif tile in right and (town := self._sites.at(TOWN, tile)):
+            elif tile in right and (town := self._town(tile)):
                 inside = np.flatnonzero(self._gap(line, town.point) < TOWN.radius_m)
                 stop = inside[0] + 1 if inside.size else stop
             plain, line = plain[:stop], line[:stop]
@@ -617,8 +673,11 @@ class Network:
 
     # Lanes
 
-    def lanes(self, tile: Tile) -> dict[Tile, _Road]:
+    def lanes(self, tile: Tile) -> dict[Tile | None, _Road]:
         """The lanes of a town tile that can show near the region, by the tile of their village.
+
+        Under None the road from a town that a major road passes by, led like a lane before all
+        others.
 
         Each is the cheapest way inside the tile to its nearest road or, if there is none, to the
         node; near a town, to its edge. They are led there one after the other, the nearest to the
@@ -634,6 +693,8 @@ class Network:
         ]
         centres = {home: sites.box_centre(VILLAGE, home) for home in homes}
         centres = {home: centre for home, centre in centres.items() if centre is not None}
+        if self._aside(tile):
+            centres[None] = sites.box_centre(TOWN, tile)
         if node is None or not centres:
             return {}
         ends = self._road_cells(tile, set())
@@ -652,9 +713,10 @@ class Network:
         while (more := _grown(dry) & close).sum() > dry.sum():
             dry = more
         zone &= dry.ravel()  # from elsewhere there is no way on to the roads or the town
-        spare = VILLAGE.box_m / math.sqrt(2)  # a village can lie this far from its middle
+        # A village can lie this far from the middle of its box.
+        spare = (TOWN if None in centres else VILLAGE).box_m / math.sqrt(2)
         zone_near = self._near(node.place, NODE_REACH_M + 6 * CELL_M + ROAD_REACH_M + spare)
-        town = self._sites.at(TOWN, tile) if zone_near else None
+        town = self._town(tile) if zone_near else None
         real = {}
         if zone_near:
             real = self._road_cells(tile, {tile}) or {cell: None for cell in ends}
@@ -662,7 +724,11 @@ class Network:
                 inner = self._gap(places, town.point) <= TOWN.radius_m
                 real = dict.fromkeys(np.flatnonzero(inner).tolist()) | real
         found, rough, led = {}, {}, {}
-        for home in sorted(centres, key=lambda h: (self._gap(centres[h][None], node.place)[0], h)):
+
+        def rank(home: Tile | None) -> tuple:
+            return home is not None, self._gap(centres[home][None], node.place)[0], home
+
+        for home in sorted(centres, key=rank):
             aside = self._gap(places, centres[home])
             start = int(np.where(open_, aside, np.inf).argmin())
             goals = {*ends, *np.flatnonzero(zone).tolist()}
@@ -676,11 +742,13 @@ class Network:
                     way, end = last + way[1:], real[last[0]]
                     fixed = fixed if len(fixed) > 1 else set(way)
             if not any(
-                self._near(places[cell], ROAD_REACH_M + 2 * CELL_M + spare * (aside[cell] < 800))
+                self._near(
+                    places[cell], ROAD_REACH_M + 2 * CELL_M + spare * (aside[cell] < 440 + spare)
+                )
                 for cell in way
             ):
                 continue
-            site = sites.at(VILLAGE, home)
+            site = sites.at(TOWN, tile) if home is None else sites.at(VILLAGE, home)
             if site is None:
                 continue
             start = int(np.where(open_, self._gap(places, site.point), np.inf).argmin())
@@ -764,8 +832,8 @@ class Network:
     def _led_lane(
         self, line: NDArray, site: Settlement, town: Settlement | None, road: _Road | None
     ) -> _Road | None:
-        """What of a lane is outside the village and the town and not a part of the road."""
-        inside = np.flatnonzero(self._gap(line, site.point) <= VILLAGE.radius_m)
+        """What of a lane is outside its settlement and the town and not a part of the road."""
+        inside = np.flatnonzero(self._gap(line, site.point) <= site.kind.radius_m)
         line = line[inside[-1] :] if inside.size else line
         if town is not None:
             inside = np.flatnonzero(self._gap(line, town.point) < TOWN.radius_m)
@@ -813,7 +881,9 @@ class Network:
         return replace(lane, lines=lines, decks=decks)
 
 
-def _strokes(world: WorldDefinition, region: Region, line: tuple) -> list[NDArray]:
+def _strokes(
+    world: WorldDefinition, region: Region, line: tuple, width: float = ROAD_WIDTH_M
+) -> list[NDArray]:
     """The parts of a road that show in a region, as pieces with a start and end in grid metres."""
     pieces = np.stack(_segments(world, region, np.stack(line, axis=1), False), axis=1)
     turns = np.zeros(1)
@@ -821,8 +891,8 @@ def _strokes(world: WorldDefinition, region: Region, line: tuple) -> list[NDArra
         middle = region.x_m + region.width / 2 - pieces[:, 0, 0]
         pieces[..., 0] += (np.rint(middle / world.width_m) * world.width_m)[:, None]
         turns = np.arange(-1, 2) * world.width_m
-    low = np.array((region.x_m, region.y_m)) - ROAD_WIDTH_M / 2
-    high = low + (region.width, region.height) + ROAD_WIDTH_M
+    low = np.array((region.x_m, region.y_m)) - width / 2
+    high = low + (region.width, region.height) + width
     runs = []
     for turn in turns:
         copy = pieces + (turn, 0)
@@ -885,6 +955,7 @@ def region_roads(
     pixels: NDArray[np.uint16],
     category: NDArray[np.uint8],
     preview: NDArray[np.uint8],
+    major: Major | None = None,
 ) -> tuple[dict[str, list[dict]], NDArray[np.uint8], NDArray[np.uint8]]:
     """The records and mask of the roads of a region, and a copy of `preview` that shows them."""
     base, lattice = sites.geography.base, sites.geography.lattice
@@ -901,7 +972,7 @@ def region_roads(
     def near(place: NDArray, reach: float) -> bool:
         return bool(_gap_m(base, own, place).min() <= reach + SAMPLE)
 
-    network = Network(sites, near, sampled(ROAD_REACH_M))
+    network = Network(sites, near, sampled(ROAD_REACH_M), major)
     # A road leaves the tiles it is searched in no further than its cells are bent and it is led
     # round water.
     margin = sum(base.displacement.amplitude_m(length) for length in BEND_M) + AROUND_M
@@ -909,6 +980,10 @@ def region_roads(
     ways = {}
     for tile in sorted(tiles):
         for home, lane in network.lanes(tile).items():
+            if home is None:
+                own_id = _tile_id(lattice, tile)
+                ways[f"road:{own_id}"] = lane, "road", ROAD_WIDTH_M, own_id, own_id
+                continue
             own_id = _tile_id(sites.geography.tilings[VILLAGE.split].lattice, home)
             ways[f"lane:{own_id}"] = lane, "lane", LANE_WIDTH_M, own_id, _tile_id(lattice, tile)
     around = {other for tile in tiles for other in network.neighbours(tile).values()}
@@ -917,8 +992,9 @@ def region_roads(
         if node is not None and near(node.place, NODE_REACH_M + AROUND_M):
             tiles.add(other)
 
-    def strokes(line: NDArray) -> list[NDArray]:
-        return _strokes(world, region, base.displacement.positions(line))
+    def strokes(line: NDArray, width: float) -> list[NDArray]:
+        place = base.displacement.positions(line)
+        return _strokes(world, region, place, max(width, ROAD_WIDTH_M))
 
     names = ("lon", "lat") if world.geometry == "sphere" else ("x_m", "y_m")
     digits = 8 if world.geometry == "sphere" else 2
@@ -928,12 +1004,14 @@ def region_roads(
         road = network.road(a, b) if network.may_show(a, b) else None
         if road is not None:
             ends = [_tile_id(lattice, tile) for tile in (a, b)]
-            ways["road:" + "/".join(ends)] = road, "road", ROAD_WIDTH_M, *ends
+            follows = major is not None and (a, b) in major.pairs
+            kind = ("major", MAJOR_WIDTH_M) if follows else ("road", ROAD_WIDTH_M)
+            ways["road:" + "/".join(ends)] = road, *kind, *ends
     for name, (road, kind, width, start, end) in sorted(ways.items(), key=lambda way: way[0]):
-        runs = [run for line in road.lines for run in strokes(line)]
+        runs = [run for line in road.lines for run in strokes(line, width)]
         for deck in road.decks:  # also those of a lane that shows only as a part of another
             over = "ford" if deck.ford else "bridge"
-            for run in strokes(deck.ends):
+            for run in strokes(deck.ends, width):
                 _paint(painted[over], region, run, width, square=True)
                 middle = np.stack(base.displacement.positions(deck.centre[None]), axis=1)[0]
                 place = ":".join(f"{value:.{digits - 2}f}" for value in middle)
@@ -965,10 +1043,10 @@ def region_roads(
                 ],
             }
         )
-    for name in ("lane", "road"):
+    for name in ("lane", "road", "major"):
         painted[name] &= category == 0
     mask, preview = np.zeros(category.shape, dtype=np.uint8), preview.copy()
-    for name in ("lane", "road", "ford", "bridge"):  # the last wins
+    for name in ("lane", "road", "major", "ford", "bridge"):  # the last wins
         mask[painted[name]] = ROAD_LEGEND[name]
         preview[painted[name]] = ROAD_COLOURS[name]
     crossings = [crossings[key] for key in sorted(crossings)]
@@ -989,12 +1067,13 @@ def region_road_metadata(metadata: dict) -> dict:
             "layer": ROADS_LAYER,
             "records": ROAD_RECORDS_LAYER,
             "legend": ROAD_LEGEND,
-            "classes_placed": ["lane", "road"],
+            "classes_placed": ["lane", "road", "major"],
             "mask": (
                 "uint8; dry pixels whose centre is within half of width_m of a line; bridges and "
                 "fords also cover the water between their ends"
             ),
             "width_m": ROAD_WIDTH_M,
+            "major_width_m": MAJOR_WIDTH_M,
             "lane_width_m": LANE_WIDTH_M,
             "stream": ROADS_STREAM,
             "cell_m": CELL_M,
@@ -1011,6 +1090,7 @@ def region_road_metadata(metadata: dict) -> dict:
             "lane_joins_within_m": BESIDE_M,
             "max_slope_degrees": MAX_SLOPE_DEG,
             "detour_m": DETOUR_M,
+            "major_detour_m": MAJOR_DETOUR_M,
             "dry_line_step_m": DRY_STEP_M,
             "node_cells": NODE_CELLS,
             "town_reach_m": TOWN_REACH_M,

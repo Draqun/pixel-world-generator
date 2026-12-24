@@ -620,11 +620,11 @@ def test_overlapping_regions_agree_in_either_order(tmp_path, drawn, kind):
         assert hashes(export(tmp_path / "b", world, aside)) == hashes(first[1])
     whole, part = (read_png(d / "roads.png")[0] for d in first)
     dx, dy = aside.x_m - middle.x_m, aside.y_m - middle.y_m
-    assert (part == 2).any() and np.array_equal(whole[dy:, dx:], part[:-dy, :-dx])
-    if kind == "flat":
+    assert np.isin(part, (2, 3)).any() and np.array_equal(whole[dy:, dx:], part[:-dy, :-dx])
+    if kind == "flat":  # every tile of this small world is a major one, so the road is major
         documents = [json.loads((d / "roads.json").read_bytes()) for d in first]
         (one,), (two,) = (found["bridges"] + found["fords"] for found in documents)
-        assert set(np.unique(part)) == {0, 2, 4 if documents[0]["bridges"] else 5}
+        assert set(np.unique(part)) == {0, 3, 4 if documents[0]["bridges"] else 5}
         for name in ("id", "road_ids", "world_ends", "length_m", "river_id", "river_width_m"):
             assert one[name] == two[name], name
         assert np.allclose(np.subtract(one["ends"], two["ends"]), (dx, dy), atol=0.02)
@@ -641,6 +641,7 @@ def test_the_switch_adds_layers_and_changes_no_other(tmp_path, drawn):
     region = beside(net, line[len(line) // 2])
     plain = export(tmp_path / "w", world, region, roads=False)
     before = hashes(plain)
+    assert not (tmp_path / "w" / "major-roads").exists()
     added = export(tmp_path / "w", world, region)
     after = hashes(added)
     assert added != plain and hashes(plain) == before
@@ -652,6 +653,7 @@ def test_the_switch_adds_layers_and_changes_no_other(tmp_path, drawn):
         "none": 0,
         "lane": 1,
         "road": 2,
+        "major": 3,
         "bridge": 4,
         "ford": 5,
     }
@@ -659,16 +661,16 @@ def test_the_switch_adds_layers_and_changes_no_other(tmp_path, drawn):
     assert meta.pop("omitted_layers") == omitted and meta == original
     guide, old = assert_file_table(added), assert_file_table(plain)
     assert (
-        "roads.png labels: 0 = none, 1 = lane, 2 = road, 4 = bridge, 5 = ford" in guide
+        "roads.png labels: 0 = none, 1 = lane, 2 = road, 3 = major, 4 = bridge, 5 = ford" in guide
         and "roads.png" not in old
     )
 
     mask, water = (read_png(added / name)[0] for name in ("roads.png", "water.png"))
-    assert (mask == 2).any() and (mask[water != 0] != 2).all()
+    assert (mask == 3).any() and not np.isin(mask[water != 0], (1, 2, 3)).any()
     records = listed(added)
     names = ["flat:{1}:{2}".format(*tile) for tile in pair]
     record = next(r for r in records if r["id"] == "road:" + "/".join(names))
-    assert (record["class"], record["from"], record["to"]) == ("road", *names)
+    assert (record["class"], record["from"], record["to"]) == ("major", *names)
     assert record["gaps"] == []
     # The mask holds what lies within half a road width of the listed lines, water apart.
     rows, columns = np.indices(mask.shape) + 0.5

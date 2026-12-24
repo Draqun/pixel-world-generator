@@ -456,6 +456,52 @@ all pixels of the decks. A deck that several roads use is one record with all th
 centre in the world to 1 m. Positions are metres from the top
 left corner of the export, so a pixel is their whole part.
 
+**Major roads.** A region follows the lines of [major roads](#major-roads):
+
+- The line is followed from town tile to town tile. A tile that it only clips (less than a fifth of a
+  tile's side) is passed by, and a tile that it leaves and enters again counts once. Tiles in a row are
+  always joined, by a road of class `major`, 7 m wide. The way of such a pair may go 6 km beyond its nodes,
+  not 2 km.
+- A tile whose town box lies within 1024 m of the line keeps its node, so the major road leads into the
+  town. In any other tile that the line crosses the node is a dry cell on the line, near the middle of
+  its stretch there. Major tiles keep their node.
+- A town that is then far from its node gets a road of its own, `road:<tile>`, led like a lane before all
+  lanes. It has class `road` and ends at the nearest road of the tile.
+- Without a town the two major roads that lie most straight ahead run through the node as one.
+- Roads that touch no such tile, nor a neighbour of one, are the same as without major roads.
+
+The way between two nodes is still searched on 64 m cells, so a major road does not lie exactly on the
+drawn line. On 256 km (seed 7) a node lies 28 m from the line in the median and 1047 m at most; a sample
+of 41 roads runs about 480 m from it, 2.9 km at the farthest point. Where fine water leaves no dry way
+between two tiles the road is missing there, as for town roads: 3 of the 447 pairs of that world.
+
+## Major roads
+
+`make world-overview PROJECT=path ARGS="--roads"`, or `write_road_overview(...)`, publishes
+`overview-roads/`: `roads.png` (3 on every pixel a major road passes through, else 0), `roads.json` and
+`roads-preview.png`.
+
+- **One search.** It starts at the nodes of all major tiles at once and spreads over the pixels of the
+  overview, by their real width and height in metres. A pixel costs more on a river, beside the sea or a
+  lake, and on steep land; noise (`roads.major`) makes the ways wander. Sea and lakes, with the symbols
+  of major water, are closed. It goes on over a wrap join.
+- **Links.** Where the areas of two nodes touch, the cheapest way through there links them. A link is
+  left out if a third node is linked to both by cheaper ways.
+- **Curves.** Links that use the same pixels share them. Each piece between two forks is rounded once, and
+  a point moves only if it stays off sea and lakes, so roads that share a way are one line.
+- A node on a water pixel starts at the nearest dry pixel within 3. If there is none, it has no road.
+- `roads.json` gives lines as `[x, y]` pixels from the top left corner of the image. Over a wrap join
+  they go on past the edge.
+
+**Stored once.** The first export that needs the lines, this overview or a region with `--roads`, writes
+`major-roads/major-roads.json`: the lines in world positions and the constants used. Later exports read
+it, under the rules of `countries/` below. The lines depend on `overview_resolution`. Finding them takes
+about a minute on a busy machine, on a 256 km world as on an Earth-sized one.
+
+Known limits: a line knows only the water of the overview; bridges, fords and small lakes are the
+region's work. Major towns on different landmasses are not joined. On an Earth-sized world a pixel is
+39 km high, so the lines are coarse.
+
 ## Countries
 
 `make world-overview PROJECT=path ARGS="--borders"` publishes `overview-borders/`;

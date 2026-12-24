@@ -52,6 +52,17 @@ from pixel_world.globe import (
     globe_diameter,
     view_centres,
 )
+from pixel_world.major_roads import (
+    MajorLine,
+    check_road_overview,
+    followed,
+    major_lines,
+    major_road_metadata,
+    major_roads_record,
+    overview_road_document,
+    overview_roads,
+    stored_major_roads,
+)
 from pixel_world.params import Params
 from pixel_world.png import encode_png, read_png, write_png8, write_png16
 from pixel_world.region_water import (
@@ -196,7 +207,9 @@ def _project_readme(world: WorldDefinition) -> str:
             "with --roads also the roads between towns, the lanes of villages, bridges and fords.\n"
             "`overview-settlements/` shows the major towns of the world, `overview-borders/` its\n"
             "countries. Regional exports with --borders show which country each pixel is in; the\n"
-            "first export with borders stores the countries in `countries/`."
+            "first export with borders stores the countries in `countries/`.\n"
+            "`overview-roads/` shows the major roads of the world; the first export that needs\n"
+            "them stores their lines in `major-roads/`."
         )
     return f"""# World project
 
@@ -250,7 +263,11 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         files[RECORDS_LAYER] = "Settlements whose footprint disc shows in this region."
         files[MASK_LAYER] = "Categorical uint8 settlement footprints, aligned with heightmap.png."
         files[SETTLEMENT_PREVIEW_LAYER] = "Footprints over relief and water; preview only."
-    if "roads" in meta:
+    if "roads" in meta and not regional:
+        files[ROAD_RECORDS_LAYER] = "Major roads of the world: the tiles they join, their lines."
+        files[ROADS_LAYER] = "Categorical uint8 roads, aligned with heightmap.png."
+        files[ROADS_PREVIEW_LAYER] = "Major roads over relief and major water; preview only."
+    elif "roads" in meta:
         files[ROAD_RECORDS_LAYER] = "Roads, bridges and fords that show in this region."
         files[ROADS_LAYER] = "Categorical uint8 roads, aligned with heightmap.png."
         files[ROADS_PREVIEW_LAYER] = "Roads over the settlement preview; preview only."
@@ -376,6 +393,22 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "backbone."
         )
         preview = ""
+    elif "roads" in meta and not regional:
+        shading = (
+            "## Major roads\n\n"
+            "Major roads join neighbouring major towns of the world, or the crossroads of a major\n"
+            "tile without a town. roads.png = 3 where such a road passes through a pixel, else 0;\n"
+            "it is 0 on the sea and on lakes of major water. A pixel is far wider than a road.\n"
+            "roads.json lists every road: a stable id, the two large tiles it joins\n"
+            "(town:<tile> in settlements.json is the town there) and its lines as [x, y] pixel\n"
+            "positions from the top left corner of the image. Roads that share ground each list\n"
+            "it. A road that starts on a water pixel begins at the shore of this image. Lines on\n"
+            "a map that wraps may run past its left or right edge: take x modulo the width.\n"
+            "Other roads exist too: only region exports show them.\n\n"
+            "roads-preview.png is for looking at: major roads dark red, major water blue, major\n"
+            "towns and crossroads white with a dark centre."
+        )
+        preview = ""
     elif "biome" in meta:
         shading = (
             "## Reading this overview\n\n"
@@ -487,18 +520,21 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             f"{SETTLEMENT_PREVIEW_LAYER}: towns red, villages yellow, fortresses violet, discs\n"
             "outlined, centres white."
         )
-    if "roads" in meta:
+    if "roads" in meta and regional:
         legend = ", ".join(f"{code} = {name}" for name, code in ROAD_LEGEND.items())
         shading += (
             "\n\n## Roads\n\n"
             f"{ROADS_LAYER} labels: {legend}. A road is {meta['roads']['width_m']:.0f} m wide,\n"
-            f"a lane {meta['roads']['lane_width_m']:.0f} m.\n"
+            f"a lane {meta['roads']['lane_width_m']:.0f} m, "
+            f"a major road {meta['roads']['major_width_m']:.0f} m.\n"
             "Roads join neighbouring large tiles of the world, from the edge of the footprint of\n"
             "the town or, in a tile without one, from a crossroads. They keep off steep ground,\n"
             "go round lakes and the sea, and cross rivers square to their course: brooks by\n"
             f"a ford, rivers over {meta['roads']['water']['widest_ford_m']:.0f} m wide by a "
             "bridge. Only bridges and fords\ncover water. Lanes lead from villages to the "
-            "nearest road.\n\n"
+            "nearest road.\n"
+            "Major roads (class major) follow the lines that world-overview --roads shows, from\n"
+            "large tile to large tile. A town that lies away from such a line has a road to it.\n\n"
             f"{ROAD_RECORDS_LAYER} lists every road that shows in this region: a stable id, its\n"
             "class, the tiles it joins (town:<tile> in settlements.json is the town there; a lane\n"
             "leads from village:<tile> to the roads of a large tile) and\n"
@@ -839,6 +875,27 @@ def write_settlement_overview(
 
 
 COUNTRIES_AREA = "countries"
+MAJOR_ROADS_AREA = "major-roads"
+
+
+def _check_stored(out: Path, record: CoverageRecord, what: str) -> None:
+    for name, digest in record.artifacts:
+        path = out / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(
+                f"stored {what} are missing or changed: {name} does not match coverage.json"
+            )
+
+
+def _water_overview(definition: WorldDefinition) -> tuple[NDArray, NDArray, dict]:
+    """The overview heights, its water with the symbols of major water, and what was kept."""
+    from pixel_world.overview import generate_overview
+
+    kept = {}
+    pixels = generate_overview(definition, kept=kept)
+    water = kept["category"].copy()
+    draw_major_water(definition, major_water(definition), water)
+    return pixels, water, kept
 
 
 def project_countries(
@@ -860,12 +917,7 @@ def project_countries(
         files = {"countries.json": canonical_json(document), "labels.png": encode_png(labels)}
         _publish(out, project, COUNTRIES_AREA, directory, files)
         return countries
-    for name, digest in record.artifacts:
-        path = out / name
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError(
-                f"stored countries are missing or changed: {name} does not match coverage.json"
-            )
+    _check_stored(out, record, "countries")
     document = json.loads((directory / "countries.json").read_text(encoding="utf-8"))
     return stored_countries(definition, document, read_png(directory / "labels.png")[0])
 
@@ -874,7 +926,7 @@ def write_border_overview(
     out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
 ) -> Path:
     """Publish `overview-borders/` once and index it; other overviews keep their bytes."""
-    from pixel_world.overview import generate_overview, overview_metadata
+    from pixel_world.overview import overview_metadata
     from pixel_world.png import encode_png
 
     check_borders(definition, True)
@@ -889,11 +941,8 @@ def write_border_overview(
     )
     countries = project_countries(out, definition, progress)
     project = load_project(out, expected=definition)  # the countries may be new to the index
-    kept = {}
-    pixels = generate_overview(definition, kept=kept)
+    pixels, water, kept = _water_overview(definition)
     values = border_raster(water_model(definition)[0], countries, kept["carrier"], kept["category"])
-    water = kept["category"].copy()
-    draw_major_water(definition, major_water(definition), water)
     meta = border_metadata(overview_metadata(definition, pixels))
     preview = border_preview(definition, countries, pixels, values, water)
     files = {
@@ -901,6 +950,65 @@ def write_border_overview(
         BORDER_LAYER: encode_png(values),
         BORDER_RECORDS_LAYER: canonical_json(border_document(definition, countries)),
         BORDER_PREVIEW_LAYER: encode_png(preview),
+        "metadata.json": canonical_json(meta),
+        "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
+def project_major_roads(
+    out: Path,
+    definition: WorldDefinition,
+    progress: Callable[[int, int], None] | None = None,
+    overview: tuple[NDArray, NDArray] | None = None,
+) -> list[MajorLine]:
+    """The major roads of a project, stored in `major-roads/` like the countries.
+
+    `overview` spares drawing its heights and water again.
+    """
+    project = load_project(out, expected=definition)
+    record = next((r for r in project.coverage if r.area_id == MAJOR_ROADS_AREA), None)
+    directory = out / MAJOR_ROADS_AREA
+    if record is None:
+        _refuse_existing(project, MAJOR_ROADS_AREA, directory, "major roads are already stored")
+        pixels, water = overview or _water_overview(definition)[:2]
+        lines = major_lines(definition, pixels, water, progress)
+        files = {"major-roads.json": _compact_json(major_roads_record(definition, lines))}
+        _publish(out, project, MAJOR_ROADS_AREA, directory, files)
+        return lines
+    _check_stored(out, record, "major roads")
+    document = json.loads((directory / "major-roads.json").read_text(encoding="utf-8"))
+    return stored_major_roads(definition, document)
+
+
+def write_road_overview(
+    out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
+) -> Path:
+    """Publish `overview-roads/` once and index it; other overviews keep their bytes."""
+    from pixel_world.overview import overview_metadata
+
+    check_road_overview(definition, True)
+    project = load_project(out, expected=definition)
+    area_id = "overview-roads"
+    directory = out / area_id
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
+    pixels, water, _ = _water_overview(definition)
+    lines = project_major_roads(out, definition, progress, (pixels, water))
+    project = load_project(out, expected=definition)  # the lines may be new to the index
+    records, mask, preview = overview_roads(definition, lines, pixels, water)
+    meta = major_road_metadata(overview_metadata(definition, pixels))
+    document = overview_road_document(definition, pixels.shape, records)
+    files = {
+        "heightmap.png": encode_png(pixels),
+        ROADS_LAYER: encode_png(mask),
+        ROAD_RECORDS_LAYER: _compact_json(document),
+        ROADS_PREVIEW_LAYER: encode_png(preview),
         "metadata.json": canonical_json(meta),
         "README.md": _area_readme(definition, meta).encode("utf-8"),
     }
@@ -1129,7 +1237,11 @@ def write_region(
             SETTLEMENT_PREVIEW_LAYER: encode_png(preview),
         }
     if roads:
-        records, mask, preview = region_roads(definition, region, sites, pixels, category, preview)
+        major = followed(definition, project_major_roads(out, definition))
+        project = load_project(out, expected=definition)  # the lines may be new to the index
+        records, mask, preview = region_roads(
+            definition, region, sites, pixels, category, preview, major
+        )
         road_mask = mask
         layers |= {
             ROAD_RECORDS_LAYER: _compact_json(region_road_document(definition, region, records)),
