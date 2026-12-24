@@ -350,6 +350,61 @@ def test_query_crosses_wrapped_and_cube_boundaries_without_changing_ports():
         assert result.max_live_patches <= sphere.mesh.layout.depth
 
 
+def flat_segments(base, feature):
+    """Start and end of each piece of a line in one plane: metres of the map, or the +x face."""
+    points = np.asarray(feature.geometry, dtype=float)
+    if base.world.geometry == "sphere":
+        points = unit(points)
+        points = base.world.radius_m * points[:, 1:] / points[:, :1]
+    elif base.world.boundary == "wrap_x":
+        points[:, 0] = np.unwrap(points[:, 0], period=base.world.width_m)
+    return points[:-1], points[1:]
+
+
+@pytest.mark.parametrize(
+    "definition,windows",
+    [
+        (world(), [("flat", 0.8, 1.8, 1.2, 2.2)]),
+        (world(boundary="wrap_x"), [("flat", 3.8, 1.8, 4.0, 2.2), ("flat", 0.0, 1.8, 0.2, 2.2)]),
+        (world("sphere"), [("+x", 0.8, 0.8, 2.2, 2.2)]),
+    ],
+)
+def test_new_rivers_bend_without_corners_crossings_or_rises(definition, windows):
+    base = backbone(definition, min_river_area_m2=1000)
+    cells = fine.root_cells(base)
+    result = fine.query_water(base, tuple(fine.WaterWindow(*w) for w in windows), cells)
+    inherited = {f.feature_id: f for cell in cells for f in cell.inherited}
+    rivers = [f for f in result.features if f.kind == "river" and len(f.nodes) > 1]
+    lines, sharp, new = [], 0, 0
+    for river in rivers:
+        assert all(a >= b for a, b in zip(river.surface_m[:-1], river.surface_m[1:], strict=True))
+        a, b = flat_segments(base, river)
+        lines.append((a, b))
+        if river.feature_id in inherited:
+            continue
+        taken = 0  # the last points can be those of the world outlet it ends in
+        target = inherited.get(river.downstream_ids[0])
+        if target is not None and target.kind == "world-outlet":
+            taken = len(set(river.nodes) & set(target.nodes))
+        step = (b - a)[: len(a) - taken]
+        step /= np.linalg.norm(step, axis=1)[:, None]
+        new += 1
+        sharp += bool(((step[:-1] * step[1:]).sum(axis=1) < np.cos(np.radians(60))).any())
+    assert new > 20
+    assert sharp <= new / 25  # a river that no curve fits stays straight and square
+    for i, (a, b) in enumerate(lines):
+        for c, d in lines[:i]:
+            r, s, gap = (b - a)[:, None], (d - c)[None], c[None] - a[:, None]
+            across = r[..., 0] * s[..., 1] - r[..., 1] * s[..., 0]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (gap[..., 0] * s[..., 1] - gap[..., 1] * s[..., 0]) / across
+                u = (gap[..., 0] * r[..., 1] - gap[..., 1] * r[..., 0]) / across
+            i_, k = np.nonzero((t > 0) & (t < 1) & (u > 0) & (u < 1))
+            met = a[i_] + t[i_, k][:, None] * (b - a)[i_]
+            ends = np.array((a[0], b[-1], c[0], d[-1]))
+            assert (np.linalg.norm(met[:, None] - ends, axis=2).min(axis=1) < 0.01).all()
+
+
 def test_query_work_limits_fail_before_refinement_and_do_not_expand_upstream(monkeypatch):
     base = backbone()
 
@@ -706,7 +761,9 @@ def test_tributary_interface_uses_the_inherited_carrier_surface():
             assert child.surfaces_m[i] + 1e-9 >= child.surfaces_m[target]
 
 
-def test_locked_corner_profile_takes_precedence_over_a_different_edge_midpoint():
+def test_locked_corner_profile_takes_precedence_over_a_different_edge_midpoint(monkeypatch):
+    # The case was found with straight rivers around it.
+    monkeypatch.setattr(fine, "_curved", lambda *args: args[4:6])
     base = backbone(min_river_area_m2=1)
     parent = next(
         p for p in fine.root_cells(base) if p.address == fine.CellAddress("flat", 0, 0, 1)
@@ -882,8 +939,7 @@ def test_fine_tributary_detours_around_an_overview_anchor():
     assert river_clearance(wide_world(27), points, detoured.geometry) >= clearance
     assert detoured.geometry != direct.geometry
     assert detoured.geometry[0] == direct.geometry[0]
-    assert detoured.geometry[-1] == direct.geometry[-1]
-    assert detoured.downstream_ids == direct.downstream_ids
+    assert detoured.downstream_ids == direct.downstream_ids  # the curves join it at places apart
     assert detoured.area_m2 == direct.area_m2
     assert detoured.surface_m[0] == direct.surface_m[0]
     assert detoured.surface_m[-1] == direct.surface_m[-1]
