@@ -56,10 +56,10 @@ COLOURS = (  # of biome-preview.png, by ID
     (0, 0, 0),  # no sample has ID 6
     (166, 164, 148),
 )
-# Rock: natural slope of at least this, from samples ROCK_STEP_M to each side. A gentler limit
-# over a longer distance (7 degrees, 8 m) is the open alternative; both rules need only these two.
-ROCK_SLOPE_DEG = 15.0
-ROCK_STEP_M = 1
+# Rock: natural slope of at least this, from samples ROCK_STEP_M to each side (16 m apart). Over a
+# metre the fine detail alone decides, and rock comes out as scattered dashes.
+ROCK_SLOPE_DEG = 7.0
+ROCK_STEP_M = 8
 # Wetland reaches this far from fresh water where the climate is as moist as WET_MOISTURE, and
 # further or less far by WETLAND_GAIN_M per unit of climate. Noise of the octaves (lattice spacing
 # in metres, weight) then widens the strip and breaks it off; it never passes WATER_REACH_M.
@@ -729,17 +729,25 @@ def _natural_slope_around(
 ) -> NDArray[np.float64]:
     """Natural slope at single positions, from the samples a region grid would hold around them.
 
-    On a sphere the neighbours lie east and north, not along a region's projected grid.
+    On a sphere the neighbours lie east and north, as in a region anchored at the position, also
+    past a pole.
     """
     step = ROCK_STEP_M
     x = np.stack((first, first - step, first + step, first, first))
     y = np.stack((second, second, second, second - step, second + step))
     outside = np.zeros(x.shape, dtype=bool)
     if world.geometry == "sphere":
-        rise = math.degrees(step / world.radius_m)
-        east = rise / np.cos(np.radians(second))
-        x = np.stack((first, first - east, first + east, first, first))
-        y = np.stack((second, second, second, second + rise, second - rise))
+        lon, lat = np.radians(first), np.radians(second)
+        cos, sin = np.cos(lat), np.sin(lat)
+        up = np.stack((cos * np.cos(lon), cos * np.sin(lon), sin))
+        east = np.stack((-np.sin(lon), np.cos(lon), np.zeros_like(lon)))
+        north = np.stack((-sin * np.cos(lon), -sin * np.sin(lon), cos))
+        angle = step / world.radius_m
+        a, b, c = np.stack(  # each: west, east, north and south of every position
+            [math.cos(angle) * up + math.sin(angle) * to for to in (-east, east, north, -north)], 1
+        )
+        x = np.stack((first, *np.degrees(np.arctan2(b, a))))
+        y = np.stack((second, *np.degrees(np.arctan2(c, np.hypot(a, b)))))
     else:
         outside = (y < 0) | (y >= world.height_m)
         if world.boundary == "wrap_x":
@@ -882,7 +890,8 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
             "legend": {str(code): name for code, name in BIOMES.items()},
             "precedence": ["water", "rock", "snow", "wetland", "tundra", "forest", "grassland"],
             "natural_slope": (
-                "slope of relief and detail before erosion and water carving, not quantized"
+                "slope of relief and detail before erosion and water carving, not quantized, by "
+                "central differences of samples rock_slope_step_metres to each side"
             ),
             "thresholds": {
                 "rock_slope_degrees": ROCK_SLOPE_DEG,

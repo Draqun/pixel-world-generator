@@ -168,15 +168,17 @@ climate simulation, and depends on the world and the position only.
 | ID | Biome | Rule |
 | --- | --- | --- |
 | 0 | water | the physical water category of `water.png` is not dry, exported or not |
-| 4 | rock | natural slope of 15 degrees or more |
+| 4 | rock | natural slope of 7 degrees or more, measured over 16 m |
 | 5 | snow | spheres only: absolute latitude of at least the season's snow line plus the offset |
-| 3 | wetland | moisture 0.6 or more, within the wetland width of lake or river water, natural slope 10 or less |
+| 3 | wetland | moisture 0.6 or more, within the wetland width of lake or river water, natural slope 10 or less (rock, from 7, wins first) |
 | 7 | tundra | spheres only: absolute latitude plus the band offset of at least 56 degrees |
 | 2 | forest | moisture 0.6 or more |
 | 1 | grassland | everything else |
 
-- Natural slope is measured like `slope.png`, but on relief and detail before erosion and water
-  carving, so carved banks are not rock. It is the field the export has already evaluated.
+- Natural slope is that of relief and detail before erosion and water carving, so carved banks are
+  not rock. Unlike `slope.png` it compares heights 8 m to each side (16 m apart): over one metre the
+  fine detail alone would decide, and rock would be scattered dashes. A region generates 8 m of
+  margin for it.
 - The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
   are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
   an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
@@ -197,8 +199,9 @@ climate simulation, and depends on the world and the position only.
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
   it off in others. The same value shapes what water adds to moisture.
 
-Known limit: today's terrain is gentle, so ground of 15 degrees or more is very rare. Rock covers
-almost nothing of a 16 km world and was not found on samples of 4000 km and Earth-sized worlds.
+Known limit: today's terrain is gentle. On overviews of 16 km worlds rock covers 0.04 to 0.27
+percent of the dry land (seeds 42, 7 and 1), up to 8 percent of a single 1 km region. It was not
+found on 256 km, 4000 km and Earth-sized worlds.
 
 ## Biome overview
 
@@ -211,8 +214,9 @@ categories of the overview's own heights, so no water is sampled twice for the d
 - A region pixel whose centre is exactly an anchor has the same height, water, moisture and biome. On
   default flat sizes anchors are whole metres and region pixel centres are half metres, so the
   nearest region pixel is 0.7 m away.
-- Water is backbone water only. Natural slope takes its neighbours on the world lattice; on a sphere
-  they lie east and north, not along a region's projected grid.
+- Water is backbone water only. Natural slope takes its neighbours 8 m away on the world lattice; on
+  a sphere they lie east and north, as in a region anchored at the sample. A region anchored elsewhere
+  measures along its own grid, which can decide a sample close to 7 degrees differently.
 - `biome.png` holds every sample. `biome-preview.png` is presentation only: it draws the symbols of
   major water, shades relief per pixel and, where samples are more than 128 m apart, replaces grass,
   forest, wetland and tundra by the 3 x 3 majority among grass, forest with wetland, and tundra,
@@ -220,7 +224,7 @@ categories of the overview's own heights, so no water is sampled twice for the d
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
 there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land of bounded flat
-and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mostly grassland. Rock does not appear on these overviews. Dryness is visible from about a thousand
+and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mostly grassland. Rock shows on overviews of 16 km worlds only. Dryness is visible from about a thousand
 kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
 fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
 the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within
