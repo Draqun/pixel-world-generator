@@ -13,8 +13,9 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 
-from pixel_world.noise import value_noise
+from pixel_world.noise import value_noise, value_noise_channels
 from pixel_world.overview import geography_field, world_to_overview
+from pixel_world.region_water import region_water_preview
 from pixel_world.seeds import step_rng
 from pixel_world.settlements import TOWN, Settlement, Sites, _geography, major_tiles
 from pixel_world.world import WorldDefinition
@@ -25,8 +26,8 @@ BORDER_LAYER = "borders.png"
 BORDER_RECORDS_LAYER = "borders.json"
 BORDER_PREVIEW_LAYER = "borders-preview.png"
 
-CAPITALS_STREAM, TERRAIN_STREAM, SIZES_STREAM = (
-    f"borders.{name}" for name in ("capitals", "terrain", "sizes")
+CAPITALS_STREAM, TERRAIN_STREAM, SIZES_STREAM, LINE_STREAM = (
+    f"borders.{name}" for name in ("capitals", "terrain", "sizes", "line")
 )
 LAND_PER_COUNTRY_KM2 = 500.0  # countries = sqrt(land / this)
 CAPITAL_SHARE = 0.6  # above two, at most this share of the major towns become capitals
@@ -41,6 +42,10 @@ BASIN_SHARE, BASIN_CELLS = 60, 6  # a large tributary drains this share of the l
 SPEED_SPREAD = 0.45  # a country's speed is exp(uniform(-this, this))
 TIDY_PASSES = 3
 CORNER_ROUNDS = 6  # of averaging the corner weights that draw the line
+# The wiggle bends the line: noise from WIGGLE_CELLS backbone cells, halving down to WIGGLE_MIN_M.
+WIGGLE_CELLS, WIGGLE_MIN_M = 4, 200.0
+WIGGLE_SHARE = 0.22  # amplitude per wavelength, at most per axis
+WIGGLE_RAMP = 4  # mesh edges from a river stretch or a capital until the wiggle is full
 
 
 def check_borders(world: WorldDefinition, borders: bool) -> None:
@@ -69,6 +74,7 @@ class Graph:
     pairs: NDArray[np.int64]  # (edges, 2): triangles that share an edge
     cost: NDArray[np.float64]  # to cross that edge
     river_m: NDArray[np.float64]  # width of the backbone river on that edge, or 0
+    channel: NDArray[np.bool_]  # a river shows on that edge: not a path through a lake
     period_m: float | None  # of x on a wrapped world
 
     def neighbours(self) -> list[list[tuple[int, float, float]]]:
@@ -114,6 +120,13 @@ def _sub_basins(base: WorldBackbone) -> NDArray[np.int64]:
     return basin
 
 
+def _cell_m(base: WorldBackbone) -> float:
+    world, layout = base.world, base.mesh.layout
+    if world.geometry == "sphere":
+        return math.pi / 2 * world.radius_m / layout.columns
+    return max(world.width_m / layout.columns, world.height_m / layout.rows)
+
+
 def backbone_graph(base: WorldBackbone) -> Graph:
     """The mesh triangles as a graph; the cost of an edge does not depend on the direction."""
     world, mesh = base.world, base.mesh
@@ -125,12 +138,11 @@ def backbone_graph(base: WorldBackbone) -> Graph:
         x, y, z = centres.T
         first, second = np.rad2deg(np.arctan2(y, x)), np.rad2deg(np.arctan2(z, np.hypot(x, y)))
         centres = centres * world.radius_m
-        cell_m = math.pi / 2 * world.radius_m / mesh.layout.columns
     else:
         centres = centres[:, :2]
         first = centres[:, 0] % world.width_m if period else centres[:, 0]
         second = centres[:, 1]
-        cell_m = max(world.width_m / mesh.layout.columns, world.height_m / mesh.layout.rows)
+    cell_m = _cell_m(base)
     field = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
     height = world.height_min_m + field * world.height_range_m
     cell = np.arange(len(centres)) // 8
@@ -170,7 +182,8 @@ def backbone_graph(base: WorldBackbone) -> Graph:
     sea = base.drainage.sea[cell]
     cost = np.where(sea[a] | sea[b], cost * SEA_FACTOR, cost)
     area = np.repeat(mesh.areas_m2 / 8e6, 8)
-    return Graph(centres, edges, area, sea, pairs, cost, river, period)
+    channel = (river > 0) & ~base.drainage.lake[cell[a]]
+    return Graph(centres, edges, area, sea, pairs, cost, river, channel, period)
 
 
 def triangle_of(base: WorldBackbone, carrier: NDArray) -> NDArray[np.int64]:
@@ -315,7 +328,7 @@ def corner_weights(
         weights = 0.5 * weights + 0.5 * total / np.maximum(degree, 1)
 
     a, b = graph.pairs.T
-    stretch = (label[a] != label[b]) & (graph.river_m > 0)
+    stretch = (label[a] != label[b]) & graph.channel
     on = np.zeros_like(weights)
     for end in (u, v):
         for side in (a, b):
@@ -336,27 +349,81 @@ def corner_weights(
     return weights
 
 
-def country_at(base: WorldBackbone, countries: "Countries", carrier: NDArray) -> NDArray[np.uint8]:
-    """The country value at carrier points of shape (n, 2 or 3): a function of position alone."""
+def wiggle_room(
+    triangles: NDArray, graph: Graph, label: NDArray, sources: list[int]
+) -> NDArray[np.float32]:
+    """Per mesh corner, from 0 to 1 how much of the wiggle it takes.
+
+    None on a river stretch of a border and on a capital's triangle, all of it WIGGLE_RAMP edges
+    away. The slow rise keeps the wiggle from carrying a position over its river.
+    """
+    a, b = graph.pairs.T
+    hops = np.full(int(triangles.max()) + 1, WIGGLE_RAMP)
+    hops[graph.edges[(label[a] != label[b]) & graph.channel].ravel()] = 0
+    hops[triangles[np.asarray(sources, dtype=np.int64)].ravel()] = 0
+    u, v = graph.edges.T
+    for step in range(1, WIGGLE_RAMP):
+        near = hops == step - 1
+        for from_, to in ((u, v), (v, u)):
+            reached = to[near[from_]]
+            hops[reached] = np.minimum(hops[reached], step)
+    return (hops / WIGGLE_RAMP).astype(np.float32)
+
+
+def _corners(base: WorldBackbone, points: NDArray) -> tuple[NDArray, NDArray]:
+    """The three mesh corners around each carrier point and their barycentric weights."""
     triangles = base.mesh.triangles
     centre, ring = triangles[::8, 0], triangles[:, 1].reshape(-1, 8)
+    _, cell, local = base.displacement._cells(points)
+    x, y = local.T
+    across, along = np.abs(x), np.abs(y)
+    # The centre, the middle of an edge and a corner of the cell.
+    corner = np.where(y >= 0, np.where(x >= 0, 4, 6), np.where(x >= 0, 2, 0))
+    middle = np.where(across >= along, np.where(x >= 0, 3, 7), np.where(y >= 0, 5, 1))
+    vertices = np.stack((centre[cell], ring[cell, middle], ring[cell, corner]), axis=1)
+    shares = (1 - np.maximum(across, along), np.abs(across - along), np.minimum(across, along))
+    return vertices, np.stack(shares, axis=1)
+
+
+def wiggle(base: WorldBackbone, countries: "Countries", points: NDArray) -> NDArray[np.float64]:
+    """Carrier points moved by the extra noise that bends the line; a function of position."""
+    world = base.world
+    radius = world.radius_m if world.geometry == "sphere" else None
+    lengths = [WIGGLE_CELLS * _cell_m(base)]
+    while lengths[-1] / 2 >= WIGGLE_MIN_M:
+        lengths.append(lengths[-1] / 2)
+    salts = step_rng(world.seed, LINE_STREAM).integers(0, 2**64, len(lengths), dtype=np.uint64)
+    for length, salt in zip(lengths, salts, strict=True):
+        vertices, shares = _corners(base, points)
+        room = (countries.free[vertices] * shares).sum(axis=1)
+        period = None
+        if world.boundary == "wrap_x":  # a whole number of lattice cells around the world
+            period = max(2, round(world.width_m / length))
+            length = min(length, world.width_m / 2)
+        reach = (WIGGLE_SHARE * length * room**2)[:, None]
+        if radius:
+            coordinates = tuple(points.T * (radius / length))
+            move = np.stack(value_noise_channels(coordinates, salt, None, 3), axis=1)
+            move -= (move * points).sum(axis=1)[:, None] * points
+            points = points + reach / radius * move
+            points = points / np.sqrt((points * points).sum(axis=1))[:, None]
+        else:
+            x, y = points[:, 0], points[:, 1]
+            across = x / world.width_m * period if period else x / length
+            move = value_noise_channels((across, y / length), salt, period, 2)
+            points = points + reach * np.stack(move, axis=1)
+            if period:
+                points[:, 0] %= world.width_m
+    return points
+
+
+def country_at(base: WorldBackbone, countries: "Countries", carrier: NDArray) -> NDArray[np.uint8]:
+    """The country value at carrier points of shape (n, 2 or 3): a function of position alone."""
     result = np.empty(len(carrier), dtype=np.uint8)
     for start in range(0, len(carrier), 1 << 16):
-        points = carrier[start : start + (1 << 16)]
-        _, cell, local = base.displacement._cells(points)
-        x, y = local.T
-        across, along = np.abs(x), np.abs(y)
-        # Barycentric weights of the centre, the middle of an edge and a corner of the cell.
-        corner = np.where(y >= 0, np.where(x >= 0, 4, 6), np.where(x >= 0, 2, 0))
-        middle = np.where(across >= along, np.where(x >= 0, 3, 7), np.where(y >= 0, 5, 1))
-        mixed = sum(
-            share[:, None] * countries.weights[vertex]
-            for vertex, share in (
-                (centre[cell], 1 - np.maximum(across, along)),
-                (ring[cell, middle], np.abs(across - along)),
-                (ring[cell, corner], np.minimum(across, along)),
-            )
-        )
+        points = wiggle(base, countries, carrier[start : start + (1 << 16)])
+        vertices, shares = _corners(base, points)
+        mixed = sum(shares[:, i, None] * countries.weights[vertices[:, i]] for i in range(3))
         own = countries.labels[triangle_of(base, points)]
         mixed[np.arange(len(points)), own] += 1e-6  # a tie goes to the triangle's own country
         result[start : start + len(points)] = mixed.argmax(axis=1)
@@ -372,6 +439,7 @@ class Countries:
     neighbours: tuple[tuple[str, ...], ...]
     labels: NDArray[np.uint8]  # per mesh triangle: a value, or 0 where there is no country
     weights: NDArray[np.float32]  # per mesh corner and value, as of `corner_weights`
+    free: NDArray[np.float32]  # per mesh corner, as of `wiggle_room`
 
 
 def land_neighbours(base: WorldBackbone, countries: Countries) -> set[tuple[int, int]]:
@@ -380,6 +448,7 @@ def land_neighbours(base: WorldBackbone, countries: Countries) -> set[tuple[int,
     Triangle labels would miss borders: the line leaves them and coasts cut through them.
     """
     world, moved = base.world, base.displacement
+    sea = _geography(world).sea  # the sea the maps draw, not the raw ground below sea level
     steps = 4  # per triangle edge
     spot = [(i, j) for i in range(steps + 1) for j in range(steps + 1 - i)]
     share = np.array([(i, j, steps - i - j) for i, j in spot]) / steps
@@ -398,10 +467,9 @@ def land_neighbours(base: WorldBackbone, countries: Countries) -> set[tuple[int,
         first, second = moved.positions(points)
         if world.boundary == "wrap_x":
             first = first % world.width_m
-        field = geography_field(world, first, second, step_rng(world.seed, "world.geography"))
-        dry = world.height_min_m + field * world.height_range_m > world.sea_level_m
-        value = country_at(base, countries, moved.carrier(first, second))
-        value = np.where(dry, value, 0).reshape(len(corners), len(spot))
+        carrier = moved.carrier(first, second)
+        value = np.where(sea.contain(carrier), 0, country_at(base, countries, carrier))
+        value = value.reshape(len(corners), len(spot))
         a, b = value[:, near[:, 0]], value[:, near[:, 1]]
         meet = (a != b) & (a > 0) & (b > 0)
         low, high = np.minimum(a, b)[meet], np.maximum(a, b)[meet]
@@ -423,14 +491,8 @@ def world_countries(
     graph = backbone_graph(base)
     neighbours = graph.neighbours()
 
-    def triangles(points: list[NDArray]) -> NDArray[np.int64]:
-        moved = base.displacement
-        if not points:
-            return np.empty(0, dtype=np.int64)
-        return triangle_of(base, moved.carrier(*moved.positions(np.stack(points))))
-
     tiles = [tile for tile in major_tiles(geo) if sites.box_centre(TOWN, tile) is not None]
-    centres = triangles([sites.box_centre(TOWN, tile) for tile in tiles])
+    centres = _triangles_at(base, [sites.box_centre(TOWN, tile) for tile in tiles])
     land = ~graph.sea
     land[centres] = True  # a town stands on land, though its triangle's cell may be sea
     part = _landmasses(neighbours, land.tolist())
@@ -440,7 +502,7 @@ def world_countries(
         town = sites.at(TOWN, tiles[i])
         if town is None:
             return False
-        source = int(triangles([town.point])[0])
+        source = int(_triangles_at(base, [town.point])[0])
         own = set(base.mesh.triangles[source].tolist())
         if own & corners:
             return False
@@ -462,14 +524,80 @@ def world_countries(
     spread = step_rng(world.seed, SIZES_STREAM).uniform(-SPEED_SPREAD, SPEED_SPREAD, len(towns))
     labels = grow(neighbours, sources, np.exp(spread).tolist())
     labels = tidy(neighbours, labels, set(sources)).astype(np.uint8)
-    ids = tuple(f"country:{town.tile_id}" for town in towns)
-    weights = corner_weights(base.mesh.triangles, graph, labels, sources)
-    countries = Countries(ids, tuple(towns), (), labels, weights)
+    countries = _lined(base, graph, towns, sources, labels)
+    ids = countries.ids
     near = [[] for _ in ids]
     for first, second in sorted(land_neighbours(base, countries)):
         near[first - 1].append(ids[second - 1])
         near[second - 1].append(ids[first - 1])
     return replace(countries, neighbours=tuple(tuple(sorted(row)) for row in near))
+
+
+def _triangles_at(base: WorldBackbone, points: list[NDArray]) -> NDArray[np.int64]:
+    """The mesh triangle of each settlement point."""
+    if not points:
+        return np.empty(0, dtype=np.int64)
+    moved = base.displacement
+    return triangle_of(base, moved.carrier(*moved.positions(np.stack(points))))
+
+
+def _lined(
+    base: WorldBackbone,
+    graph: Graph,
+    towns: list[Settlement],
+    sources: list[int],
+    labels: NDArray[np.uint8],
+) -> Countries:
+    """Countries with their line, without neighbours; capitals are in ID order."""
+    ids = tuple(f"country:{town.tile_id}" for town in towns)
+    weights = corner_weights(base.mesh.triangles, graph, labels, sources)
+    free = wiggle_room(base.mesh.triangles, graph, labels, sources)
+    return Countries(ids, tuple(towns), (), labels, weights, free)
+
+
+def countries_record(world: WorldDefinition, countries: Countries) -> tuple[dict, NDArray]:
+    """What a project stores: the document and the labels, eight triangles a row."""
+    document = {
+        "format": "world-countries-v1",
+        "world_id": world.world_id,
+        "generator_version": world.generator_version,
+        "settings": border_metadata({"omitted_layers": []})["borders"],
+        "countries": [
+            {
+                "capital": {
+                    "tile_id": town.tile_id,
+                    "major": town.major,
+                    "point": town.point.tolist(),
+                    "first": town.first,
+                    "second": town.second,
+                    "coast": town.coast,
+                    "fresh_water_m": town.fresh_water_m,
+                },
+                "neighbours": list(near),
+            }
+            for town, near in zip(countries.capitals, countries.neighbours, strict=True)
+        ],
+    }
+    return document, countries.labels.reshape(-1, 8)
+
+
+def stored_countries(world: WorldDefinition, document: dict, labels: NDArray) -> Countries:
+    """The countries of a stored record; fails if it belongs to another world or algorithm."""
+    expected = countries_record(world, Countries((), (), (), np.empty(0, np.uint8), None, None))[0]
+    for name in ("format", "world_id", "generator_version", "settings"):
+        if document.get(name) != expected[name]:
+            raise ValueError(f"stored countries do not match this world: {name} differs")
+    base = _geography(world).base
+    rows = document["countries"]
+    if labels.shape != (len(base.mesh.triangles) // 8, 8) or labels.max(initial=0) > len(rows):
+        raise ValueError("stored countries do not match this world: labels differ")
+    towns = [
+        Settlement(TOWN, **(row["capital"] | {"point": np.array(row["capital"]["point"])}))
+        for row in rows
+    ]
+    sources = _triangles_at(base, [town.point for town in towns]).tolist()
+    found = _lined(base, backbone_graph(base), towns, sources, labels.ravel())
+    return replace(found, neighbours=tuple(tuple(row["neighbours"]) for row in rows))
 
 
 def border_raster(
@@ -510,7 +638,7 @@ def border_metadata(metadata: dict) -> dict:
             "layer": BORDER_LAYER,
             "records": BORDER_RECORDS_LAYER,
             "values": "uint8; 0 sea or no country, else the value of a country in borders.json",
-            "streams": [CAPITALS_STREAM, TERRAIN_STREAM, SIZES_STREAM],
+            "streams": [CAPITALS_STREAM, TERRAIN_STREAM, SIZES_STREAM, LINE_STREAM],
             "land_per_country_km2": LAND_PER_COUNTRY_KM2,
             "max_capital_share": CAPITAL_SHARE,
             "climb_m": CLIMB_M,
@@ -523,6 +651,8 @@ def border_metadata(metadata: dict) -> dict:
             "speed_spread": SPEED_SPREAD,
             "tidy_passes": TIDY_PASSES,
             "corner_rounds": CORNER_ROUNDS,
+            "wiggle_cells_min_m": [WIGGLE_CELLS, WIGGLE_MIN_M],
+            "wiggle_share_ramp": [WIGGLE_SHARE, WIGGLE_RAMP],
         },
     }
 
@@ -541,15 +671,10 @@ _PALETTE = (
 _LINE, _MARKER = (90, 20, 20), ((4, (255, 255, 255)), (2.5, (30, 30, 30)))
 
 
-def border_preview(
-    world: WorldDefinition,
-    countries: Countries,
-    pixels: NDArray[np.uint16],
-    values: NDArray[np.uint8],
-    water: NDArray[np.uint8],
-) -> NDArray[np.uint8]:
-    """Countries tinted over relief and water, their borders dark and their capitals marked."""
-    image = overview_water_preview(pixels, water)
+def _tint(
+    countries: Countries, image: NDArray, values: NDArray, water: NDArray, wraps: bool
+) -> NDArray[np.bool_]:
+    """Tint the dry land of `image` by country, in place; returns the border pixels."""
     colours = []
     for near in countries.neighbours:
         taken = {
@@ -567,10 +692,23 @@ def border_preview(
     for axis in (0, 1):
         other = np.roll(values, 1, axis)
         differ = (values != other) & (values > 0) & (other > 0)
-        if axis == 0 or not (world.geometry == "sphere" or world.boundary == "wrap_x"):
+        if axis == 0 or not wraps:
             differ[(slice(None),) * axis + (0,)] = False
         line |= differ
-    image[line] = _LINE
+    return line
+
+
+def border_preview(
+    world: WorldDefinition,
+    countries: Countries,
+    pixels: NDArray[np.uint16],
+    values: NDArray[np.uint8],
+    water: NDArray[np.uint8],
+) -> NDArray[np.uint8]:
+    """Countries tinted over relief and water, their borders dark and their capitals marked."""
+    image = overview_water_preview(pixels, water)
+    wraps = world.geometry == "sphere" or world.boundary == "wrap_x"
+    image[_tint(countries, image, values, water, wraps)] = _LINE
     down, right = np.mgrid[-4:5, -4:5]
     for town in countries.capitals:
         x, y = world_to_overview(world, town.first, town.second)
@@ -579,4 +717,19 @@ def border_preview(
             rows = np.clip(int(y) + down[disc], 0, values.shape[0] - 1)
             columns = np.clip(int(x) + right[disc], 0, values.shape[1] - 1)
             image[rows, columns] = colour
+    return image
+
+
+def region_border_preview(
+    countries: Countries,
+    pixels: NDArray[np.uint16],
+    values: NDArray[np.uint8],
+    category: NDArray[np.uint8],
+) -> NDArray[np.uint8]:
+    """Countries tinted over the region's relief and water, their borders dark and 3 m wide."""
+    image = region_water_preview(pixels, category)
+    line = _tint(countries, image, values, category, False)
+    wide = np.pad(line, 1)
+    line = wide[1:-1, 1:-1] | wide[:-2, 1:-1] | wide[1:-1, 2:]
+    image[line & (values > 0)] = _LINE
     return image

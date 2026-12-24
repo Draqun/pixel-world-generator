@@ -335,9 +335,9 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit borders, and biomes, settlements
-and roads unless you ask for them ([biome layers](#biome-layers), [settlements](#settlements),
-[roads](#roads));
+There is no per-region normalization. These exports omit biomes, settlements, roads and
+borders unless you ask for them ([biome layers](#biome-layers), [settlements](#settlements),
+[roads](#roads), [countries](#countries));
 worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
 Regional edges are not ocean outlets.
 
@@ -674,12 +674,20 @@ make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024
 `world-overview --borders`, for worlds with hydrology, writes `overview-borders/` with
 `heightmap.png`, `borders.png` (0 on the sea, else a country value), `borders.json` (value,
 capital and neighbours of every country) and `borders-preview.png`; other overviews keep their bytes.
-It cannot be combined with `--biomes` or `--water major`. Capitals are major towns. It searches
-fine water once per capital, so large worlds take minutes. Regional exports have no borders yet.
+It cannot be combined with `--biomes`, `--settlements` or `--water major`. Capitals are major towns.
+
+`region-export --borders` adds `borders.png`, `borders.json` and `borders-preview.png` to a region;
+its other rasters do not change. A position has the same country in every export.
+
+The first export with borders, of either kind, stores the countries in the project's `countries/`
+and indexes them in `coverage.json`; later exports read them. It searches fine water once per
+capital, so on large worlds it takes minutes (about 10 on an Earth-sized one). A stored file that
+was changed or belongs to another world is refused, never replaced.
 How countries are chosen: [countries](docs/world-hydrology.md#countries).
 
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--borders"
+make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --borders"
 ```
 
 #### Globe
@@ -795,6 +803,5 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and regional exports have no borders. For the countries of the whole world see
-[countries](#countries). For towns, villages and fortresses see [settlements](#settlements), for the
-roads between towns [roads](#roads).
+ocean flooding. For countries and their borders see [countries](#countries), for towns, villages and
+fortresses see [settlements](#settlements), for the roads between towns [roads](#roads).

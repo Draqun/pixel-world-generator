@@ -348,6 +348,7 @@ def test_readme_overview_water_examples_run(tmp_path):
         make("world-overview", variant)
     areas = [record.area_id for record in load_project(path).coverage]
     assert areas == [
+        "countries",
         "overview",
         "overview-biomes-spring",
         "overview-borders",
@@ -435,13 +436,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "b253899d56afa5dc47cef7738c4d240a7f713c40090b6ee636549b552943b70c"
+        "3446c2c95b9081d9d6512a0db4710b988b5ce588b3b4b6bfa1a6442645c327dc"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "d60a23ee575170c02bba9bebae76c3495ca256feb5a8d46d709cf8221ed839bc"
+    assert digest.hexdigest() == "b939dc05e4c40fe0129f34619966521e5e4a497e1e64beddb86733ac4f3a47fa"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])

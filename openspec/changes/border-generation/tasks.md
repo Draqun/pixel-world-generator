@@ -16,8 +16,8 @@ Owner sees: whole-world country maps of a 256 km and an Earth-sized world, seeds
 
 Owner sees: close-ups along a river and across open land, beside the overview of the same place.
 
-- [ ] 2.1 Add the wiggle; verify two different countries 2 m to each side of every river stretch, capitals unchanged, no detached piece larger than a few pixels, and continuity at wrap and cube seams.
-- [ ] 2.2 Store the countries in the project on first need and add `region-export --borders`; verify identical bytes with and without the stored file, identical overlapping and adjoining regions, agreement with overview pixels, unchanged bytes without the switch and repeat hashes; report time and memory for a 1 km region, the largest one.
+- [x] 2.1 Add the wiggle; verify two different countries 2 m to each side of every river stretch, capitals unchanged, no detached piece larger than a few pixels, and continuity at wrap and cube seams.
+- [x] 2.2 Store the countries in the project on first need and add `region-export --borders`; verify identical bytes with and without the stored file, identical overlapping and adjoining regions, agreement with overview pixels, unchanged bytes without the switch and repeat hashes; report time and memory for a 1 km region, the largest one.
 
 ## 3. Countries of settlements
 

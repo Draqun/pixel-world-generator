@@ -451,9 +451,10 @@ left corner of the export, so a pixel is their whole part.
 
 ## Countries
 
-`make world-overview PROJECT=path ARGS="--borders"` publishes `overview-borders/`. Countries depend on
-the world alone. They are built once from the water backbone, whose mesh has eight triangles per
-cell.
+`make world-overview PROJECT=path ARGS="--borders"` publishes `overview-borders/`;
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --borders"`, or `write_region(..., borders=True)`,
+adds `borders.png`, `borders.json` and `borders-preview.png` to a region. Countries depend on the
+world alone. They are built from the water backbone, whose mesh has eight triangles per cell.
 
 - **Capitals** are major towns: the major tile of each block, as under
   [regional settlements](#regional-settlements). Their number is
@@ -471,15 +472,28 @@ cell.
 - **The line.** Triangle labels alone give stairs. Each mesh corner holds the share of every country
   around it, averaged with its neighbours six times; a position takes the country with the largest
   weight, interpolated between the corners of its triangle, at the displaced position water is read
-  at. Where a border runs along a backbone river the line is the river course.
+  at. Where a border runs along a backbone river outside a lake, the line is the river course.
+- **The wiggle.** Before the weights are read, the position is moved by noise (`borders.line`): octaves
+  from 4 backbone cells halving down to 200 m, each at most 0.22 of its wavelength per axis. It is
+  zero on river stretches of borders and on capitals' triangles and rises to full over 4 mesh edges,
+  so it never carries the line over its river.
 - `borders.png` is 0 on the sea and elsewhere the `value` in `borders.json`; lakes and rivers belong
-  to a country. `neighbours` are countries whose line meets on land, sampled four times per triangle
-  edge, so a contact shorter than that may be missed.
+  to a country. `neighbours` are countries whose line meets outside the sea, on land or across a lake or
+  river. It is found by sampling every mesh triangle at a quarter of its edge. A contact shorter than
+  that can be missing from `neighbours` although the map draws it: about 500 m on a 256 km world,
+  8 km on a 4,000 km one and 20 km on an Earth-sized one.
 
-All constants are in `metadata.json`. Known limits: the line is as coarse as the backbone and has no
-detail below it, so it will look smooth in a one-metre region; capitals chosen farthest apart often
-sit near coasts and world edges; setting up takes a fine-water search per capital (about 10 s each on
-an Earth-sized world on a busy machine).
+**Stored once.** The first export with borders writes `countries/countries.json` (capitals,
+neighbours, the constants used) and `countries/labels.png` (one country value per mesh triangle) and
+indexes both in `coverage.json`. Later exports read them and rebuild the line from them, so the bytes
+are the same whichever export came first. A file that does not match its hash, or records another
+world, generator version or constants, stops the export. Older projects have no `countries/` and get
+it on their first export with borders.
+
+All constants are in `metadata.json`. Known limits: below about 200 m the line is smooth in a
+one-metre region; capitals chosen farthest apart often sit near coasts and world edges; the first
+export takes a fine-water search per capital (about 10 s each on an Earth-sized world on a busy
+machine).
 
 ## Globe picture
 
