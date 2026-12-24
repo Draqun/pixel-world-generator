@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, Select, Static
+from textual.widgets import Button, Input, Select, Static
 
 from pixel_world.interactive import WorldApp
 
@@ -37,6 +37,8 @@ def test_invalid_and_overwrite_require_confirmation(tmp_path: Path, existing: st
         app = WorldApp()
         async with app.run_test(size=(120, 50)) as pilot:
             app.query_one("#out", Input).value = str(tmp_path)
+            # A button ignores clicks while its press effect lasts, 0.2 s by default.
+            app.query_one("#generate", Button).active_effect_duration = 0
             await pilot.click("#generate")
             await pilot.pause()
             assert not list(tmp_path.iterdir())
