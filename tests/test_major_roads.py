@@ -139,6 +139,8 @@ def test_overview_export(tmp_path, box_nodes) -> None:
     meta = json.loads(files["metadata.json"])
     assert "roads" not in meta["omitted_layers"]
     assert meta["roads"]["legend"] == {"none": 0, "major": 3}
+    joined = {end for r in json.loads(files["roads.json"])["roads"] for end in (r["from"], r["to"])}
+    assert meta["roads"]["major_tiles_without_a_line"] == 16 - len(joined)
 
     project = tmp_path / "first"
     run("world-overview", "--project", str(project), "--water", "major")
@@ -168,8 +170,16 @@ def test_overview_export(tmp_path, box_nodes) -> None:
         major_roads.stored_major_roads(_world(), stored)
     path = project / "major-roads" / "major-roads.json"
     path.write_bytes(path.read_bytes() + b" ")
-    with pytest.raises(ValueError, match="stored major roads"):
+    with pytest.raises(ValueError, match="stored major roads .* delete major-roads/ and its entry"):
         project_major_roads(project, world)
+    # What the message says repairs it.
+    path.unlink()
+    path.parent.rmdir()
+    index = json.loads((project / "coverage.json").read_text())
+    index["areas"] = [area for area in index["areas"] if area["area_id"] != "major-roads"]
+    (project / "coverage.json").write_text(json.dumps(index))
+    project_major_roads(project, world)
+    assert path.read_bytes() == files["major-roads.json"]
 
 
 WIDE = sized("flat", 64_000.0, 1)  # 8 x 4 tiles

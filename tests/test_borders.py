@@ -394,7 +394,8 @@ def test_region_exports_share_the_stored_countries(tmp_path) -> None:
     args = ["region-export", "--x", "0", "--y", "0", "--width", "64", "--height", "64", "--borders"]
     stored = (first / "countries" / "countries.json").read_bytes()
     (first / "countries" / "countries.json").write_bytes(stored + b" ")
-    assert "stored countries" in run(*args, "--project", str(first), ok=False)
+    refused = run(*args, "--project", str(first), ok=False)
+    assert "stored countries" in refused and "delete countries/" in refused
     foreign = load_project(other).definition
     with pytest.raises(ValueError, match="world_id"):
         borders.stored_countries(foreign, json.loads(stored), np.zeros((1, 8), dtype=np.uint8))

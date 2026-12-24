@@ -71,7 +71,9 @@ Natural shapes come from five rules:
 - **Lake in the way:** the stretch is routed again on an 8 m grid around the water.
 - **River:** where the line crosses it, the road bends to cross at a right angle. A river up to 2 m
   wide is a **ford**. A wider one gets a straight **bridge** from bank to bank plus 3 m each side.
-- Deck length limit: 80 m. Channels are at most 64 m wide, so every river can be crossed.
+- Deck length limit: 100 m. Channels are at most 64 m wide, but the bent land widens some.
+- Less than 120 m below a source, a second search with a price on the ground upstream of it looks for a
+  ford. The road takes it unless the way round the source is shorter.
 - Crossing places are fixed by the river, at most 6 m apart on the ground, so roads share them. The price
   prefers narrow ones, and it keeps a road that crosses twice to one bank.
 - No bridge stands within 20 m of a river join; the road moves along the river.

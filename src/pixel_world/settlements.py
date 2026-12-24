@@ -282,7 +282,7 @@ class _Tiling:
     river_tiles: NDArray[np.int64]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Geography:
     """What choosing sites reads of a world's backbone, built once per world."""
 
@@ -845,6 +845,7 @@ def region_settlements(
     return records, mask, preview
 
 
+@lru_cache(maxsize=1)
 def major_tiles(geo: _Geography) -> list[tuple[int, int, int]]:
     """The major tile of every block that has one, from backbone data only."""
     lattice, size = geo.lattice, geo.lattice.block

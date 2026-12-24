@@ -430,11 +430,14 @@ anew, from 64 m before it to 64 m after it; stretches less than 192 m apart are 
 
 - The cheapest way is searched on bent cells of about 8 m, up to 300 m around, where all water is closed.
 - The only ways over are straight decks square to a river's own course, at places at most 6 m apart
-  on the ground. They are fixed by the river and not by the road. Every fourth is preferred and the others
+  on the ground. They are counted along the river from its start, not from the road. Every fourth is preferred and the others
   cost as much as 30 m more, so roads near each other share one or cross well apart. A deck rests 3 m on
-  both banks, is at most 80 m long, and keeps 20 m off a place where rivers join.
+  both banks, is at most 100 m long, and keeps 20 m off a place where rivers join.
 - A deck costs as much as 60 m of level road (a ford 15 m) and 7 m for each metre of water, so a road goes
   some way round for a narrow place. A river up to 2 m wide has a ford, any other a bridge.
+- Where the line of a road meets a river less than 120 m from its source, the way is searched once more
+  with 10 more for each metre across the 120 m of ground upstream of the source, so that a ford costs
+  less than the way round the source. The road takes this second way only if it is not the longer one.
 - Lakes and the sea are never crossed. Where no way is found the road has a gap: its line is split there
   and `gaps` holds the place, in world coordinates.
 
@@ -506,7 +509,9 @@ about a minute on a busy machine, on a 256 km world as on an Earth-sized one.
 
 Known limits: a line knows only the water of the overview; bridges, fords and small lakes are the
 region's work. Major towns on different landmasses are not joined. On an Earth-sized world a pixel is
-39 km high, so the lines are coarse.
+39 km high, so the lines are coarse. With `overview_resolution` below 64 some major towns share a pixel
+or lie more than 3 pixels from a dry one, and get no line. `major_tiles_without_a_line` under `roads` in
+`metadata.json` counts all major tiles that no line reaches, islands too.
 
 ## Countries
 
@@ -546,8 +551,9 @@ world alone. They are built from the water backbone, whose mesh has eight triang
 neighbours, the constants used) and `countries/labels.png` (one country value per mesh triangle) and
 indexes both in `coverage.json`. Later exports read them and rebuild the line from them, so the bytes
 are the same whichever export came first. A file that does not match its hash, or records another
-world, generator version or constants, stops the export. Older projects have no `countries/` and get
-it on their first export with borders.
+world, generator version or constants, stops the export. To repair a damaged file, restore it, or delete
+`countries/` and its entry in `coverage.json`: the next export that needs it stores the same again. Older
+projects have no `countries/` and get it on their first export with borders.
 
 **Settlements.** A region export with `--settlements --borders` adds `settlements` to its
 `borders.json`, sorted by `id`: the `id` of every record of `settlements.json` and the `country` at
@@ -847,8 +853,8 @@ weight of a lake is `(1 - s) / s`, where `s` rises smoothly from 0 at 4 m to 1 a
 nearest shore. The mean changes smoothly, so no crease shows halfway between two lakes; up to 0.39.0
 the nearest water alone decided there. A lake with several sharp inner corners can still show a faint
 crease of its own, where two parts of its shore are equally near. Raised ground keeps the finest detail of the terrain and slopes
-down to a river over the last 24 m beside it. The bed of a lake starts just below the surface at the
-shore and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
+down to a river over the last 24 m beside it. The bed of a lake starts just below its own surface
+at the shore, also beside a higher lake, and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
 
 ## Determinism and resource limits
 

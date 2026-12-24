@@ -14,6 +14,7 @@ from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.roads import NODE_REACH_M, Network
 from pixel_world.settlements import TOWN, VILLAGE, Settlement, Sites, _geography
+from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.writer import create_project, write_region
 from test_output_readmes import assert_file_table
 from test_regional import hashes
@@ -381,6 +382,7 @@ class Fake:
             dense = np.stack([np.interp(at, np.arange(count + 1), axis) for axis in line.T])
             feature = SimpleNamespace(feature_id="river", width_m=float(max(widths)))
             self.rivers.append((feature, net._base.displacement.carrier(*dense)))
+        self.sources = {"river": rivers[0][0][[0, 1]]} if rivers else {}
 
     def at(self, points):
         found = np.zeros(len(points), dtype=np.uint8)
@@ -444,6 +446,72 @@ def test_a_river_is_crossed_square_to_its_course(monkeypatch, width, ford):
     over = (deck.ends[1] - deck.ends[0]) / np.linalg.norm(deck.ends[1] - deck.ends[0])
     assert abs(along @ over) < 0.1 and deck.ford == ford and len(road.lines) == 1
     assert deck.length_m == pytest.approx(width + 2 * road_water.BANK_M, abs=1.5)
+
+
+def test_the_widest_river_has_a_bridge(monkeypatch):
+    road = led(monkeypatch, rivers=[(course(500, -500, 500, 500), np.full(20, 90.0))])
+    (deck,) = road.decks
+    assert 94 < deck.length_m <= 100 and not deck.ford and road.gaps == []
+
+
+def test_a_road_fords_a_brook_below_its_source(monkeypatch):
+    monkeypatch.setattr(road_water, "SLOPE_DEG", 60.0)  # where level ground makes ways cheap
+    monkeypatch.setattr(roads, "WANDER_M", {600.0: 0.0, 230.0: 0.0})
+    brook = [(course(500, -20, 500, 500), np.full(20, 2.0))]
+    (deck,) = led(monkeypatch, rivers=brook).decks
+    assert deck.ford and abs(deck.centre - START - (500, 0)).max() < 50
+    monkeypatch.undo()
+    # A source above the road is no reason to come down to the brook.
+    assert led(monkeypatch, rivers=[(course(500, 60, 500, 500), np.full(20, 2.0))]).decks == []
+
+
+def test_no_road_takes_a_long_way_to_keep_from_a_source(monkeypatch):
+    """Where no ford fits near by, the short way round the source is the best."""
+    monkeypatch.setattr(road_water, "SLOPE_DEG", 60.0)
+    monkeypatch.setattr(roads.Network, "_wandering", lambda net, places: np.full(len(places), 0.25))
+    joins = [(500, y) for y in range(-20, 501, 30)]
+    road = led(monkeypatch, rivers=[(course(500, -20, 500, 500), np.full(20, 2.0))], joins=joins)
+    length = sum(np.linalg.norm(np.diff(line, axis=0), axis=1).sum() for line in road.lines)
+    assert road.decks == road.gaps == [] and length < 1010
+
+
+def test_a_source_is_found_in_the_water_of_a_world():
+    """The brook of this place is said to come from a lake that lies 480 m from its start."""
+    world = WorldDefinition(
+        seed=7,
+        geometry="flat",
+        geography="world",
+        width_m=256_000,
+        height_m=256_000,
+        hydrology=HydrologyDefinition(model="hierarchical-v1"),
+    )
+    sites = Sites(_geography(world))
+    place = np.array((200_626.0, 156_187.0))
+    net = Network(sites, lambda at, reach: np.linalg.norm(at - place) < reach + 60)
+    decks = net.road((0, 24, 19), (0, 25, 19)).decks
+    assert any(deck.ford and net._gap(deck.centre[None], place)[0] < 60 for deck in decks)
+
+
+def test_places_to_cross_do_not_depend_on_how_a_river_is_saved_or_seen():
+    net = network(WORLDS["flat"])
+    x = np.arange(0, 1500, 2.0)  # saved every 2 m
+    saved = START + np.stack((x, 40 * np.sin(x / 90)), axis=1)
+    ends = saved[:-10:10], saved[10::10]
+    river = SimpleNamespace(feature_id="river", width_m=2.0)
+    water = SimpleNamespace(
+        rivers=[(river, net._base.displacement.carrier(*saved.T))],
+        joins=np.empty((0, 2)),
+        at=lambda points: 3 * (_closest(points[:, None], *ends, None)[0].min(axis=1) <= 1),
+    )
+    grid = np.stack(np.meshgrid(*[np.arange(-200, 200, 8.0)] * 2), axis=-1).reshape(-1, 2)
+    seen = []
+    for centre in START + ((600, 0), (700, 20)):
+        carrier = net._base.displacement.carrier(*(grid + centre).T)
+        places = net._water._places(water, carrier, centre, grid)
+        seen.append({tuple(np.round(p[0] + centre, 3)): p[3] for p in places})
+    one, two = ({at: v for at, v in s.items() if 520 < at[0] - START[0] < 780} for s in seen)
+    assert one == two and 0 in one.values() and road_water.UNUSUAL_COST in one.values()
+    assert 260 / road_water.STATION_M < len(one) < 2.5 * 260 / road_water.STATION_M
 
 
 def test_places_to_cross_lie_close_on_stretched_land():
