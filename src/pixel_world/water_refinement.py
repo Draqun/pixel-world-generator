@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from pixel_world.coordinates import FACES
 from pixel_world.displacement import along
+from pixel_world.lake_shapes import lake_shape
 from pixel_world.overview import overview_shape
 from pixel_world.seeds import step_rng
 from pixel_world.world import WorldDefinition, finite
@@ -70,6 +71,11 @@ class WaterFootprint:
     vertices: tuple[tuple[float, float, float], ...]
     surface_m: float
     parent_id: str
+    parts: tuple[tuple[tuple[float, float, float], ...], ...] = ()  # convex; none: it is convex
+
+    @property
+    def convex(self) -> tuple[tuple[tuple[float, float, float], ...], ...]:
+        return self.parts or (self.vertices,)
 
 
 # Index and sign of the one nonzero axis of every face's normal, right and down.
@@ -158,6 +164,19 @@ def _intersects(base: WorldBackbone, address: CellAddress, feature: WaterFeature
     )
 
 
+def _contains(polygon: tuple, point: tuple, *, convex: bool) -> bool:
+    x, y = point
+    edges = zip(polygon, polygon[1:] + polygon[:1], strict=True)
+    if convex:  # its rim belongs to it
+        signs = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in edges]
+        return all(s >= -1e-12 for s in signs) or all(s <= 1e-12 for s in signs)
+    crossed = (
+        (a[1] > y) != (b[1] > y) and x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        for a, b in edges
+    )
+    return sum(crossed) % 2 == 1
+
+
 def _footprint_intersects(
     base: WorldBackbone, address: CellAddress, footprint: WaterFootprint
 ) -> bool:
@@ -166,12 +185,8 @@ def _footprint_intersects(
         return False
     if any(_box_segment(a, b) for a, b in zip(points, points[1:] + points[:1], strict=True)):
         return True
-    # Convex footprint facets can wholly contain the cell.
-    signs = [
-        (b[0] - a[0]) * (0.5 - a[1]) - (b[1] - a[1]) * (0.5 - a[0])
-        for a, b in zip(points, points[1:] + points[:1], strict=True)
-    ]
-    return all(s >= 0 for s in signs) or all(s <= 0 for s in signs)
+    # A footprint can wholly contain the cell.
+    return _contains(points, (0.5, 0.5), convex=not footprint.parts)
 
 
 def _clip_facet(
@@ -323,13 +338,7 @@ def _surface_profile(
     planes = []
     for shape in footprints:
         polygon = _project(base, address, shape.vertices, directions=True)
-        if not polygon:
-            continue
-        signs = [
-            (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
-            for a, b in zip(polygon, polygon[1:] + polygon[:1], strict=True)
-        ]
-        if all(v >= -1e-12 for v in signs) or all(v <= 1e-12 for v in signs):
+        if polygon and _contains(polygon, point, convex=not shape.parts):
             planes.append((0 if shape.kind == "sea" else 1, shape.feature_id, shape.surface_m))
     return min(planes)[2] if planes else None
 
@@ -566,6 +575,9 @@ def _lake_groups(
     imported: NDArray,
     wet: NDArray,
 ) -> tuple:
+    # What is left of a depression beside its lake gets no further lakes: they would be slivers.
+    if any(p.kind == "lake" for p in parent.footprints):
+        return ()
     candidates = ~wet & (surfaces - raw >= base.settings.min_lake_depth_m)
     groups, seen = [], set()
     for i in range(16):
@@ -784,6 +796,8 @@ def _anchor_conflicts(
     anchors, columns = _anchors_around(base, address, reach)
     scale = world.radius_m if world.geometry == "sphere" else 1.0
     near = np.zeros(len(starts), dtype=bool)
+    if not len(anchors):
+        return near
     for number, (a, b) in enumerate(zip(starts, ends, strict=True)):
         points = anchors
         if world.boundary == "wrap_x":
@@ -825,34 +839,20 @@ def _ports_clear(base: WorldBackbone, address: CellAddress, ports: list, width_m
     return not _near_anchors(base, address, points, points[1:] + points[-1:], width_m).any()
 
 
-def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, shapes: tuple) -> bool:
+def _lake_clear_of_anchors(base: WorldBackbone, address: CellAddress, rim: tuple) -> bool:
     """A new lake, interior included, stays clear of every anchor."""
-    if _anchors_too_dense(base):
+    if _anchors_too_dense(base) or _near_anchors(base, address, rim, rim[1:] + rim[:1], 0.0).any():
         return False
-    anchors, _ = _anchors_around(base, address, _REACH_STRETCH)
-    for shape in shapes:
-        vertices = list(shape.vertices)
-        if _near_anchors(base, address, vertices, vertices[1:] + vertices[:1], 0.0).any():
-            return False
-        corners = np.asarray(vertices, dtype=float)[:, : anchors.shape[1]]
-        following = np.roll(corners, -1, axis=0)
-        points = anchors
-        if base.world.geometry == "sphere":
-            normals = np.cross(corners, following)
-            inside = points @ normals.T
-            facing = points @ corners.sum(axis=0) > 0
-        else:
-            if base.world.boundary == "wrap_x":
-                width = base.world.width_m
-                shift = np.rint((points[:, 0] - corners[0, 0]) / width)
-                points = points - shift[:, None] * (width, 0.0)
-            edge = following - corners
-            offset = points[:, None, :] - corners[None, :, :]
-            inside = edge[:, 0] * offset[..., 1] - edge[:, 1] * offset[..., 0]
-            facing = True
-        if np.any(facing & (np.all(inside >= 0, axis=1) | np.all(inside <= 0, axis=1))):
-            return False
-    return True
+    anchors, _ = _anchors_around(base, address, 0.0)
+    corners = np.asarray(rim)[:, : anchors.shape[1]]
+    centre = corners.mean(axis=0)
+    away = anchors - centre
+    if base.world.boundary == "wrap_x":
+        away[:, 0] -= np.rint(away[:, 0] / base.world.width_m) * base.world.width_m
+    near = np.hypot.reduce(away, axis=1) <= np.hypot.reduce(corners - centre, axis=1).max()
+    points = _project(base, address, tuple(map(tuple, anchors[near])), directions=True)
+    ring = _project(base, address, rim, directions=True)
+    return not any(_contains(ring, point, convex=False) for point in points)
 
 
 def _detour(
@@ -1108,92 +1108,64 @@ def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
             total += (
                 2
                 * math.atan2(
-                    abs(float(np.dot(a, np.cross(q, r)))),
+                    float(np.dot(a, np.cross(q, r))),
                     1 + float(np.dot(a, q) + np.dot(q, r) + np.dot(r, a)),
                 )
                 * base.world.radius_m**2
             )
         else:
-            total += abs(float(np.cross(q - a, r - a)[2])) / 2
-    return total
-
-
-_LAKE_ROUNDING = 0.35  # radius of an outer lake corner in child spans; side midpoints stay
-_ARC = tuple((math.cos(math.pi / 8 * k), math.sin(math.pi / 8 * k)) for k in range(5))
-
-
-def _lake_outline(members: set, j: int, bank: float) -> list[tuple[float, float]]:
-    """Convex outline of child j's part of a lake, in child spans, clockwise from the top left.
-
-    Sides towards other members reach the child boundary, the others keep a dry bank. An outer
-    corner is round; where two arms of the lake meet around a dry child, the inner corner is
-    cut, so no step is left in the shore.
-    """
-    x, y = j % 4, j // 4
-
-    def member(dx: int, dy: int) -> bool:
-        return 0 <= x + dx < 4 and 0 <= y + dy < 4 and j + dx + 4 * dy in members
-
-    result = []
-    # Corner by corner: its direction and whether the outline arrives along the vertical side.
-    for dx, dy, vertical in ((-1, -1, True), (1, -1, False), (1, 1, True), (-1, 1, False)):
-        across, down = member(dx, 0), member(0, dy)
-        u = (0.0 if across else bank) if dx < 0 else (1.0 if across else 1 - bank)
-        v = (0.0 if down else bank) if dy < 0 else (1.0 if down else 1 - bank)
-        if not across and not down:
-            r = _LAKE_ROUNDING
-            # A quarter circle from the arriving side to the leaving one.
-            for cosine, sine in _ARC:
-                first, second = (cosine, sine) if vertical else (sine, cosine)
-                result.append((u - dx * r * (1 - first), v - dy * r * (1 - second)))
-        elif across and down and not member(dx, dy):
-            corner = [(u, v - dy * bank), (u - dx * bank, v)]
-            result.extend(corner if vertical else corner[::-1])
-        else:
-            result.append((u, v))
-    return result
+            total += float(np.cross(q - a, r - a)[2]) / 2
+    return abs(total)  # the signs make it right for an outline that is not convex, too
 
 
 def _new_lake_geometry(
     base: WorldBackbone, patch: "RefinementPatch", group: tuple, identity: str
-) -> tuple:
-    """Reserve dry banks around a new basin, keeping canonical interfaces outside its surface."""
-    members = set(group)
-    bank = base.settings.to_dict()["lake_bank_fraction"]
-    shapes, area = [], 0.0
+) -> tuple | None:
+    """Reserve dry banks around a new basin, keeping canonical interfaces outside its surface.
+
+    None if the lake would be too small, or cover an overview anchor.
+    """
+    parent = patch.parent.address
     source = min(group, key=lambda j: patch.rank[j])
-    shore = None
-    for j in group:
-        address = patch.children[j].address
-        vertices = tuple(
-            flow_port(base, address, u, v, 0.0, 0.0).position
-            for u, v in _lake_outline(members, j, bank)
-        )
-        area += polygon_area(base, vertices)
-        shapes.append(
-            WaterFootprint(
-                identity, "lake", vertices, float(patch.surfaces_m[j]), patch.parent.address.key
-            )
-        )
-        if j == source:
-            x, y = j % 4, j // 4
-            left = 0.0 if x > 0 and j - 1 in members else bank
-            right = 1.0 if x < 3 and j + 1 in members else 1 - bank
-            top = 0.0 if y > 0 and j - 4 in members else bank
-            bottom = 1.0 if y < 3 and j + 4 in members else 1 - bank
-            u, v = _native(base, address, patch.children[j].outlet)
-            x0, y0, x1, y1 = address.bounds
-            u, v = (u - x0) / (x1 - x0), (v - y0) / (y1 - y0)
-            if u < 0.5:
-                u, v = left, 0.5
-            elif u > 0.5:
-                u, v = right, 0.5
-            else:
-                u, v = 0.5, top if v < 0.5 else bottom
-            shore = flow_port(
-                base, address, u, v, float(patch.surfaces_m[j]), float(patch.accumulation_m2[j])
-            )
-    return tuple(shapes), area, shore
+    rng = step_rng(base.world.seed, "world.water.basins:" + identity)
+    bank = base.settings.to_dict()["lake_bank_fraction"]
+    outline, parts = lake_shape(group, source, bank, rng)
+
+    at = {}
+
+    def placed(points: list) -> tuple:
+        for u, v in points:
+            if (u, v) not in at:
+                at[u, v] = flow_port(base, parent, u / 4, v / 4, 0.0, 0.0).position
+        return tuple(at[point] for point in points)
+
+    rim = placed(outline)
+    area = polygon_area(base, rim)
+    if area < base.settings.min_lake_area_m2 or not _lake_clear_of_anchors(base, parent, rim):
+        return None
+    level = float(patch.surfaces_m[source])
+    parts = tuple(placed(part) for part in parts)
+    shape = WaterFootprint(identity, "lake", rim, level, parent.key, parts)
+    # The outlet leaves from the last shore on the way from the source's centre to its port's side.
+    address = patch.children[source].address
+    u, v = _native(base, address, patch.children[source].outlet)
+    x0, y0, x1, y1 = address.bounds
+    towards = ((u - x0) / (x1 - x0) - 0.5, (v - y0) / (y1 - y0) - 0.5)
+    axis = 0 if towards[0] else 1
+    sign = math.copysign(1, towards[axis])
+    middle = (source % 4 + 0.5, source // 4 + 0.5)
+    shore = max(
+        (
+            p
+            for p in outline
+            if p[1 - axis] == middle[1 - axis] and (p[axis] - middle[axis]) * sign > 0
+        ),
+        key=lambda p: p[axis] * sign,
+    )
+    start = flow_port(
+        base, parent, shore[0] / 4, shore[1] / 4, level, float(patch.accumulation_m2[source])
+    )
+    return shape, area, start, tuple(outline)
 
 
 def _local_features(
@@ -1220,60 +1192,57 @@ def _local_features(
     for i in np.argsort(patch.rank):
         i = int(i)
         receivers = tuple(inherited[key] for key in sorted(inherited)) + tuple(features)
-        if i in lake_at:
+        if i in lake_at and lake_at[i] not in completed:
             group = lake_at[i]
-            if group in completed:
-                continue
             completed.add(group)
             source = min(group, key=lambda j: patch.rank[j])
             identity = "lake:" + min(children[j].address.key for j in group)
-            lake_shapes, area, shore = _new_lake_geometry(base, patch, group, identity)
-            if area < base.settings.min_lake_area_m2:
-                continue
-            if not _lake_clear_of_anchors(base, parent.address, lake_shapes):
-                continue
-            connection = _route_channel(
-                base,
-                patch,
-                source,
-                "spill:" + identity,
-                receivers,
-                (*parent.footprints, *footprints),
-                spill=True,
-                spill_start=shore,
-            )
-            if connection is None:
-                continue
-            footprints.extend(lake_shapes)
-            positions = []
-            for j in group:
-                positions.append(
-                    _world_position(
-                        base, flow_port(base, children[j].address, 0.5, 0.5, 0.0, 0.0).position
+            lake = _new_lake_geometry(base, patch, group, identity)
+            connection = None
+            if lake is not None:
+                shape, area, shore, outline = lake
+                connection = _route_channel(
+                    base,
+                    patch,
+                    source,
+                    "spill:" + identity,
+                    receivers,
+                    (*parent.footprints, *footprints),
+                    spill=True,
+                    spill_start=shore,
+                )
+            if connection is not None:
+                footprints.append(shape)
+                positions = []
+                for j in group:
+                    positions.append(
+                        _world_position(
+                            base, flow_port(base, children[j].address, 0.5, 0.5, 0.0, 0.0).position
+                        )
+                    )
+                    # A river may start in a cell of the group that the lake leaves dry.
+                    wet[j] = _contains(outline, (j % 4 + 0.5, j // 4 + 0.5), convex=False)
+                visible = connection.area_m2 >= base.settings.min_river_area_m2
+                target = connection.feature_id if visible else connection.downstream_ids[0]
+                features.append(
+                    RefinedFeature(
+                        identity,
+                        "lake",
+                        tuple(children[j].address.key for j in group),
+                        tuple(positions),
+                        (target,),
+                        tuple(float(patch.surfaces_m[j]) for j in group),
+                        float(area),
+                        0.0,
+                        parent.address.key,
+                        connection.geometry,
+                        connection.surface_m,
+                        connection.feature_id if visible else None,
                     )
                 )
-                wet[j] = True
-            visible = connection.area_m2 >= base.settings.min_river_area_m2
-            target = connection.feature_id if visible else connection.downstream_ids[0]
-            features.append(
-                RefinedFeature(
-                    identity,
-                    "lake",
-                    tuple(children[j].address.key for j in group),
-                    tuple(positions),
-                    (target,),
-                    tuple(float(patch.surfaces_m[j]) for j in group),
-                    float(area),
-                    0.0,
-                    parent.address.key,
-                    connection.geometry,
-                    connection.surface_m,
-                    connection.feature_id if visible else None,
-                )
-            )
-            if visible:
-                features.append(connection)
-        elif (
+                if visible:
+                    features.append(connection)
+        if (
             not wet[i]
             and patch.imported_accumulation_m2[i] == 0
             and patch.accumulation_m2[i] >= base.settings.min_river_area_m2

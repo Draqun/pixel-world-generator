@@ -33,11 +33,11 @@ from water_json_check import assert_json_matches_png, filled, grid, within
 WATER_FILES = ["water.png", "water.json", "water-preview.png"]
 NAMES = ["README.md", "heightmap.png", "heightmap.r16", "metadata.json", *WATER_FILES]
 
-DRY = (500, 500)  # a window of the flat world below without any water
+DRY = (1212, 1492)  # a window of the flat world below without any water
 # Each holds dry land, sea, lake and river pixels.
 MIXED = {
-    "flat": (make("flat", seed=7), Region(2656, 1424, 200, 200)),
-    "wrap": (make("wrap", seed=4), Region(2720, 2848, 200, 200)),
+    "flat": (make("flat", seed=4), Region(2432, 1424, 200, 200)),
+    "wrap": (make("wrap", seed=8), Region(2704, 3616, 200, 200)),
     "sphere": (make("sphere", seed=1), Region(-100, -100, 200, 200, -53.0, -29.6)),
 }
 # What one feature says the same way in every region that lists it.
@@ -412,7 +412,9 @@ def test_backbone_tributaries_are_named_beyond_the_region(tmp_path):
 
 
 def test_dry_lake_connection_is_recorded_but_not_drawn(tmp_path):
-    world, region = MIXED["wrap"][0], Region(1248, 64, 200, 200)
+    world, region = make("wrap", seed=4), Region(2200, 2200, 200, 200)
+    # With the shared settings every new lake drains enough for a visible river.
+    world = replace(world, hydrology=replace(world.hydrology, min_river_area_m2=200_000.0))
     category, features = layers(export(tmp_path / "world", world, region))
     lakes = [f for f in features.values() if "dry_connection" in f]
     assert lakes and all(f["kind"] == "lake" and f["outlet_id"] is None for f in lakes)

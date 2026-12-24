@@ -187,8 +187,9 @@ an exact shared outlet corner instead of a higher edge midpoint. Candidate carri
 bounded, terrain-free feasibility check of the sixteen child routing graphs and are excluded
 if they block an existing lower inlet. Query order never participates in those choices.
 New basin outlines reserve 1/16 child-span banks on their outer boundary, keeping their surface
-away from unrelated transport ports, and round their outer corners; lake thresholds use the final
-outline's physical area.
+away from unrelated transport ports; lake thresholds use the final outline's physical area. A patch
+that already touches a lake gets no new one: what is left of its depression would be a sliver beside
+that lake. Channels may cross a depression that holds no lake.
 Explicit shore-to-receiver spill descriptors remain present below the river display threshold.
 The query accepts at most 64 windows and streams intersecting canonical patches depth first,
 with no persistent fine cache. A fixed 128 m context crosses wrapped and cube-face boundaries.
@@ -228,7 +229,13 @@ Within the physical wet footprint (including the authoritative ocean polygon), l
 below the water surface by at least one world height quantum, with a bounded bank transition out to twice the channel width (maximum 128 m).
 Ocean and lake bank transitions are likewise bounded to 128 m from their fixed shorelines.
 Use an analytic distance/profile field from canonical world geometry; overlapping constraints
-combine by minimum bed elevation in a stable order. Basin conditioning similarly guarantees a
+combine by minimum bed elevation in a stable order.
+Within 128 m of a lake, dry ground is raised to at least the lake's surface at the shore, fading out
+with distance; otherwise land beside a lake lies below its water, by up to 4.9 m in 0.12.0. It keeps
+the 32 m and 8 m octaves of the terrain detail and slopes down to rivers over 24 m. The bed of a lake
+is raised likewise within 24 m of the shore, up to one quantum below the surface: raising the dry
+side alone left a step of 0.8 m (median) at the waterline. Nothing is raised at overview anchors,
+which leaves pits of about 1 m radius there, or beside seas. Basin conditioning similarly guarantees a
 submerged bed inside the authoritative footprint. Quantization must leave at least one uint16
 step of positive depth; reject unrepresentable configurations before publication rather than
 clipping them into dry water pixels. Outside influence footprints terrain is unchanged.
@@ -283,8 +290,22 @@ is no room for finer water between them and none is added, which also bounds the
 
 Sea, backbone lake and terminal shores are cut at corner heights averaged over the incident cells,
 except that a corner whose low cells meet only diagonally takes the maximum, so water never crosses
-a dry cell. A fine lake is the union of one convex outline per child: rounded outer corners, a cut
-inner corner around a dry child.
+a dry cell.
+
+A fine lake is one irregular outline inside its children: a union of discs of changing radius, from
+the centre of the outlet's child to the widest place within reach and into up to two bays, with a
+shore rippled by noise from the patch's own stream. A disc takes 0.69 of the room between the dry
+banks, and ripples and blending need the rest, so there are no necks and the shore never follows a
+child. The outline is saved with convex parts, which the conditioner and the biome layers test
+points against; distances are measured to the outline. Flooding a noisy bowl up to a level was tried
+first: it left necks, and the shore still followed the children.
+
+The price is coverage: a lake covers about a quarter of its children, so fewer depressions reach the
+minimum area. Worlds of 4 km, whose children are about 60 m wide, keep about a quarter of
+their new lakes. Large worlds keep most of theirs. Children a lake leaves dry, or that get no lake at
+all, carry their river on, so there are more rivers and some are wider than before. These rivers keep the
+filled level of the depression, because cell ports fix it before the lakes are placed, and so often
+stand a metre or more above the land.
 
 The overview `water.json` holds displaced geometry. The convex facets of a feature are dissolved
 into outline rings (even-odd), and rings and river lines are subdivided until they are within a

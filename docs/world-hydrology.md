@@ -84,7 +84,14 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   105 degrees, two side rivers entering
   one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
   apart. Seen at 1 m, a course also has ruled stretches and some sharp corners.
-- Small lakes made of a few child cells often look like rounded rectangles at 1 m.
+- New small lakes are fairly round, and some have a long, almost straight side.
+- A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
+  a backbone lake is a pit about 1 m in radius.
+- Small worlds have few new lakes. A lake covers about a quarter of its cells, and a cell there is
+  small: worlds of 4 km keep about a quarter of the new lakes that 0.14.0 had there.
+- A river through a depression that gets no new lake, or beside the lake in it, runs at the level the
+  depression would fill to. It often stands above the land beside it: 58% of the samples 3 to 6 m from
+  72 such rivers lie more than 1 m below the river, at most 6.1 m.
 - Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
   anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
   strength of 0.02, none shows.
@@ -390,8 +397,9 @@ New tributaries use the same physical-area thresholds and width rule as the back
 lakes belong to a common canonical parent, share one surface and retain a physical spill path,
 even when its river symbol is below threshold. Coarse lakes gain explicit outlet descriptors
 without changing their original records. New lake outlines reserve a dry bank of 1/16 of a
-child span along their outer boundary, avoiding unrelated transport ports, and round their outer
-corners with a radius of 0.35 child spans; their thresholds use the area of that final outline. They exclude inherited water footprints and channel widths.
+child span along their outer boundary, avoiding unrelated transport ports; their thresholds use the
+area of the final outline. A patch that already touches a lake gets no new one, because only slivers
+beside that lake would be left, and a river may cross a depression without a lake. New lakes exclude inherited water footprints and channel widths.
 The same feature ID, complete geometry and profile are returned across crops and query order.
 Features below the saved finest scale remain unresolved; this is procedural drainage, not an
 exact solution of the eventual metre-resolution heightmap.
@@ -414,7 +422,11 @@ displaced, relief included. World edges map onto themselves; the wrap join, cube
 stay continuous.
 
 Sea and lake shores cross grid cells at a slant, from corner heights averaged over the cells.
-A new fine lake has rounded corners and, where it turns around a dry cell, a cut inner corner.
+A new fine lake is one irregular outline without necks. It joins discs of changing radius, from the
+centre of the outlet's cell to the widest place within reach and on into up to two bays, and noise
+ripples its shore. The discs use 0.69 of the room between the banks, so the shore never runs along a
+cell. The lake covers about a quarter of its cells and is stored with convex parts, which overlap a
+little; the outline alone is its shore.
 
 A river is wet within 0.75 m of its course in the world, however narrow it is and however the
 displacement squeezes it, so it stays one connected line of pixels on the 1 m raster.
@@ -441,8 +453,8 @@ anchors are about 31 m apart, so no new lake of the minimum 4,096 m² fits. Lowe
 
 ## Terrain conditioning
 
-`pixel_world.conditioning.WaterConditioner` runs after regional relief and erosion and only lowers
-terrain. Each wet bed is at least one 16-bit height step below its water surface. River banks blend
+`pixel_world.conditioning.WaterConditioner` runs after regional relief and erosion. It lowers
+terrain to water and raises it only at lakes. Each wet bed is at least one 16-bit height step below its water surface. River banks blend
 back to untouched terrain at twice the channel width from the centreline, at most 128 m; sea and
 lake banks end 128 m from the shore. Beyond that, terrain is identical to an unconditioned world.
 Overlapping constraints take the lowest bed. A surface too low to encode a submerged bed is an
@@ -450,7 +462,12 @@ error, not a dry pixel.
 
 The result depends only on position, original height and canonical geometry, so tiles, crops and
 request order give identical samples. Finer influence fades to zero within 1 m of an anchor.
-Dry ground beside a river may still lie below its surface: conditioning never builds levees.
+Dry ground beside a river may still lie below its surface: conditioning never builds levees there.
+
+Within 128 m of a lake, dry ground is raised so that the shore is never below the water: fully at the
+shore and less and less away from it. Raised ground keeps the finest detail of the terrain and slopes
+down to a river over the last 24 m beside it. The bed of a lake starts just below the surface at the
+shore and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
 
 ## Determinism and resource limits
 
