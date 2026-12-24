@@ -302,11 +302,22 @@ points against; distances are measured to the outline. Flooding a noisy bowl up 
 first: it left necks, and the shore still followed the children.
 
 The price is coverage: a lake covers about a quarter of its children, so fewer depressions reach the
-minimum area. Worlds of 4 km, whose children are about 60 m wide, keep about a quarter of
-their new lakes. Large worlds keep most of theirs. Children a lake leaves dry, or that get no lake at
-all, carry their river on, so there are more rivers and some are wider than before. These rivers keep the
-filled level of the depression, because cell ports fix it before the lakes are placed, and so often
-stand a metre or more above the land.
+minimum area, and lake area falls more than the number of lakes: from 34.2 to 13.5 km² in sampled
+windows of 4,000 km worlds, for 83 and 65 lakes. Default worlds of 4 to 16 km never had new lakes,
+for want of finer cells or because of dense overview anchors. Worlds of 4 and 8 km with a coarser
+backbone, made from Python, lost all of theirs. Children a lake leaves dry, or that get no lake at
+all, carry their river on, so there are more rivers and some are wider than before.
+
+Levels in a patch are breached like those of the backbone, after routing and before anything is
+drawn. The priority flood gives the tree; then each child is lowered to the lowest ground on the
+course above it, bounded below by the child it drains to, the patch outlet and levels that inherited
+water prescribes. The port between two children takes the level of the lower one. Averaging the two
+centres instead, as before, put ports up to several metres above the ground there, and every finer
+patch had to flood up to its port. The ground is also sampled at four points between neighbouring
+centres, because kilometres lie between the nodes of a coarse course; twelve points gained nothing.
+A new lake takes the lowest level of its children rather than the fill: at the fill it stood above
+its shore and the raised bank looked like a dam. Backbone water keeps its levels, so what drains to
+backbone water that is above the ground nearby still stands above it.
 
 The overview `water.json` holds displaced geometry. The convex facets of a feature are dissolved
 into outline rings (even-odd), and rings and river lines are subdivided until they are within a

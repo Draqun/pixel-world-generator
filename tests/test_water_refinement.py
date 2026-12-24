@@ -160,6 +160,66 @@ def test_retained_small_lake_is_owned_once_by_its_parent_patch():
         assert lake.area_m2 >= base.settings.min_lake_area_m2
 
 
+NO_LAKES = {"min_lake_area_m2": 1e9, "major_lake_area_m2": 1e9}
+
+
+def _low_ground(base, parent, *courses):
+    """A patch without inherited water: one child 10 m above the outlet, the others 30 m."""
+    outlet = replace(parent.outlet, area_m2=parent.local_area_m2)
+    parent = replace(parent, outlet=outlet, incoming=(), inherited=(), footprints=(), anchor=None)
+    ground = np.full(16, outlet.surface_m + 30)
+    ground[5] = outlet.surface_m + 10
+    return ground, fine.refine_patch(base, parent, ground, *courses)
+
+
+def test_a_river_cuts_through_a_depression_without_a_lake():
+    base = backbone(min_river_area_m2=1, **NO_LAKES)
+    for parent in fine.root_cells(base):
+        ground, patch = _low_ground(base, parent)
+        assert not patch.footprints
+        level = patch.parent.outlet.surface_m
+        assert patch.surfaces_m[5] == (level if patch.targets[5] < 0 else ground[5])
+        i = 5
+        while i >= 0:
+            assert patch.surfaces_m[i] <= ground[5]
+            i = int(patch.targets[i])
+        for i, target in enumerate(patch.targets):
+            assert patch.surfaces_m[i] <= ground[i]
+            assert target < 0 or patch.surfaces_m[target] <= patch.surfaces_m[i]
+            assert patch.children[i].outlet.surface_m <= patch.surfaces_m[i]
+
+
+def test_a_river_lies_no_higher_than_low_ground_between_two_children():
+    base = backbone(min_river_area_m2=1, **NO_LAKES)
+    parent = fine.root_cells(base)[5]
+    dip = parent.outlet.surface_m + 3
+    lowered = 0
+    for k, (i, j) in enumerate(fine._PAIRS):
+        courses = np.full(len(fine._PAIRS), np.inf)
+        courses[k] = dip
+        _, patch = _low_ground(base, parent, courses)
+        for a, b in ((i, j), (j, i)):
+            if patch.targets[a] == b:
+                assert patch.children[a].outlet.surface_m <= dip
+                lowered += 1
+    assert lowered
+
+
+def test_a_lake_stands_at_the_lowest_ground_of_its_children():
+    base = backbone(min_river_area_m2=1)
+    lakes = 0
+    for parent in fine.root_cells(base):
+        if parent.anchor is None:
+            continue
+        ground = np.full(16, parent.surface_m + 20)
+        ground[0] = parent.surface_m + 5
+        patch = fine.refine_patch(base, replace(parent, footprints=()), ground)
+        for lake in patch.footprints:
+            assert lake.surface_m == ground[0]
+            lakes += 1
+    assert lakes
+
+
 def test_inherited_large_lake_geometry_is_shared_across_parent_cells():
     base = backbone()
     mesh = base.mesh

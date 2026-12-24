@@ -1169,20 +1169,9 @@ def _new_lake_geometry(
 
 
 def _local_features(
-    base: WorldBackbone, patch: "RefinementPatch", wet: NDArray
+    base: WorldBackbone, patch: "RefinementPatch", wet: NDArray, groups: tuple
 ) -> tuple[tuple, tuple]:
     parent, children = patch.parent, patch.children
-    addresses = tuple(c.address for c in children)
-    groups = _lake_groups(
-        base,
-        parent,
-        addresses,
-        patch.local_areas_m2,
-        patch.ground_m,
-        patch.surfaces_m,
-        patch.imported_accumulation_m2,
-        wet,
-    )
     features, footprints = [], []
     lake_at = {i: group for group in groups for i in group}
     completed = set()
@@ -1718,8 +1707,45 @@ def _last_resort_route(base: WorldBackbone, parent: CellState, raw: NDArray) -> 
     return surfaces, targets, order
 
 
-def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> RefinementPatch:
-    """Solve sixteen child budgets toward one prescribed outlet, independently of query bounds."""
+# Neighbouring children, and how many ground samples lie evenly on the way between their centres.
+_PAIRS = tuple((i, j) for i in range(16) for j in _neighbours(i) if i < j)
+_COURSE_SAMPLES = 4
+
+
+def _breach(
+    surfaces: NDArray,
+    raw: NDArray,
+    courses_m: NDArray,
+    targets: NDArray,
+    order: list,
+    floor: NDArray,
+    groups: tuple,
+) -> NDArray:
+    """Lower each child to the lowest ground upstream, but not below the child it drains to.
+
+    The rule of breach_surfaces: a river cuts into the ground instead of crossing a depression on
+    its fill. A lake takes the lowest level of its children, so that it does not stand above its
+    shore. `floor` is the level of water that is prescribed already, -inf where there is none.
+    """
+    course = dict(zip(_PAIRS, courses_m.tolist(), strict=True))
+    low = np.maximum(np.minimum(surfaces, raw), floor)
+    for i in reversed(order[1:]):
+        j = int(targets[i])
+        low[j] = max(floor[j], min(low[j], low[i], course[min(i, j), max(i, j)]))
+    for group in groups:
+        low[list(group)] = low[min(group, key=order.index)]
+    for i in order[1:]:
+        low[i] = max(low[i], low[targets[i]])
+    return low
+
+
+def refine_patch(
+    base: WorldBackbone, parent: CellState, ground_m: NDArray, courses_m: NDArray | None = None
+) -> RefinementPatch:
+    """Solve sixteen child budgets toward one prescribed outlet, independently of query bounds.
+
+    `courses_m` is the lowest ground between the centres of each of _PAIRS, if it is known.
+    """
     _validate_parent(base, parent)
     raw = np.asarray(ground_m)
     if raw.dtype.kind not in "fiu" or raw.shape != (16,) or not np.isfinite(raw).all():
@@ -1748,7 +1774,6 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
             imported[j] += imported[i]
     wet = _wet_mask(base, parent, addresses)
     groups = _lake_groups(base, parent, addresses, areas, raw, surfaces, imported, wet)
-    lake_at = {i: group for group in groups for i in group}
     for group in groups:
         first = min(group, key=lambda i: rank[i])
         members, seen, queue = set(group), {first}, [first]
@@ -1774,6 +1799,18 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
         if j >= 0:
             accumulation[j] += accumulation[i]
             imported[j] += imported[i]
+    if courses_m is None:
+        courses_m = np.full(len(_PAIRS), math.inf)
+    floor = np.full(16, -math.inf)
+    for i, address in enumerate(addresses):
+        if any(_footprint_intersects(base, address, p) for p in parent.footprints):
+            floor[i] = surfaces[i]
+        elif i in locked:
+            floor[i] = locked[i][1]
+        else:
+            floor[i] = edges.get((i, int(targets[i])), -math.inf)
+    floor[order[0]] = parent.outlet.surface_m
+    surfaces = _breach(surfaces, raw, courses_m, targets, order, floor, groups)
     outlets = []
     for i, address in enumerate(addresses):
         j = targets[i]
@@ -1786,9 +1823,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
             else:
                 dx, dy = int(j % 4 - i % 4), int(j // 4 - i // 4)
                 u, v = 0.5 + 0.5 * dx, 0.5 + 0.5 * dy
-                level = float(edges.get((i, int(j)), (surfaces[i] + surfaces[j]) / 2))
-                if i in lake_at and j not in lake_at[i]:
-                    level = float(surfaces[i])
+                level = float(edges.get((i, int(j)), surfaces[j]))
             port = flow_port(base, address, float(u), float(v), level, float(accumulation[i]))
             incoming[j].append(port)
         outlets.append(port)
@@ -1819,7 +1854,7 @@ def refine_patch(base: WorldBackbone, parent: CellState, ground_m: NDArray) -> R
         raw.astype(float, copy=True),
     )
 
-    features, footprints = _local_features(base, patch, wet)
+    features, footprints = _local_features(base, patch, wet, groups)
     all_features = {f.feature_id: f for f in (*parent.inherited, *features)}
     children = []
     for child in patch.children:
@@ -1862,7 +1897,12 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
 
     _validate_parent(base, parent)
     addresses, _ = _children_geometry(base, parent)
-    points = np.asarray([flow_port(base, a, 0.5, 0.5, 0.0, 0.0).position for a in addresses])
+    ports = [flow_port(base, a, 0.5, 0.5, 0.0, 0.0) for a in addresses]
+    for i, j in _PAIRS:
+        for t in (np.arange(_COURSE_SAMPLES) + 0.5) / _COURSE_SAMPLES:
+            u, v = i % 4 + 0.5 + t * (j % 4 - i % 4), i // 4 + 0.5 + t * (j // 4 - i // 4)
+            ports.append(flow_port(base, parent.address, float(u) / 4, float(v) / 4, 0.0, 0.0))
+    points = np.asarray([port.position for port in ports])
     if base.world.geometry == "sphere":
         x, y, z = points.T
         first = np.rad2deg(np.arctan2(y, x))
@@ -1878,7 +1918,8 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
         base.world, *moved.positions(shown), (first, second), moved.positions(detail)
     )
     ground = base.world.height_min_m + ground * (base.world.height_range_m / 65535)
-    return refine_patch(base, parent, ground)
+    courses = ground[16:].reshape(-1, _COURSE_SAMPLES).min(axis=1)
+    return refine_patch(base, parent, ground[:16], courses)
 
 
 @dataclass(frozen=True, order=True)
