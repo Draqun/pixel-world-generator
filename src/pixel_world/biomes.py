@@ -21,7 +21,7 @@ from pixel_world.conditioning import (
     _unit,
     water_model,
 )
-from pixel_world.noise import value_noise_channels
+from pixel_world.noise import gradient_noise
 from pixel_world.overview import ROW_BATCH, anchor_distance_m, sample_positions
 from pixel_world.regional import Region, _positions, _terrain_field
 from pixel_world.seeds import step_rng
@@ -126,7 +126,7 @@ DRY_WORLD_M = 4_000_000.0
 _NOISE_BATCH = 16_384
 _ANCHOR_M = 1e-6  # as in conditioning: a computed sample centre is still the anchor itself
 # A turn by 73 degrees about a skew axis. Its powers never bring a lattice plane back onto a
-# map axis, so no octave of the climate shows straight edges or axis-aligned blobs.
+# map axis, and no two octaves share a lattice.
 _TURN = np.array(((6, 2, 3), (2, 3, -6), (-3, 6, 2))) / 7
 
 
@@ -200,7 +200,7 @@ def _noise(
     stream: str,
     start: float = 0.0,
 ) -> NDArray[np.float64]:
-    """`start` plus weighted value noise of `octaves` (spacing in metres, weight) at carrier points.
+    """`start` plus weighted gradient noise of `octaves` (spacing, weight) at carrier points.
 
     3D noise: on the sphere's surface, on a cylinder as long around as a wrapped world, or on a
     plane, each octave turned out of the map's axes.
@@ -223,13 +223,13 @@ def _noise(
 
 
 def _octaves(world, stream, where, octaves, total):
-    """Add value noise of each (spacing, weight) octave at `where` (3 x N) to `total`."""
+    """Add gradient noise of each (spacing, weight) octave at `where` (3 x N) to `total`."""
     salts = step_rng(world.seed, stream).integers(0, 2**64, len(octaves), np.uint64)
     turn = np.eye(3)
     for (spacing, weight), salt in zip(octaves, salts, strict=True):
         turn = _TURN @ turn
         at = tuple((row[0] * where[0] + row[1] * where[1] + row[2] * where[2]) for row in turn)
-        total += weight * value_noise_channels(tuple(a / spacing for a in at), salt, None, 1)[0]
+        total += weight * gradient_noise(tuple(a / spacing for a in at), salt)
     return total
 
 
@@ -977,6 +977,7 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "gain_m": WETLAND_GAIN_M,
                 "most_m": WETLAND_MOST_M,
                 "stream": WETLAND_STREAM,
+                "noise": "weighted, turned 3D gradient noise",
                 "octaves_metres_and_weight": [list(o) for o in WETLAND_OCTAVES],
             },
             "snow": {
@@ -987,8 +988,8 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "stream": SNOW_STREAM,
                 "offset_bound_degrees": SNOW_OFFSET_DEG,
                 "offset": (
-                    "3D value noise at carrier directions; octaves a quarter apart in height and "
-                    f"spacing, spacing {_EDGE_SPACING} times the height as an arc, down to 7 m"
+                    "3D gradient noise at carrier directions; octaves a quarter apart in height "
+                    f"and spacing, spacing {_EDGE_SPACING} times the height as an arc, down to 7 m"
                 ),
             },
             "tundra": {
@@ -997,7 +998,7 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "min_degrees": TUNDRA_DEG,
                 "stream": BAND_STREAM,
                 "offset_bound_degrees": BAND_OFFSET_DEG,
-                "offset": "value noise built like biome.snow.offset",
+                "offset": "gradient noise built like biome.snow.offset",
             },
             "desert": {
                 "geometry": "spherical worlds only",
@@ -1042,7 +1043,10 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
             },
             "climate": {
                 "stream": CLIMATE_STREAM,
-                "method": "0.5 + weighted, turned 3D value noise at carrier points, within [0, 1]",
+                "method": (
+                    "0.5 + weighted, turned 3D gradient noise at carrier points, within [0, 1]; "
+                    "its lattice is 1.5 times the listed spacings"
+                ),
                 "octaves_cells_of_long_axis_and_weight": [list(o) for o in CLIMATE_CELLS],
                 "octaves_metres_and_weight": [list(o) for o in CLIMATE_LENGTHS_M],
             },

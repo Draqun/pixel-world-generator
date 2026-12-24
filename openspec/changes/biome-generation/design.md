@@ -68,8 +68,8 @@ already at weight 0.35). With it, the share of forest changes by 2 to 6 percent 
 wetter and interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
 The wetland width follows the climate alone.
 
-- `climate` is coordinate-keyed value noise from the stream `world.biomes.moisture`, built like the
-  terrain detail: periodic on wrapped worlds, 3D on spheres. Two octaves span 4 and 16 cells of the
+- `climate` is coordinate-keyed gradient noise from the stream `world.biomes.moisture`, 3D at
+  carrier points: on a plane, on a cylinder for wrapped worlds and on the surface of spheres. Two octaves span 4 and 16 cells of the
   world's long axis (or cube-face edge), with weights 0.50 and 0.40. Five more are 4096, 512, 128, 32
   and 8 m, with weights 0.04, 0.07, 0.04, 0.015 and 0.005. This gives climate regions on the overview
   and patches with natural edges in regions. Each octave is turned out of the map's axes, so no
@@ -127,7 +127,7 @@ hemisphere's snow line plus an offset:
 
 - line: 66.5 degrees, moved by 10 degrees with the season. Northern summer: north 76.5, south 56.5.
   Northern winter: north 56.5, south 76.5. Spring and autumn: 66.5 both;
-- offset: coordinate-keyed value noise on the unit direction from the stream `world.biomes.snow`,
+- offset: coordinate-keyed gradient noise on the unit direction from the stream `world.biomes.snow`,
   within 10 degrees in total. Coarse octaves shape the edge on the overview; octaves of a few
   kilometres down to tens of metres make it ragged in 1 m regions. The edge is therefore never a
   line of latitude. The offset is read where the edge lies in spring (the latitude minus the
@@ -137,6 +137,21 @@ hemisphere's snow line plus an offset:
 works only with `--biomes`. Flat worlds have no latitude and reject any other season. A season is a
 view: it changes snow only, never terrain, water, slope, moisture, `world.json` or world identity.
 The requested name is recorded, so spring and autumn exports coexist with identical rasters.
+
+### Gradient noise for every biome field
+
+Climate, wetland width and the snow and band offsets first used value noise (a random value at every
+lattice corner). Its level lines follow the lattice: they ran along it 2.2 times as often as across
+it, up to 4 times on a slice parallel to it, and the owner saw straight edges and square corners.
+Turning each octave moved the lines off the map axes but kept them. A random slope at every corner
+(gradient noise) has no preferred direction (0.9) and costs one hash per corner, as before. The
+result is scaled to the spread of value noise, so the limits keep their shares, and clipped to -1 to 1
+(0.4% of values), so the offsets keep their bounds. Its lattice is 1.5 times the listed spacings:
+gradient noise is zero at every corner and drew patches a third smaller on the same lattice. Terrain,
+water and coasts keep value noise.
+
+Rejected: a domain warp (still 1.2 and another noise read) and the sum of two turned value noises
+(1.0, but twice the hashes).
 
 ### Agreement at overview anchors
 
@@ -166,7 +181,7 @@ IDs: 0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow. First match wins
 6. grassland.
 
 The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + n)`, at most 128 m, where `n`
-is value noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
+is gradient noise of 96, 40, 16 and 6 m (weights 0.9, 0.6, 0.4 and 0.2) from the stream
 `world.biomes.wetland`. A constant width looked like a tube around every river. Without the
 clamp to 64 m, up to 37% of the wettest places hit the limit of 128 m and showed its smooth outline;
 with it, about 1%.
