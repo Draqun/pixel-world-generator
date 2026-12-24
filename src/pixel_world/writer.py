@@ -46,6 +46,16 @@ from pixel_world.region_water import (
     region_water_preview,
 )
 from pixel_world.regional import Region, generate_region, region_metadata
+from pixel_world.settlements import (
+    LEGEND,
+    MASK_LAYER,
+    RECORDS_LAYER,
+    SETTLEMENT_PREVIEW_LAYER,
+    check_region_settlements,
+    region_settlement_document,
+    region_settlement_metadata,
+    region_settlements,
+)
 from pixel_world.world import (
     CoverageRecord,
     HydrologyDefinition,
@@ -150,7 +160,7 @@ def _project_readme(world: WorldDefinition) -> str:
             "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
             "unless exported with --water none.\n"
             "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
-            "Settlements"
+            "Regional exports with --settlements add towns. Villages, fortresses"
         )
     return f"""# World project
 
@@ -197,6 +207,10 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
         files[BIOME_LAYER] = "Categorical uint8 biome IDs, aligned with heightmap.png."
         files[PREVIEW_LAYER] = "Biome colours under a light hillshade; preview only."
+    if "settlements" in meta:
+        files[RECORDS_LAYER] = "Settlements whose footprint disc shows in this region."
+        files[MASK_LAYER] = "Categorical uint8 settlement footprints, aligned with heightmap.png."
+        files[SETTLEMENT_PREVIEW_LAYER] = "Footprints over relief and water; preview only."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -367,6 +381,23 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "forest dark green, wetland grey-green, rock grey-brown, snow white, tundra pale "
             "grey-khaki, desert sand.\n\n"
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
+        )
+    if "settlements" in meta:
+        town = meta["settlements"]["town"]
+        legend = ", ".join(f"{code} = {name}" for name, code in LEGEND.items())
+        shading += (
+            "\n\n## Settlements\n\n"
+            f"{MASK_LAYER} labels: {legend}. Only towns are placed so far.\n"
+            f"A footprint is the disc of {town['radius_m']:.0f} m around a centre, without water "
+            "and without\nground whose natural slope over one metre exceeds "
+            f"{town['max_slope_degrees']:.0f} degrees. Heights are not\nlevelled.\n\n"
+            f"{RECORDS_LAYER} lists every settlement whose footprint disc shows in this region:\n"
+            "a stable id, major flag, world position, pixel x and y of the centre (outside the\n"
+            "image when only an edge shows; ground_m is then null), coast flag and fresh_water_m,\n"
+            f"the distance to lake or river water, at most {town['river_join_m']:.0f}.\n"
+            "A town is the same in every region that shows it and in every season. None stands on\n"
+            "desert or tundra, and a tile of the world without a fitting site stays empty.\n"
+            f"{SETTLEMENT_PREVIEW_LAYER}: footprints red, their discs outlined, centres white."
         )
     return f"""# {kind}
 
@@ -786,18 +817,22 @@ def write_region(
     water: str = "auto",
     biomes: bool = False,
     season: str = "spring",
+    settlements: bool = False,
 ) -> Path:
     """Publish complete region artifacts once, then register their hashes atomically."""
     from pixel_world.png import encode_png
 
     water = check_region_water(definition, water)
     check_region_biomes(definition, biomes, season)
+    check_region_settlements(definition, settlements)
     project = load_project(out, expected=definition)
     meta = region_metadata(definition, region)
     if water == "detailed":
         meta = region_water_metadata(definition, meta)
     if biomes:
         meta = region_biome_metadata(meta, season)
+    if settlements:
+        meta = region_settlement_metadata(definition, meta)
     metadata = canonical_json(meta)
     area_id = "region-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "regions" / area_id
@@ -809,9 +844,10 @@ def write_region(
         directory,
         "region already exists; select another area or use a fresh project",
     )
-    margin = ROCK_STEP_M if biomes else 0  # both slopes read samples beyond the region
-    kept = {} if biomes else None
-    if water == "detailed" or biomes:  # biomes read the region's water and its categories
+    # Slopes read samples beyond the region.
+    margin = ROCK_STEP_M if biomes else 1 if settlements else 0
+    kept = {} if biomes or settlements else None
+    if water == "detailed" or kept is not None:  # both read the region's water and categories
         ringed, category, found = generate_region_water(
             definition, region, margin=margin, kept=kept
         )
@@ -829,6 +865,16 @@ def write_region(
     if biomes:
         arrays = region_layers(definition, region, ringed, category, found, kept, season)
         layers |= {name: encode_png(array) for name, array in arrays.items()}
+    if settlements:
+        records, mask, preview = region_settlements(
+            definition, region, pixels, category, kept["natural"]
+        )
+        document = region_settlement_document(definition, region, records)
+        layers |= {
+            RECORDS_LAYER: canonical_json(document),
+            MASK_LAYER: encode_png(mask),
+            SETTLEMENT_PREVIEW_LAYER: encode_png(preview),
+        }
     files = {
         "heightmap.png": encode_png(pixels),
         "heightmap.r16": pixels.astype("<u2").tobytes(),

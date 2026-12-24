@@ -248,6 +248,50 @@ On Earth-sized worlds of seeds 42 and 7 desert covers 14 and 25 percent of the l
 5. The dry subtropical belt is weak where dry interiors dominate (seed 7), because dryness weighs as
 much as latitude there. The band constants were picked on these two worlds only.
 
+## Regional settlements
+
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --settlements"`, or
+`write_region(..., settlements=True)`, adds `settlements.json`, `settlements.png` and
+`settlements-preview.png` to a region of an enabled world. Only towns exist so far. The switch changes
+no other raster and not `water.json`; without it no file changes.
+
+**Tiles.** A flat world has `round(width / 8 km)` by `round(height / 8 km)` equal tiles, at least one
+each way, and they wrap where the world wraps. A sphere has `round(face edge / 8 km)` tiles along each
+cube-face edge at equal angles, which keeps the largest tile within 1.42 times the area of the
+smallest. A tile holds at most one town, whose footprint disc of 200 m lies inside the tile, so towns
+never overlap. The ID names the tile: `town:<face>:<column>:<row>`, for example `town:flat:3:5`.
+
+**Which tiles.** A tile tries with a chance of 0.5. Tiles are also grouped into square blocks, at most 16
+along the long axis of a flat world and 4 along a cube-face edge. Each block names one major tile, which
+always tries. It is chosen from backbone data alone: nearness to water, coast within 4 km, river joins
+and a seeded tie-break, among 48 random tiles and up to 24 tiles with a point on a backbone river.
+
+**The site.** Two steps:
+
+1. Up to 20 places in the middle 60% of the tile (12 random, up to 8 on backbone rivers, joins first)
+   are ranked by level ground, backbone water, coast and river join, leaving out places in the sea, in
+   a backbone lake and on desert or tundra.
+2. The refined water of the 1024 m box around the best one is queried, and a 32 m grid of points is
+   scored: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable share of the
+   disc - 0.5 on wetland - 1 on snow. The first point in grid order wins a tie.
+
+A point fits when its natural height is above the sea, it is more than 24 m from lake or river water,
+its slope on the grid is at most 8 degrees, and at least 70% of its disc is dry, within that slope and
+neither desert nor tundra. The biome is that of the land without snow, so a season moves no town. Only
+points whose disc lies inside the box count. If none fits, the tile stays empty; no other box is tried.
+
+- The 24 m and `fresh_water_m` are metres on the ground, looked up in 64 directions. The score uses
+  carrier metres, as moisture does. Water and joins count up to 128 m only: that much context every
+  water query holds, so a wider query chooses the same site.
+- A join is where a river ends on the course of another, or where two end at the start of the next.
+- Random numbers come from the streams `settlements.majors` and `settlements.towns`, each extended with
+  the block or tile address.
+- `settlements.png` holds the pixels of the disc that are dry in `water.png` and whose natural slope
+  over one metre is at most 8 degrees. All constants are in `metadata.json`.
+- On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
+
+Cost: each town a region may show takes one water query of its own box, whatever the region's size.
+
 ## Globe picture
 
 `make world-globe PROJECT=path ARGS="--biomes"` draws a saved overview of a spherical world as four

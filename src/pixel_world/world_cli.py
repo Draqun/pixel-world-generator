@@ -259,12 +259,25 @@ def region_export(
         help="Add slope, moisture and biome layers (hydrology worlds only)",
     ),
     season: str = typer.Option("spring", "--season", help=SEASON_HELP),
+    settlements: bool = typer.Option(
+        False,
+        "--settlements",
+        help="Add towns: records, footprints, preview (hydrology worlds only)",
+    ),
 ) -> None:
-    """Export terrain, optional water and optional biome layers on a saved world's fixed grid."""
+    """Export terrain and optional water, biome and settlement layers of a saved world."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
-        directory = write_region(project, world, grid, water=water, biomes=biomes, season=season)
+        directory = write_region(
+            project,
+            world,
+            grid,
+            water=water,
+            biomes=biomes,
+            season=season,
+            settlements=settlements,
+        )
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
     typer.echo(

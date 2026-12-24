@@ -8,9 +8,9 @@ update both roadmaps. Show the listed images to the owner.
 
 Owner sees: preview of a town at a river join and one on a coast.
 
-- [ ] 1.1 Add the town lattice and major-tile choice for flat, wrapped and spherical worlds in `settlements.py`; verify tile addresses across the wrap join and cube faces, stream isolation and order independence.
-- [ ] 1.2 Add the two-step site choice and footprint mask; verify dry in-tile centres, slope and buildable limits, the same site under a wider water query and stable ties.
-- [ ] 1.3 Add `region-export --settlements` with `settlements.json`, `settlements.png` and a preview; verify overlapping regions agree, unchanged bytes without the switch, rejection without hydrology and repeat hashes, and report time and memory.
+- [x] 1.1 Add the town lattice and major-tile choice for flat, wrapped and spherical worlds in `settlements.py`; verify tile addresses across the wrap join and cube faces, stream isolation and order independence.
+- [x] 1.2 Add the two-step site choice and footprint mask; verify dry in-tile centres, slope and buildable limits, the same site under a wider water query and stable ties.
+- [x] 1.3 Add `region-export --settlements` with `settlements.json`, `settlements.png` and a preview; verify overlapping regions agree, unchanged bytes without the switch, rejection without hydrology and repeat hashes, and report time and memory.
 
 ## 2. Villages and fortresses
 
