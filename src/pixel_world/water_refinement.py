@@ -1101,20 +1101,23 @@ def _route_channel(
 
 
 def polygon_area(base: WorldBackbone, vertices: tuple) -> float:
-    a, *others = map(np.asarray, vertices)
+    a, others = np.asarray(vertices[0]), np.asarray(vertices[1:])
+    sphere = base.world.geometry == "sphere"
+    sides = others if sphere else others - a
     total = 0.0
-    for q, r in zip(others[:-1], others[1:], strict=True):
-        if base.world.geometry == "sphere":
+    # One np.cross for all triangles: its overhead per call is far more than its work.
+    for q, r, normal in zip(others[:-1], others[1:], np.cross(sides[:-1], sides[1:]), strict=True):
+        if sphere:
             total += (
                 2
                 * math.atan2(
-                    float(np.dot(a, np.cross(q, r))),
+                    float(np.dot(a, normal)),
                     1 + float(np.dot(a, q) + np.dot(q, r) + np.dot(r, a)),
                 )
                 * base.world.radius_m**2
             )
         else:
-            total += float(np.cross(q - a, r - a)[2]) / 2
+            total += float(normal[2]) / 2
     return abs(total)  # the signs make it right for an outline that is not convex, too
 
 
@@ -1516,11 +1519,7 @@ def _children_geometry(
     base: WorldBackbone, parent: CellState
 ) -> tuple[tuple[CellAddress, ...], NDArray]:
     p = parent.address
-    addresses = tuple(
-        CellAddress(p.face, p.level + 1, p.x * 4 + x, p.y * 4 + y)
-        for y in range(4)
-        for x in range(4)
-    )
+    addresses = _child_addresses(p)
     areas, corners = [], {}  # neighbouring children share corners
     for address in addresses:
         x0, y0, x1, y1 = address.bounds
@@ -1710,6 +1709,14 @@ def _last_resort_route(base: WorldBackbone, parent: CellState, raw: NDArray) -> 
 # Neighbouring children, and how many ground samples lie evenly on the way between their centres.
 _PAIRS = tuple((i, j) for i in range(16) for j in _neighbours(i) if i < j)
 _COURSE_SAMPLES = 4
+_COURSE_POINTS = tuple(  # of all pairs in turn, as shares of the parent cell
+    (
+        float(i % 4 + 0.5 + t * (j % 4 - i % 4)) / 4,
+        float(i // 4 + 0.5 + t * (j // 4 - i // 4)) / 4,
+    )
+    for i, j in _PAIRS
+    for t in (np.arange(_COURSE_SAMPLES) + 0.5) / _COURSE_SAMPLES
+)
 
 
 def _breach(
@@ -1891,18 +1898,33 @@ def refine_patch(
     return replace(patch, children=tuple(children), features=features, footprints=footprints)
 
 
-def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
-    """Sample coordinate-keyed terrain for one canonical patch; no neighbouring fine work."""
+def _child_addresses(parent: CellAddress) -> tuple[CellAddress, ...]:
+    return tuple(
+        CellAddress(parent.face, parent.level + 1, parent.x * 4 + x, parent.y * 4 + y)
+        for y in range(4)
+        for x in range(4)
+    )
+
+
+GROUND_BATCH = 256  # patches whose terrain is sampled at once; the size changes no value
+
+
+def _patch_ground(base: WorldBackbone, parents: list[CellAddress]) -> tuple[NDArray, NDArray]:
+    """Coordinate-keyed terrain of cells at their children and the lowest between each of _PAIRS.
+
+    Rows are cells. A batch of any size gives the same values.
+    """
     from pixel_world.regional import anchor_span_m, terrain_samples
 
-    _validate_parent(base, parent)
-    addresses, _ = _children_geometry(base, parent)
-    ports = [flow_port(base, a, 0.5, 0.5, 0.0, 0.0) for a in addresses]
-    for i, j in _PAIRS:
-        for t in (np.arange(_COURSE_SAMPLES) + 0.5) / _COURSE_SAMPLES:
-            u, v = i % 4 + 0.5 + t * (j % 4 - i % 4), i // 4 + 0.5 + t * (j // 4 - i // 4)
-            ports.append(flow_port(base, parent.address, float(u) / 4, float(v) / 4, 0.0, 0.0))
-    points = np.asarray([port.position for port in ports])
+    points = []
+    for parent in parents:
+        for address in _child_addresses(parent):
+            x0, y0, x1, y1 = address.bounds
+            points.append(_point(base, address.face, (x0 + x1) / 2, (y0 + y1) / 2)[1])
+        x0, y0, x1, y1 = parent.bounds
+        for u, v in _COURSE_POINTS:
+            points.append(_point(base, parent.face, x0 + u * (x1 - x0), y0 + v * (y1 - y0))[1])
+    points = np.asarray(points)
     if base.world.geometry == "sphere":
         x, y, z = points.T
         first = np.rad2deg(np.arctan2(y, x))
@@ -1918,8 +1940,16 @@ def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
         base.world, *moved.positions(shown), (first, second), moved.positions(detail)
     )
     ground = base.world.height_min_m + ground * (base.world.height_range_m / 65535)
-    courses = ground[16:].reshape(-1, _COURSE_SAMPLES).min(axis=1)
-    return refine_patch(base, parent, ground[:16], courses)
+    ground = ground.reshape(len(parents), -1)
+    courses = ground[:, 16:].reshape(len(parents), len(_PAIRS), -1).min(axis=2)
+    return ground[:, :16], courses
+
+
+def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
+    """Sample coordinate-keyed terrain for one canonical patch; no neighbouring fine work."""
+    _validate_parent(base, parent)
+    (ground,), (courses,) = _patch_ground(base, [parent.address])
+    return refine_patch(base, parent, ground, courses)
 
 
 @dataclass(frozen=True, order=True)
@@ -2137,7 +2167,7 @@ def query_water(
         nonlocal evaluated, peak
         if parent.address.level >= base.mesh.layout.depth:
             return
-        patch = refine_cell(base, parent)
+        patch = refine_patch(base, parent, *ground[parent.address])
         evaluated += 1
         peak = max(peak, parent.address.level + 1)
         collect(patch.features, patch.footprints)
@@ -2145,10 +2175,21 @@ def query_water(
             if _touches(child.address, working):
                 visit(child)
 
-    for parent in root_cells(base) if cells is None else cells:
-        if _touches(parent.address, working):
-            collect(parent.inherited, parent.footprints)
-            visit(parent)
+    parents = [
+        parent
+        for parent in (root_cells(base) if cells is None else cells)
+        if _touches(parent.address, working)
+    ]
+    # Which patches are needed depends on addresses only, so their terrain is sampled together.
+    ground, level = {}, [parent.address for parent in parents]
+    for _ in range(base.mesh.layout.depth):
+        for start in range(0, len(level), GROUND_BATCH):
+            batch = level[start : start + GROUND_BATCH]
+            ground.update(zip(batch, zip(*_patch_ground(base, batch), strict=True), strict=True))
+        level = [a for cell in level for a in _child_addresses(cell) if _touches(a, working)]
+    for parent in parents:
+        collect(parent.inherited, parent.footprints)
+        visit(parent)
     if evaluated != expected:
         raise ValueError("canonical refinement work does not match preflight")
     return RefinedWater(

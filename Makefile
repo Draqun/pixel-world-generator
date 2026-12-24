@@ -65,7 +65,7 @@ overview-reference: ## Generate new seed-42 overview reference projects (choose 
 regional-reference: ## Export six regional fixtures, check seams and measure resources (fresh OUT)
 	uv run python scripts/regional_reference.py $(OUT)/regional-reference
 
-water-world-reference: ## Export world-water and biome overviews and crops, check and measure (fresh OUT)
+water-world-reference: ## Export water, biome and settlement overviews and crops, check and measure (fresh OUT)
 	uv run python scripts/water_world_reference.py $(OUT)/water-world-reference
 
 world-create: ## Create a project (PROJECT=path ARGS="--seed 42 --geometry flat ...")

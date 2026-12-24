@@ -79,7 +79,9 @@ SHALL NOT drop a village.
 ### Requirement: Major towns appear on the overview
 Every block of town tiles SHALL name at most one major tile from backbone data. The overview export
 SHALL list exactly the towns of those tiles that have a fitting site, at the same positions that
-regions give them.
+regions give them. It SHALL be published as its own overview variant that changes no other export, and
+its preview SHALL mark every listed town. The command SHALL report on standard error how many tiles it
+will search before the first one.
 
 #### Scenario: Overview and region agree
 - **WHEN** a region is exported around a town listed on the overview
@@ -88,6 +90,14 @@ regions give them.
 #### Scenario: Bounded list
 - **WHEN** an Earth-sized world is exported
 - **THEN** the overview lists no more than 96 towns
+
+#### Scenario: Export order
+- **WHEN** a region and the settlement overview are exported in either order
+- **THEN** the files of both are the same and earlier exports keep their bytes
+
+#### Scenario: Towns that crowd
+- **WHEN** the markers of two towns in different pixels overlap on the preview
+- **THEN** the dot at the listed pixel of each stays visible
 
 ### Requirement: Footprints are exported as a mask
 A region export SHALL write `settlements.png`, aligned with the heightmap, with 0 none, 1 village,
@@ -99,9 +109,10 @@ kind's natural slope limit. Heights SHALL not be levelled.
 - **THEN** its water pixels are 0 in the mask
 
 ### Requirement: Settlement records are stable references
-`settlements.json` SHALL list, sorted by ID, every settlement whose footprint disc touches the
-export. A record SHALL hold ID, kind, major flag, world position, pixel position, radius, centre
-height, coast flag and fresh-water distance. The ID SHALL be made of kind and tile address.
+`settlements.json` of a region SHALL list, sorted by ID, every settlement whose footprint disc touches
+it. A record SHALL hold ID, kind, major flag, world position, pixel position, radius, centre
+height, coast flag and fresh-water distance. The centre height of an overview record SHALL be null,
+because an overview sample is not the ground of a town. The ID SHALL be made of kind and tile address.
 
 #### Scenario: Overlay
 - **WHEN** a record has pixel x=12 and y=34 inside the export

@@ -333,7 +333,7 @@ def test_readme_hydrology_examples_run(tmp_path, args):
 def test_readme_overview_water_examples_run(tmp_path):
     readme = Path("README.md").read_text(encoding="utf-8")
     variants = re.findall(r'world-overview PROJECT=out/water-flat ARGS="([^"]*)"', readme)
-    assert variants == ["--water none", "--water major", "--biomes"]
+    assert variants == ["--water none", "--water major", "--biomes", "--settlements"]
     path = tmp_path / "w"
 
     def make(target, args):
@@ -347,7 +347,12 @@ def test_readme_overview_water_examples_run(tmp_path):
     for variant in variants:
         make("world-overview", variant)
     areas = [record.area_id for record in load_project(path).coverage]
-    assert areas == ["overview", "overview-biomes-spring", "overview-major"]
+    assert areas == [
+        "overview",
+        "overview-biomes-spring",
+        "overview-major",
+        "overview-settlements",
+    ]
 
 
 def test_world_help_lists_commands(capsys):
@@ -429,13 +434,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "5634c561d259d11d25ae1ec0b129534885b8534c6eb163c511b1afe2f2fb7367"
+        "78e27ec002b3afb18be0e70fcbc4318253eee85cfef56701d77155d4d9a5c084"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "9fa6af2e9a61c849425342f1268bb43f35878ebdc98f154da092bbceb0e1946d"
+    assert digest.hexdigest() == "4b2713a62458ad48ce413cc55813c886065b82986d2b90f6ea80d02623cf2462"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])

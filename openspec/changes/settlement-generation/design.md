@@ -111,6 +111,21 @@ position. A region can tell whether a tile is major without looking at any other
 | 4000 km | 66 and 99 | about 2 min |
 | Earth-sized | 84 and 76 | 11 to 13 min |
 
+These are from the prototype. The finished `world-overview --settlements`, seed 42, one process, on a
+shared machine with a load of 22 to 25:
+
+| World | Major tiles | Towns | CPU time of the export | Peak memory |
+|---|---|---|---|---|
+| 256 km | 109 | 109 | 3.3 min | 147 MiB |
+| 4000 x 2000 km, wrapped | 62 | 62 | 3.1 min | 123 MiB |
+| Earth-sized | 80 | 64 | 9.1 min | 475 MiB |
+
+It was not timed on an idle machine; at this load CPU time itself varies by up to a factor of two. The
+refinement of the water takes most of it. The patches a query needs follow from their addresses, so
+their terrain is sampled in batches before the first is refined; one call per patch took the
+Earth-sized export 26 min of CPU time. What is left is spread over the shapes of small lakes and the
+routing of each patch, with no single place to save it.
+
 The cost is one water query per major town. Asking for all boxes in one query did not help.
 
 ### How many
@@ -150,8 +165,13 @@ for a whole world. The finished code gives 4 towns, 11 to 23 villages and 0 to 2
 | `ground_m` | exported height at the centre pixel; null when the centre is outside the export, so it is the one field besides `x`, `y` that differs between regions |
 | `coast`, `fresh_water_m` | coast within 256 m; distance to lake or river water, capped at 128 |
 
-- `world-overview --settlements` publishes its own variant with the major towns in JSON and a preview
-  with markers. No overview mask: a footprint is far smaller than a pixel.
+- `world-overview --settlements` publishes its own variant, `overview-settlements/`, with the major
+  towns in JSON and a preview with markers on the spring biome map. No overview mask: a footprint is far
+  smaller than a pixel. It cannot be combined with `--biomes` or `--water major`: the preview shows both,
+  and a combined variant would need a directory per season for the same towns.
+- Overview records have the fields of region records. `x` and `y` are overview pixels and `ground_m` is
+  null: the overview sample can lie kilometres from the town.
+- One process, one town after another. Progress goes to standard error, so standard output stays JSON.
 
 ### What roads and borders get
 
@@ -189,7 +209,7 @@ for a whole world. The finished code gives 4 towns, 11 to 23 villages and 0 to 2
 - [Oases] Because 70% of the disc must be off the desert, only a green strip wide enough for that gets a
   town. On an Earth-sized world (seed 42) 3 of 12 tiles with desert in the middle had a fitting site,
   against 16 of 16 with grassland or forest there.
-- [Earth overview takes over 10 minutes] Opt-in, computed once per published variant.
+- [Earth overview takes about 9 minutes under load] Opt-in, computed once per published variant.
 - [Fortresses have little high ground] On smooth terrain they stand 0.3 to 2.7 m above their
   surroundings, 1.2 to 1.5 m in the median, on worlds of 256 km and more. Accepted;
   terrain is not changed here.

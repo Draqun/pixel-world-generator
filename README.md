@@ -466,7 +466,8 @@ make region-export PROJECT=out/water-sphere \
 `major` belongs to overviews; it, `exact`, unknown values and `detailed` on a world without
 hydrology fail before generation or any write. In Python, `write_region(..., water=...)` takes the
 same values. `make water-world-reference` exports reference overviews and crops into
-`out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements.
+`out/water-world-reference/` (choose a fresh `OUT`), with a `README.md` and measurements. Its three
+[settlement overviews](#settlement-overview) take most of its time.
 
 #### Biome layers
 
@@ -515,8 +516,8 @@ In Python, `write_region(..., biomes=True)`.
 fortresses to the region.
 
 - `settlements.json`: every settlement whose footprint disc shows in the region (radius 200 m for a
-  town, 100 m for a village, 50 m for a fortress), with a stable `id`, `kind`, `major` flag, `world` position, pixel `x` and `y` of the centre, `radius_m`,
-  `ground_m`, `coast` flag and `fresh_water_m`, the distance to lake or river water (at most 128);
+  town, 100 m for a village, 50 m for a fortress), with a stable `id`, `kind`, `major` flag,
+  `world` position, pixel `x` and `y` of the centre, `radius_m`, `ground_m`, `coast` flag and `fresh_water_m`, the distance to lake or river water (at most 128);
 - `settlements.png`: footprints aligned with `heightmap.png`: 0 none, 1 village, 2 town, 3 fortress.
   Water inside a disc stays 0, and so does ground steeper than 8 degrees for a town, 12 for a village
   and 25 for a fortress;
@@ -529,7 +530,7 @@ same taste in tiles of about 2 km, two in five of which try. A quarter of the la
 one fortress, on ground higher than its surroundings. Villages and fortresses keep their distance from
 the town. A tile without a fitting site stays empty; no town or village stands on desert or tundra, a
 fortress may. A few large tiles spread over the whole world always try: their towns are the `major`
-ones. A settlement depends on the world and its own large tile only, so every region that shows it
+ones, which the [settlement overview](#settlement-overview) lists. A settlement depends on the world and its own large tile only, so every region that shows it
 gives the same place, in any order and season
 ([rules](docs/world-hydrology.md#regional-settlements)). When only the edge of a disc shows, `x` and
 `y` lie outside the image and `ground_m` is null. All other layers are identical with and without
@@ -582,6 +583,27 @@ edges of forest, desert and tundra and hides lone samples.
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--biomes"
 ```
+
+#### Settlement overview
+
+`world-overview --settlements`, for worlds with hydrology, writes `overview-settlements/` with
+`heightmap.png`, `settlements.json` and `settlements-preview.png`: the `major` towns of the whole
+world, at most 256 on a flat world and 96 on a sphere, marked in red on the spring biome map. Records
+are those of `region-export --settlements`, with `x` and `y` in overview pixels and `ground_m` null,
+because a sample here is not a town's ground. A region around a listed position holds the same town,
+whichever is exported first. Other towns, villages and fortresses exist in regions only. The switch
+cannot be combined with `--biomes` or `--water major`, whose maps its preview already shows, and
+other exports keep their bytes.
+
+Each town takes its own look at the fine water, so this export runs for minutes. On a busy
+machine (load 22 to 25) a 256 km world took 3 and an Earth-sized one 9. Progress goes to standard
+error.
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--settlements"
+```
+
+In Python, `write_settlement_overview(Path("out/water-flat"), world)`.
 
 #### Seasons
 

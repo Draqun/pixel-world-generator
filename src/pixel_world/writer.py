@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -52,6 +53,10 @@ from pixel_world.settlements import (
     RECORDS_LAYER,
     SETTLEMENT_PREVIEW_LAYER,
     check_region_settlements,
+    major_towns,
+    overview_settlement_document,
+    overview_settlement_metadata,
+    overview_settlement_preview,
     region_settlement_document,
     region_settlement_metadata,
     region_settlements,
@@ -160,7 +165,8 @@ def _project_readme(world: WorldDefinition) -> str:
             "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
             "unless exported with --water none.\n"
             "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
-            "Regional exports with --settlements add towns, villages and fortresses.\nRoads"
+            "Regional exports with --settlements add towns, villages and fortresses,\n"
+            "`overview-settlements/` shows the major towns of the world.\nRoads"
         )
     return f"""# World project
 
@@ -207,7 +213,10 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         files[MOISTURE_LAYER] = "Uint8 moisture proxy, aligned with heightmap.png."
         files[BIOME_LAYER] = "Categorical uint8 biome IDs, aligned with heightmap.png."
         files[PREVIEW_LAYER] = "Biome colours under a light hillshade; preview only."
-    if "settlements" in meta:
+    if "settlements" in meta and not regional:
+        files[RECORDS_LAYER] = "The major towns of the whole world."
+        files[SETTLEMENT_PREVIEW_LAYER] = "Town markers over the biome map; preview only."
+    elif "settlements" in meta:
         files[RECORDS_LAYER] = "Settlements whose footprint disc shows in this region."
         files[MASK_LAYER] = "Categorical uint8 settlement footprints, aligned with heightmap.png."
         files[SETTLEMENT_PREVIEW_LAYER] = "Footprints over relief and water; preview only."
@@ -324,6 +333,22 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "edges and lone samples; biome.png keeps every sample."
         )
         preview = ""
+    elif "settlements" in meta and not regional:
+        size = meta["settlements"]["majors"]["block_tiles"]
+        shading = (
+            "## Major towns\n\n"
+            f"The world is divided into blocks of {size} x {size} town tiles. Each names at most\n"
+            "one major tile, and settlements.json lists the town of each that has a fitting site:\n"
+            "a stable id, world position, pixel x and y here, coast flag and fresh_water_m, the\n"
+            "distance to lake or river water. A region export with --settlements around a listed\n"
+            "position holds the same town at the same position. ground_m is null, because a\n"
+            "sample of this overview is not the ground of a town. Other towns, villages and\n"
+            "fortresses exist too: only region exports show them.\n\n"
+            "settlements-preview.png marks every listed town on the spring biome map with major\n"
+            "water: a white dot in red, with a white and a dark rim. The dot is the position; a\n"
+            "marker is far larger than its town."
+        )
+        preview = ""
     else:
         shading = "Sea-datum height shading does not supply a water mask or river network."
         preview = " No preview image is exported here."
@@ -382,7 +407,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "grey-khaki, desert sand.\n\n"
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
-    if "settlements" in meta:
+    if "settlements" in meta and regional:
         kinds = [meta["settlements"][name] for name in ("town", "village", "fortress")]
         radii, slopes = (
             "{:.0f}, {:.0f} and {:.0f}".format(*(kind[key] for kind in kinds))
@@ -642,9 +667,21 @@ def write_overview(
     _publish(out, project, area_id, directory, files)
 
 
+def _biome_overview(
+    world: WorldDefinition, season: str = "spring"
+) -> tuple[NDArray[np.uint16], dict[str, NDArray[np.uint8]]]:
+    from pixel_world.overview import generate_overview
+
+    kept = {}
+    pixels = generate_overview(world, kept=kept)
+    drawn = np.zeros_like(kept["category"])
+    draw_major_water(world, major_water(world), drawn)
+    return pixels, overview_layers(world, pixels, kept, drawn != 0, season)
+
+
 def write_biome_overview(out: Path, definition: WorldDefinition, season: str = "spring") -> Path:
     """Publish `overview-biomes-<season>/` once and index it; other overviews keep their bytes."""
-    from pixel_world.overview import generate_overview, overview_metadata
+    from pixel_world.overview import overview_metadata
     from pixel_world.png import encode_png
 
     check_region_biomes(definition, True, season)
@@ -657,15 +694,44 @@ def write_biome_overview(out: Path, definition: WorldDefinition, season: str = "
         directory,
         f"{area_id} already exists; overview exports are never replaced",
     )
-    kept = {}
-    pixels = generate_overview(definition, kept=kept)
-    drawn = np.zeros_like(kept["category"])
-    draw_major_water(definition, major_water(definition), drawn)
-    arrays = overview_layers(definition, pixels, kept, drawn != 0, season)
+    pixels, arrays = _biome_overview(definition, season)
     meta = overview_biome_metadata(overview_metadata(definition, pixels), season)
     files = {
         "heightmap.png": encode_png(pixels),
         **{name: encode_png(array) for name, array in arrays.items()},
+        "metadata.json": canonical_json(meta),
+        "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
+def write_settlement_overview(
+    out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
+) -> Path:
+    """Publish `overview-settlements/` once and index it: the major towns of the whole world."""
+    from pixel_world.overview import overview_metadata
+    from pixel_world.png import encode_png
+
+    check_region_settlements(definition, True)
+    project = load_project(out, expected=definition)
+    area_id = "overview-settlements"
+    directory = out / area_id
+    _refuse_existing(
+        project,
+        area_id,
+        directory,
+        f"{area_id} already exists; overview exports are never replaced",
+    )
+    pixels, arrays = _biome_overview(definition)
+    towns = major_towns(definition, progress)
+    preview = overview_settlement_preview(definition, arrays[PREVIEW_LAYER], towns)
+    document = overview_settlement_document(definition, pixels.shape, towns)
+    meta = overview_settlement_metadata(definition, overview_metadata(definition, pixels))
+    files = {
+        "heightmap.png": encode_png(pixels),
+        RECORDS_LAYER: canonical_json(document),
+        SETTLEMENT_PREVIEW_LAYER: encode_png(preview),
         "metadata.json": canonical_json(meta),
         "README.md": _area_readme(definition, meta).encode("utf-8"),
     }

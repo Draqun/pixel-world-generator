@@ -17,6 +17,7 @@ from pixel_world.overview import (
     overview_to_world,
 )
 from pixel_world.regional import Region, region_context, regional_controls
+from pixel_world.settlements import check_region_settlements
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_overview_water import check_overview_water
 from pixel_world.writer import (
@@ -26,6 +27,7 @@ from pixel_world.writer import (
     write_globe,
     write_overview,
     write_region,
+    write_settlement_overview,
 )
 
 PROJECT_OPTION = typer.Option(..., "--project")
@@ -132,12 +134,23 @@ def world_overview(
         False, "--biomes", help="Publish the biome map of the whole world (hydrology worlds only)"
     ),
     season: str = typer.Option("spring", "--season", help=SEASON_HELP),
+    settlements: bool = typer.Option(
+        False,
+        "--settlements",
+        help="Publish the major towns of the whole world (hydrology worlds only; takes minutes)",
+    ),
 ) -> None:
     """Add a coarse overview to a saved project, preserving existing regional exports."""
     try:
         world = load_project(project).definition
         check_overview_water(world, water)
         check_region_biomes(world, biomes, season)
+        check_region_settlements(world, settlements)
+        if settlements and (biomes or water != "none"):
+            raise ValueError(
+                "--settlements cannot be combined with --biomes or --water major: its preview "
+                "already draws both"
+            )
         if biomes and water != "none":
             raise ValueError(
                 "--biomes cannot be combined with --water major: the biome preview already draws "
@@ -145,6 +158,9 @@ def world_overview(
             )
         if biomes:
             directory = write_biome_overview(project, world, season)
+        elif settlements:
+            typer.echo("drawing the map, then placing the major towns", err=True)
+            directory = write_settlement_overview(project, world, _report_towns)
         else:
             write_overview(project, world, generate_overview(world), water=water)
             directory = project / ("overview" if water == "none" else "overview-major")
@@ -153,6 +169,12 @@ def world_overview(
     typer.echo(
         json.dumps({"directory": str(directory), "world_id": world.world_id}, sort_keys=True)
     )
+
+
+def _report_towns(done: int, total: int) -> None:
+    """One line before the first town and about ten in all; standard output stays JSON."""
+    if done == total or done % math.ceil(total / 10) == 0:
+        typer.echo(f"major towns: {done} of {total} tiles searched", err=True)
 
 
 def world_globe(
