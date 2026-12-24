@@ -2,74 +2,97 @@
 
 ## Purpose
 
-Connects generated settlements through a deterministic geographic transport network and exports
-road geometry and bridge references without altering terrain or generating engine-specific scenes.
+Joins the settlements of a saved world with roads, bridges and fords, and exports them as data without
+changing terrain.
 
 ## ADDED Requirements
 
-### Requirement: Routes respect land traversal constraints
-Routes SHALL join settlement centres using connected in-bounds cells and permitted bridge spans.
-Land cost SHALL include distance and slope, and SHALL NOT decrease when slope alone increases.
-Sea, impassable slopes and unsupported inland-water crossings SHALL be blocked. Diagonal motion
-SHALL NOT cut through blocked corners.
+### Requirement: Roads are opt-in
+The `--roads` switch SHALL work on region and overview exports of worlds with hydrology, together with
+`--settlements`. Without it, every exported file SHALL be byte-identical to before. With it, terrain,
+water, biome and settlement outputs SHALL not change.
 
-#### Scenario: Mountain detour
-- **WHEN** an impassable ridge has a passable route around it
-- **THEN** a connection uses valid ground rather than crossing the blocked ridge
+#### Scenario: Switch omitted
+- **WHEN** a region is exported without `--roads`
+- **THEN** its files match the previous output byte for byte
 
-#### Scenario: Blocked diagonal
-- **WHEN** two diagonally adjacent land cells have blocked orthogonal neighbours
-- **THEN** they are not connected by a corner-cutting land step
+#### Scenario: Roads without settlements
+- **WHEN** `--roads` is given without `--settlements`
+- **THEN** the request is rejected before anything is written
 
-### Requirement: Bridges have valid banks and bounded spans
-Each bridge SHALL cross a contiguous river or lake span between dry, traversable banks, within
-a recorded maximum length. Bridge geometry SHALL identify its water span and both bank endpoints.
-No bridge SHALL cross sea or end inside water. A shared crossing SHALL have one stable entity.
+### Requirement: Roads belong to the world, not the request
+A road SHALL depend only on the world, the versioned constants and the lattice tiles near it. Pixels
+shared by two exports of the same kind SHALL be equal, and their records SHALL differ only in pixel
+coordinates and clipping.
 
-#### Scenario: Short river crossing
-- **WHEN** a route crosses a permitted inland-water span with safe banks
-- **THEN** the exported route references a bridge matching that span
+#### Scenario: Overlapping regions
+- **WHEN** two overlapping regions are exported in either order
+- **THEN** `roads.png` is equal where they overlap
 
-#### Scenario: Wide lake or sea
-- **WHEN** a crossing exceeds the bridge-length limit or touches sea
-- **THEN** that crossing is rejected and routing seeks an alternative or reports disconnection
+### Requirement: Neighbours, villages and major towns are joined
+Neighbouring town tiles SHALL be joined by the relative neighbourhood rule over their nodes. Each
+village SHALL get a lane to the roads of its town tile. Neighbouring major towns SHALL be joined by
+major roads. A road SHALL end at the footprint edge of a settlement it serves.
 
-### Requirement: The network reports disconnected components
-The network SHALL connect settlements within each component reachable under its traversal rules.
-It SHALL report components and unconnected settlement IDs when one global network is impossible.
-Zero or one settlement SHALL produce valid empty connection and bridge lists.
+#### Scenario: Village in a tile without a town
+- **WHEN** a village's town tile has no town
+- **THEN** its lane leads to the roads or the node of that tile
 
-#### Scenario: Two islands
-- **WHEN** settlements lie on islands separated only by sea
-- **THEN** the result reports separate transport components without fabricating a road
+### Requirement: Roads follow the ground
+A road SHALL prefer gentle slopes and SHALL not cross sea, lake or ground steeper than 30 degrees.
+Its line SHALL be a curve without grid steps. Roads that share ground SHALL run as one line.
 
-#### Scenario: Alternative connection
-- **WHEN** a preferred settlement pair has no route but another pair can join their components
-- **THEN** the alternative is considered before declaring the components disconnected
+#### Scenario: Lake in the way
+- **WHEN** the coarse route of a road runs into a fine lake
+- **THEN** the road bends round it on dry ground
 
-### Requirement: Transport outputs agree geometrically
-roads.png SHALL be an aligned 8-bit layer with 0 for none, 1 for land road and 2 for bridge.
-roads.json SHALL record stable road IDs, endpoint settlement IDs, ordered paths, bridge references
-and transport components. bridges.json SHALL record stable bridge IDs and ordered crossing paths.
-Every reference SHALL resolve, and raster and JSON geometry SHALL agree.
+#### Scenario: Two roads towards one town
+- **WHEN** two roads use the same ground
+- **THEN** they join into one line
 
-#### Scenario: Inspect a crossing
-- **WHEN** a JSON path traverses a bridge
-- **THEN** its referenced bridge exists and its crossing pixels use the bridge raster category
+### Requirement: No way means no road
+Where the box of two tiles holds no dry way apart from river crossings, no road SHALL be made between
+them. There SHALL be no ferry, sea bridge or lake bridge. A stretch without a dry way SHALL leave a
+gap that is listed in `roads.json`.
 
-### Requirement: Transport is reproducible without upstream changes
-Recorded transport controls SHALL be validated before output creation. Repeated generation SHALL
-produce byte-identical outputs. Changing transport controls SHALL preserve terrain, water, biome
-and settlement bytes, and routing ties SHALL resolve deterministically.
+#### Scenario: Island
+- **WHEN** sea lies between two neighbouring nodes and no land joins them
+- **THEN** no road is written for that pair
 
-#### Scenario: Cost-only change
-- **WHEN** only a slope-cost control changes
-- **THEN** upstream layers and settlements.json remain byte-identical
+### Requirement: Rivers are crossed by bridges and fords
+A road SHALL cross a river at a right angle to its course. Water up to 2 m wide SHALL be a ford. Wider
+water SHALL have a straight bridge with both ends on dry ground, at most 80 m long. No bridge SHALL
+stand within 20 m of a river join. Roads that cross at one place SHALL share one bridge or ford.
 
-#### Scenario: Equal-cost routes
-- **WHEN** several equally costly routes exist
-- **THEN** repeat runs choose the same path and IDs
+#### Scenario: River crossing
+- **WHEN** a road meets a river 8 m wide
+- **THEN** a bridge record matches the bridge pixels and both ends are dry
 
-#### Scenario: Invalid crossing limit
-- **WHEN** bridge length is negative, fractional, boolean or non-finite
-- **THEN** generation fails before writing output
+#### Scenario: Brook
+- **WHEN** a road meets a brook 1 m wide
+- **THEN** the crossing is a ford
+
+### Requirement: The overview shows major roads
+`world-overview --roads` SHALL publish the major road lines. A region SHALL meet such a line in every
+town tile the line crosses, and SHALL mark the road as major.
+
+#### Scenario: Region on a major road
+- **WHEN** a region is exported in a tile crossed by an overview line
+- **THEN** the region holds a major road that passes through a point of that line
+
+### Requirement: Road files are consistent
+`roads.png` SHALL be aligned with the heightmap: 0 none, 1 lane, 2 road, 3 major, 4 bridge, 5 ford.
+No pixel on water SHALL be 1, 2 or 3. `roads.json` SHALL list roads, bridges and fords sorted by
+stable IDs that do not depend on the export, and every reference SHALL resolve.
+
+#### Scenario: Overlay
+- **WHEN** a bridge record lies inside a region
+- **THEN** the pixels between its ends are 4
+
+### Requirement: Road generation is reproducible
+Roads SHALL use only named random streams and recorded constants. Repeated exports SHALL be
+byte-identical. A change to lane or major road rules SHALL not move any settlement.
+
+#### Scenario: Repeat export
+- **WHEN** the same export runs twice
+- **THEN** every file hash matches

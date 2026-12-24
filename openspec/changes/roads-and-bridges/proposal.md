@@ -2,21 +2,26 @@
 
 ## Why
 
-The agreed world includes roads between settlements and bridges where routes cross inland water.
-Connections must respect slopes and water rather than drawing straight lines through obstacles.
+The agreed world includes roads between settlements and bridges where they cross water. The earlier
+draft routed them on the single map of the `generate` command, with all settlements known at once.
+Exports now come from saved worlds with hydrology, up to Earth size, cut into regions of one pixel per
+metre. A region must get its own roads on demand, and overlapping regions must show the same roads.
 
 ## What Changes
 
-- Route a deterministic settlement network with terrain-aware pathfinding.
-- Limit bridge crossings to bounded inland-water spans with valid dry banks.
-- Export an aligned roads PNG and JSON paths/bridges referencing settlement IDs.
-- Explicitly report unreachable settlements; never create sea crossings or invalid bridges.
+- Join neighbouring town tiles of the settlement lattice with town roads, villages with lanes to the
+  roads of their town tile, and major towns with major roads.
+- Route on the ground: gentle slopes, around lakes and sea, meandering like worn tracks, never on a
+  visible grid.
+- Cross rivers on short straight bridges square to the water, and brooks by fords. Where there is no
+  way, make no road.
+- Add opt-in `--roads` to `region-export` and `world-overview`: `roads.png` and `roads.json`.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `transport-network`: settlement connections, road paths and bridge entities.
+- `transport-network`: roads, bridges and fords of a saved world.
 
 ### Modified Capabilities
 
@@ -24,6 +29,6 @@ None.
 
 ## Impact
 
-Implementation is blocked until settlement-generation is merged. Adds pathfinding and network
-construction, output serialization, CLI parameters and tests. No terrain carving, tunnels, ferries,
-street layouts or game scenes. See ../../roadmap.md for source scope and proposed choices.
+Needs settlement-placement: towns for the first two slices, villages for the third, major towns for
+the last. Adds a pure `roads.py`, the switch, writer and guide support. Terrain, water, biome and
+settlement outputs do not change. No tunnels, ferries, terrain carving, streets or game scenes.
