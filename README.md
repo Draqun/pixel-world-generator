@@ -511,21 +511,26 @@ In Python, `write_region(..., biomes=True)`.
 
 #### Settlements
 
-`region-export --settlements`, for worlds with hydrology, adds towns to the region. Villages and
-fortresses are not placed yet.
+`region-export --settlements`, for worlds with hydrology, adds towns, villages and
+fortresses to the region.
 
-- `settlements.json`: every town whose footprint disc (radius 200 m) shows in the region, with a
-  stable `id`, `kind`, `major` flag, `world` position, pixel `x` and `y` of the centre, `radius_m`,
+- `settlements.json`: every settlement whose footprint disc shows in the region (radius 200 m for a
+  town, 100 m for a village, 50 m for a fortress), with a stable `id`, `kind`, `major` flag, `world` position, pixel `x` and `y` of the centre, `radius_m`,
   `ground_m`, `coast` flag and `fresh_water_m`, the distance to lake or river water (at most 128);
 - `settlements.png`: footprints aligned with `heightmap.png`: 0 none, 1 village, 2 town, 3 fortress.
-  Water and ground steeper than 8 degrees inside a disc stay 0;
-- `settlements-preview.png`: footprints red over relief and water, for viewing only.
+  Water inside a disc stays 0, and so does ground steeper than 8 degrees for a town, 12 for a village
+  and 25 for a fortress;
+- `settlements-preview.png`: towns red, villages yellow and fortresses violet over relief and water,
+  for viewing only.
 
 The world is divided into tiles of about 8 km. Half of them try to place one town, on level, dry
-ground, near fresh water where they can, and rather at a coast or a river join. A tile without a
-fitting site stays empty; no town stands on desert or tundra. A few tiles spread over the whole world
-always try: their towns are the `major` ones. A town depends on the world and its own tile only, so
-every region that shows it gives the same place, in any order and season
+ground, near fresh water where they can, and rather at a coast or a river join. Villages follow the
+same taste in tiles of about 2 km, two in five of which try. A quarter of the large tiles try to place
+one fortress, on ground higher than its surroundings. Villages and fortresses keep their distance from
+the town. A tile without a fitting site stays empty; no town or village stands on desert or tundra, a
+fortress may. A few large tiles spread over the whole world always try: their towns are the `major`
+ones. A settlement depends on the world and its own large tile only, so every region that shows it
+gives the same place, in any order and season
 ([rules](docs/world-hydrology.md#regional-settlements)). When only the edge of a disc shows, `x` and
 `y` lie outside the image and `ground_m` is null. All other layers are identical with and without
 the switch. Heights are not levelled.
@@ -715,5 +720,5 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and roads and borders are not offered for this workflow yet. For towns see
-[settlements](#settlements).
+ocean flooding, and roads and borders are not offered for this workflow yet. For towns,
+villages and fortresses see [settlements](#settlements).

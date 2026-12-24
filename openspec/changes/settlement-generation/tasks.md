@@ -16,8 +16,8 @@ Owner sees: preview of a town at a river join and one on a coast.
 
 Owner sees: a preview of a 4 km area with all three kinds.
 
-- [ ] 2.1 Add village tiles with their suppression rule; verify town bytes unchanged and no overlapping footprints.
-- [ ] 2.2 Add fortresses with prominence scoring; verify one per town tile, the distance to the town and repeat hashes.
+- [x] 2.1 Add village tiles with their suppression rule; verify town bytes unchanged and no overlapping footprints.
+- [x] 2.2 Add fortresses with prominence scoring; verify one per town tile, the distance to the town and repeat hashes.
 
 ## 3. Major towns on the overview
 

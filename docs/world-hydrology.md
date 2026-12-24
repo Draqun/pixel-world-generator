@@ -252,45 +252,66 @@ much as latitude there. The band constants were picked on these two worlds only.
 
 `make region-export PROJECT=path ARGS="--x 0 --y 0 --settlements"`, or
 `write_region(..., settlements=True)`, adds `settlements.json`, `settlements.png` and
-`settlements-preview.png` to a region of an enabled world. Only towns exist so far. The switch changes
-no other raster and not `water.json`; without it no file changes.
+`settlements-preview.png` to a region of an enabled world: its towns, villages and fortresses. The
+switch changes no other raster and not `water.json`; without it no file changes.
 
-**Tiles.** A flat world has `round(width / 8 km)` by `round(height / 8 km)` equal tiles, at least one
-each way, and they wrap where the world wraps. A sphere has `round(face edge / 8 km)` tiles along each
-cube-face edge at equal angles, which keeps the largest tile within 1.42 times the area of the
-smallest. A tile holds at most one town, whose footprint disc of 200 m lies inside the tile, so towns
-never overlap. The ID names the tile: `town:<face>:<column>:<row>`, for example `town:flat:3:5`.
+| | Town | Village | Fortress |
+|---|---|---|---|
+| tile | about 8 km | 4 x 4 in a town tile, about 2 km | the town tile |
+| chance that a tile tries | 0.5, major tiles always | 0.4 | 0.25 |
+| radius of the footprint disc | 200 m | 100 m | 50 m |
+| steepest ground | 8 degrees | 12 degrees | 25 degrees |
+| least share of the disc that fits | 70% | 70% | 50% |
+| box searched | 1024 m | 512 m | 512 m |
+| desert and tundra | no | no | yes |
+| dropped when nearer than | - | 500 m to the town or fortress | 600 m to the town |
 
-**Which tiles.** A tile tries with a chance of 0.5. Tiles are also grouped into square blocks, at most 16
-along the long axis of a flat world and 4 along a cube-face edge. Each block names one major tile, which
-always tries. It is chosen from backbone data alone: nearness to water, coast within 4 km, river joins
-and a seeded tie-break, among 48 random tiles and up to 24 tiles with a point on a backbone river.
+**Tiles.** A flat world has `round(width / 8 km)` by `round(height / 8 km)` equal town tiles, at least
+one each way, and they wrap where the world wraps. A sphere has `round(face edge / 8 km)` town tiles
+along each cube-face edge at equal angles, which keeps the largest tile within 1.42 times the area of
+the smallest. A tile holds at most one settlement of its kind, whose disc lies inside the tile. Only the
+town and fortress of its own town tile can drop a settlement, so nothing beyond that tile matters and no
+two discs overlap. A dropped fortress drops no village. The ID names the kind and its tile:
+`town:<face>:<column>:<row>`, for example `town:flat:3:5`; villages count village tiles.
+
+**Major towns.** Town tiles are grouped into square blocks, at most 16 along the long axis of a flat
+world and 4 along a cube-face edge. Each block names one major tile, which always tries. It is chosen
+from backbone data alone: nearness to water, coast within 4 km, river joins and a seeded tie-break,
+among 48 random tiles and up to 24 tiles with a point on a backbone river.
 
 **The site.** Two steps:
 
 1. Up to 20 places in the middle 60% of the tile (12 random, up to 8 on backbone rivers, joins first)
-   are ranked by level ground, backbone water, coast and river join, leaving out places in the sea, in
-   a backbone lake and on desert or tundra.
-2. The refined water of the 1024 m box around the best one is queried, and a 32 m grid of points is
-   scored: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable share of the
-   disc - 0.5 on wetland - 1 on snow. The first point in grid order wins a tie.
+   are ranked by backbone water, coast, river join and level ground, for a fortress high ground. Places
+   in the sea or in a backbone lake are left out, and for towns and villages those on desert or tundra.
+2. The refined water of the box around the best one is needed, and a 32 m grid of points is scored.
+   Towns and villages: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable
+   share of the disc - 0.5 on wetland - 1 on snow. Fortresses: 2 * prominence + 0.5 each for water
+   nearness, coast, river join and buildable share - 1 on snow. The first point in grid order wins a tie.
 
 A point fits when its natural height is above the sea, it is more than 24 m from lake or river water,
-its slope on the grid is at most 8 degrees, and at least 70% of its disc is dry, within that slope and
-neither desert nor tundra. The biome is that of the land without snow, so a season moves no town. Only
-points whose disc lies inside the box count. If none fits, the tile stays empty; no other box is tried.
+its slope on the grid is within the limit, and enough of its disc is dry, within that slope and, for
+towns and villages, neither desert nor tundra. The biome is that of the land without snow, so a season
+moves nothing. Only points whose disc lies inside the box count. If none fits, the tile stays empty; no
+other box is tried.
 
+- Prominence is the natural height above the mean of the ground 200 m to the four sides, over 5 m and
+  within -1 and 1. The land is smooth: 30 fortresses of a 256 km world stand 0.3 to 1.8 m
+  above that mean.
 - The 24 m and `fresh_water_m` are metres on the ground, looked up in 64 directions. The score uses
   carrier metres, as moisture does. Water and joins count up to 128 m only: that much context every
   water query holds, so a wider query chooses the same site.
 - A join is where a river ends on the course of another, or where two end at the start of the next.
-- Random numbers come from the streams `settlements.majors` and `settlements.towns`, each extended with
-  the block or tile address.
-- `settlements.png` holds the pixels of the disc that are dry in `water.png` and whose natural slope
-  over one metre is at most 8 degrees. All constants are in `metadata.json`.
+- Random numbers come from the streams `settlements.majors`, `settlements.towns`,
+  `settlements.villages` and `settlements.fortresses`, each extended with the block or tile address.
+  Villages and fortresses therefore change no town, and villages change no fortress.
+- `settlements.png` holds the pixels of a disc that are dry in `water.png` and whose natural slope over
+  one metre is within the limit of the kind. All constants are in `metadata.json`.
 - On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
 
-Cost: each town a region may show takes one water query of its own box, whatever the region's size.
+Cost: nearly all of it is refining water for the boxes. A box too far from the region to show there is
+not searched, and one that lies in the region reuses the region's own water. What remains are the boxes
+across the edge of the region, at most a few whatever its size.
 
 ## Globe picture
 

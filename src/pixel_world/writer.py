@@ -153,14 +153,14 @@ def _project_readme(world: WorldDefinition) -> str:
         ),
         "coverage.json": "Live index of completed areas and their artifact SHA-256 hashes.",
     }
-    absent = "World-linked water, biomes, settlements"
+    absent = "World-linked water, biomes, settlements, roads"
     if world.hydrology.model != "none":
         absent = (
             "The optional `overview-major/` directory holds the same terrain with a generalised\n"
             "major-water layer. Regional exports add water.png, water.json and water-preview.png\n"
             "unless exported with --water none.\n"
             "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
-            "Regional exports with --settlements add towns. Villages, fortresses"
+            "Regional exports with --settlements add towns, villages and fortresses.\nRoads"
         )
     return f"""# World project
 
@@ -175,7 +175,7 @@ may not exist yet. Consult coverage.json for what has actually been generated.
 Each export belongs to this saved definition, regardless of export order.
 Area guides are generated, hash-indexed artifacts: editing one invalidates its
 coverage hash. Older projects without guides remain readable and are not retrofitted.
-{absent}, roads and borders are absent.
+{absent} and borders are absent.
 """
 
 
@@ -383,21 +383,27 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
     if "settlements" in meta:
-        town = meta["settlements"]["town"]
+        kinds = [meta["settlements"][name] for name in ("town", "village", "fortress")]
+        radii, slopes = (
+            "{:.0f}, {:.0f} and {:.0f}".format(*(kind[key] for kind in kinds))
+            for key in ("radius_m", "max_slope_degrees")
+        )
         legend = ", ".join(f"{code} = {name}" for name, code in LEGEND.items())
         shading += (
             "\n\n## Settlements\n\n"
-            f"{MASK_LAYER} labels: {legend}. Only towns are placed so far.\n"
-            f"A footprint is the disc of {town['radius_m']:.0f} m around a centre, without water "
-            "and without\nground whose natural slope over one metre exceeds "
-            f"{town['max_slope_degrees']:.0f} degrees. Heights are not\nlevelled.\n\n"
+            f"{MASK_LAYER} labels: {legend}.\n"
+            f"A footprint is the disc of {radii} m around the centre of a town, village\n"
+            "and fortress, without water and without ground whose natural slope over one metre\n"
+            f"exceeds {slopes} degrees. Heights are not levelled.\n\n"
             f"{RECORDS_LAYER} lists every settlement whose footprint disc shows in this region:\n"
             "a stable id, major flag, world position, pixel x and y of the centre (outside the\n"
             "image when only an edge shows; ground_m is then null), coast flag and fresh_water_m,\n"
-            f"the distance to lake or river water, at most {town['river_join_m']:.0f}.\n"
-            "A town is the same in every region that shows it and in every season. None stands on\n"
-            "desert or tundra, and a tile of the world without a fitting site stays empty.\n"
-            f"{SETTLEMENT_PREVIEW_LAYER}: footprints red, their discs outlined, centres white."
+            f"the distance to lake or river water, at most {kinds[0]['river_join_m']:.0f}.\n"
+            "Each is the same in every region that shows it and in every season. No town or\n"
+            "village stands on desert or tundra; a fortress may. A tile of the world without a\n"
+            "fitting site stays empty.\n"
+            f"{SETTLEMENT_PREVIEW_LAYER}: towns red, villages yellow, fortresses violet, discs\n"
+            "outlined, centres white."
         )
     return f"""# {kind}
 
@@ -867,7 +873,7 @@ def write_region(
         layers |= {name: encode_png(array) for name, array in arrays.items()}
     if settlements:
         records, mask, preview = region_settlements(
-            definition, region, pixels, category, kept["natural"]
+            definition, region, pixels, category, kept["natural"], found
         )
         document = region_settlement_document(definition, region, records)
         layers |= {

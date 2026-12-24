@@ -1,7 +1,8 @@
-"""Settlements of a saved world: towns on a fixed world lattice; no I/O.
+"""Settlements of a saved world: towns, villages and fortresses on a fixed world lattice; no I/O.
 
-A town depends on the world and on its own lattice tile alone, so every region that shows it gives
-the same place. Nothing here reads a season.
+A settlement depends on the world and on its own lattice tile alone, and may be dropped for the town
+or fortress of the same town tile, so every region that shows it gives the same place. Nothing here
+reads a season.
 """
 
 import math
@@ -39,7 +40,7 @@ from pixel_world.overview import ROW_BATCH
 from pixel_world.region_water import _segments, region_water_preview
 from pixel_world.regional import Region, _positions, _terrain_field, carrier_windows
 from pixel_world.seeds import step_rng
-from pixel_world.water_refinement import CellState, query_water
+from pixel_world.water_refinement import CellState, RefinedWater, WaterWindow, query_water
 from pixel_world.world import WorldDefinition
 from pixel_world.world_water import FACE_ORDER, WorldBackbone
 
@@ -48,7 +49,7 @@ RECORDS_LAYER = "settlements.json"
 SETTLEMENT_PREVIEW_LAYER = "settlements-preview.png"
 LEGEND = {"none": 0, "village": 1, "town": 2, "fortress": 3}
 
-# Biomes no town (and later no village) stands on; fortresses may.
+# Biomes no town and no village stands on; fortresses may.
 UNSETTLED_BIOMES = (DESERT, TUNDRA)
 
 TILE_M = 8000.0
@@ -59,21 +60,38 @@ MAJOR_RIVER_POINTS = (8, 16)  # joins, other points
 MAJOR_COAST_M = 4000.0
 MAJOR_TIE_BREAK = 0.5
 
-TOWNS_STREAM = "settlements.towns"
-TOWN_CHANCE = 0.5
-TOWN_RADIUS_M = 200.0
-TOWN_SLOPE_DEG = 8.0
-TOWN_BUILDABLE = 0.7  # least share of the footprint disc
-TOWN_BOX_M = 1024.0
 GRID_M = 32.0
+SAMPLE = 16  # every so many pixels are asked which boxes a region is near
 MIDDLE = (0.2, 0.8)  # box centres lie in this part of a tile
 RANDOM_BOXES, RIVER_BOXES = 12, 8
-LEVEL_M = 200.0  # a box centre is compared with the ground this far to each side
+SURROUNDINGS_M = 200.0  # level or high ground is judged against the ground this far to each side
+PROMINENCE_M = 5.0  # this far above its surroundings a place is as high as can be
 BOX_COAST_M = 512.0
 WATER_CLEARANCE_M = 24.0
 COAST_M = 256.0
 JOIN_M = WATER_REACH_M  # further off, a join could be missing from the water query
-WEIGHTS = {
+
+
+@dataclass(frozen=True, eq=False)
+class Kind:
+    """What the settlements of one kind need and prefer."""
+
+    name: str
+    stream: str
+    split: int  # its tiles along the side of a town tile
+    chance: float
+    radius_m: float
+    slope_deg: float
+    buildable: float  # least share of the footprint disc
+    box_m: float
+    unsettled_biomes: tuple[int, ...]
+    clear_of_m: dict[str, float]  # nearer to these of its town tile, it is dropped
+    weights: dict[str, float]
+    colour: tuple[int, int, int]  # of the preview
+    outline: tuple[int, int, int]
+
+
+_HOMES = {
     "water_nearness": 1.5,
     "flatness": 1.0,
     "coast": 0.7,
@@ -82,8 +100,59 @@ WEIGHTS = {
     "wetland": -0.5,
     "snow": -1.0,
 }
-
-_FOOTPRINT, _RING, _CENTRE = (214, 72, 48), (150, 16, 16), (255, 255, 255)  # of the preview
+TOWN = Kind(
+    name="town",
+    stream="settlements.towns",
+    split=1,
+    chance=0.5,
+    radius_m=200.0,
+    slope_deg=8.0,
+    buildable=0.7,
+    box_m=1024.0,
+    unsettled_biomes=UNSETTLED_BIOMES,
+    clear_of_m={},
+    weights=_HOMES,
+    colour=(214, 72, 48),
+    outline=(150, 16, 16),
+)
+FORTRESS = Kind(
+    name="fortress",
+    stream="settlements.fortresses",
+    split=1,
+    chance=0.25,
+    radius_m=50.0,
+    slope_deg=25.0,
+    buildable=0.5,
+    box_m=512.0,
+    unsettled_biomes=(),
+    clear_of_m={"town": 600.0},
+    weights={
+        "prominence": 2.0,
+        "water_nearness": 0.5,
+        "coast": 0.5,
+        "river_join": 0.5,
+        "buildable": 0.5,
+        "snow": -1.0,
+    },
+    colour=(150, 60, 220),
+    outline=(70, 0, 130),
+)
+VILLAGE = Kind(
+    name="village",
+    stream="settlements.villages",
+    split=4,
+    chance=0.4,
+    radius_m=100.0,
+    slope_deg=12.0,
+    buildable=0.7,
+    box_m=512.0,
+    unsettled_biomes=UNSETTLED_BIOMES,
+    clear_of_m={"town": 500.0, "fortress": 500.0},
+    weights=_HOMES,
+    colour=(250, 205, 40),
+    outline=(140, 90, 0),
+)
+KINDS = {kind.name: kind for kind in (TOWN, FORTRESS, VILLAGE)}
 
 
 def check_region_settlements(world: WorldDefinition, settlements: bool) -> None:
@@ -97,7 +166,7 @@ def check_region_settlements(world: WorldDefinition, settlements: bool) -> None:
 
 @dataclass(frozen=True)
 class Lattice:
-    """Town tiles: equal rectangles, or squares of equal angles on the faces of a cube.
+    """Tiles of a world: equal rectangles, or squares of equal angles on the faces of a cube.
 
     Positions are undisplaced points, as of `Displacement.points`; u and v count tiles.
     """
@@ -170,9 +239,10 @@ def town_lattice(world: WorldDefinition) -> Lattice:
 
 
 @dataclass(frozen=True)
-class Town:
-    """A town: its tile, whether it is major, its real position and what the site is like."""
+class Settlement:
+    """Its kind and tile, whether it is major, its real position and what the site is like."""
 
+    kind: Kind
     tile_id: str
     major: bool
     point: NDArray[np.float64]  # as of `Displacement.points`
@@ -183,22 +253,33 @@ class Town:
 
     @property
     def settlement_id(self) -> str:
-        return f"town:{self.tile_id}"
+        return f"{self.kind.name}:{self.tile_id}"
+
+
+@dataclass(frozen=True)
+class _Tiling:
+    """A lattice and the points on backbone rivers in the middle of its tiles, joins first."""
+
+    lattice: Lattice
+    river_points: NDArray[np.float64]
+    river_joins: NDArray[np.bool_]
+    river_tiles: NDArray[np.int64]
 
 
 @dataclass(frozen=True)
 class _Geography:
     """What choosing sites reads of a world's backbone, built once per world."""
 
-    lattice: Lattice
+    tilings: dict[int, _Tiling]  # by tiles along the side of a town tile
     base: WorldBackbone
     cells: tuple[CellState, ...]
     sea: _Areas
     fresh: FreshWater
-    # Points on backbone rivers in the middle of a tile, joins first.
-    river_points: NDArray[np.float64]
-    river_joins: NDArray[np.bool_]
-    river_tiles: NDArray[np.int64]
+
+    @property
+    def lattice(self) -> Lattice:
+        """The town tiles."""
+        return self.tilings[1].lattice
 
 
 def _rivers(features) -> dict:
@@ -227,7 +308,6 @@ def _joins(rivers: dict) -> list[tuple[float, float]]:
 def _geography(world: WorldDefinition) -> _Geography:
     base, cells = water_model(world)
     sea, fresh = backbone_water(world, cells)
-    lattice = town_lattice(world)
     rivers = _rivers(f for c in cells for f in c.inherited)
     joins = _model_points(world, _joins(rivers))
     middles = [np.empty((0, joins.shape[1]))]
@@ -237,13 +317,17 @@ def _geography(world: WorldDefinition) -> _Geography:
         step = base.displacement._wrapped(line[1:] - line[:-1])
         middles.append(base.displacement._step(line[:-1], step / 2))
     points = base.displacement.real(np.concatenate((joins, *middles)), 1.0)
-    _, u, v = lattice.locate(points)
-    low, high = MIDDLE
-    keep = np.all([(low <= t % 1) & (t % 1 <= high) for t in (u, v)], axis=0)
     joined = np.arange(len(points)) < len(joins)
-    return _Geography(
-        lattice, base, cells, sea, fresh, points[keep], joined[keep], lattice.tiles(points[keep])
-    )
+    low, high = MIDDLE
+    tilings = {}
+    for split in sorted({kind.split for kind in KINDS.values()}):
+        lattice = town_lattice(world)
+        lattice = Lattice(world, split * lattice.columns, split * lattice.rows)
+        _, u, v = lattice.locate(points)
+        keep = np.all([(low <= t % 1) & (t % 1 <= high) for t in (u, v)], axis=0)
+        kept = points[keep]
+        tilings[split] = _Tiling(lattice, kept, joined[keep], lattice.tiles(kept))
+    return _Geography(tilings, base, cells, sea, fresh)
 
 
 def _shifted(
@@ -283,6 +367,22 @@ def _ground(geo: _Geography, points: NDArray) -> tuple[NDArray, NDArray, NDArray
     field = _terrain_field(world, first, second, moved.positions(carrier), moved.positions(detail))
     height = world.height_min_m + field * world.height_range_m
     return height, (height > world.sea_level_m) & ~geo.sea.contain(carrier), carrier
+
+
+def _surroundings(geo: _Geography, points: NDArray) -> NDArray[np.float64]:
+    """Natural heights at SURROUNDINGS_M to the four sides of points, one row per side."""
+    far = SURROUNDINGS_M
+    return np.stack(
+        [
+            _ground(geo, _shifted(geo.base.world, points, np.float64(x), np.float64(y)))[0]
+            for x, y in ((far, 0), (-far, 0), (0, far), (0, -far))
+        ]
+    )
+
+
+def _prominence(height: NDArray, sides: NDArray) -> NDArray[np.float64]:
+    """Height above the mean of the surroundings: 1 from PROMINENCE_M on, negative in a hollow."""
+    return np.clip((height - sides.mean(axis=0)) / PROMINENCE_M, -1, 1)
 
 
 def _carrier_around(
@@ -343,20 +443,22 @@ def _land_biome(
 
 
 def _coarse(
-    geo: _Geography, points: NDArray, joined: NDArray, coast_m: float
+    geo: _Geography, kind: Kind, points: NDArray, joined: NDArray, coast_m: float
 ) -> tuple[NDArray, NDArray, NDArray]:
-    """Which points are settled land, their rank by backbone data, and their heights."""
+    """Which points are land for this kind, their rank by backbone data, and their heights."""
     height, land, carrier = _ground(geo, points)
     land &= ~geo.fresh._lakes.contain(carrier)  # nearest to water, but a whole box may drown there
     biome = _land_biome(geo.base, (geo.fresh, None), points, carrier)
     rank = 1 - geo.fresh.distance_m(carrier) / WATER_REACH_M
-    rank += WEIGHTS["coast"] * _coast(geo, points, coast_m) + WEIGHTS["river_join"] * joined
-    return land & ~np.isin(biome, UNSETTLED_BIOMES), rank, height
+    weights = kind.weights
+    rank += weights["coast"] * _coast(geo, points, coast_m) + weights["river_join"] * joined
+    return land & ~np.isin(biome, kind.unsettled_biomes), rank, height
 
 
 def major_tile(geo: _Geography, tile: tuple[int, int, int]) -> tuple[int, int, int] | None:
     """The major tile of the block that holds `tile`, named from backbone data only."""
-    lattice, size = geo.lattice, geo.lattice.block
+    towns = geo.tilings[1]
+    lattice, size = towns.lattice, towns.lattice.block
     if size == 1:
         return tile
     face, column, row = tile[0], tile[1] // size, tile[2] // size
@@ -366,21 +468,21 @@ def major_tile(geo: _Geography, tile: tuple[int, int, int]) -> tuple[int, int, i
     right, bottom = min(left + size, lattice.columns), min(top + size, lattice.rows)
     columns = rng.integers(left, right, MAJOR_TILES)
     rows = rng.integers(top, bottom, MAJOR_TILES)
-    f, i, j = geo.river_tiles.T
+    f, i, j = towns.river_tiles.T
     own = (f == face) & (i >= left) & (i < right) & (j >= top) & (j < bottom)
     rivers = np.concatenate(
         [
             rng.permutation(np.flatnonzero(own & kind))[:most]
             for kind, most in zip(
-                (geo.river_joins, ~geo.river_joins), MAJOR_RIVER_POINTS, strict=True
+                (towns.river_joins, ~towns.river_joins), MAJOR_RIVER_POINTS, strict=True
             )
         ]
     )
     points = np.concatenate(
-        (lattice.points(face, columns + 0.5, rows + 0.5), geo.river_points[rivers])
+        (lattice.points(face, columns + 0.5, rows + 0.5), towns.river_points[rivers])
     )
-    joined = np.concatenate((np.zeros(MAJOR_TILES, dtype=bool), geo.river_joins[rivers]))
-    fits, rank, _ = _coarse(geo, points, joined, MAJOR_COAST_M)
+    joined = np.concatenate((np.zeros(MAJOR_TILES, dtype=bool), towns.river_joins[rivers]))
+    fits, rank, _ = _coarse(geo, TOWN, points, joined, MAJOR_COAST_M)
     rank += rng.uniform(0, MAJOR_TIE_BREAK, len(points))
     if not fits.any():
         return None
@@ -388,57 +490,84 @@ def major_tile(geo: _Geography, tile: tuple[int, int, int]) -> tuple[int, int, i
     return tuple(int(value) for value in lattice.tiles(points[best : best + 1])[0])
 
 
+def _tile_id(lattice: Lattice, tile: tuple[int, int, int]) -> str:
+    return f"{lattice.faces[tile[0]]}:{tile[1]}:{tile[2]}"
+
+
 def _box_centre(
-    geo: _Geography, tile: tuple[int, int, int], rng: np.random.Generator
+    geo: _Geography, kind: Kind, tile: tuple[int, int, int], major: bool = False
 ) -> NDArray[np.float64] | None:
-    """The middle of the box to search in a tile, chosen without fine water."""
+    """The middle of the box to search in a tile, chosen without fine water, or None: no luck."""
+    tiling = geo.tilings[kind.split]
+    rng = step_rng(geo.base.world.seed, f"{kind.stream}:{_tile_id(tiling.lattice, tile)}")
+    if rng.random() >= kind.chance and not major:
+        return None
     face, column, row = tile
     u, v = rng.uniform(*MIDDLE, (2, RANDOM_BOXES))
-    rivers = np.flatnonzero((geo.river_tiles == tile).all(axis=1))[:RIVER_BOXES]
+    rivers = np.flatnonzero((tiling.river_tiles == tile).all(axis=1))[:RIVER_BOXES]
     points = np.concatenate(
-        (geo.lattice.points(face, column + u, row + v), geo.river_points[rivers])
+        (tiling.lattice.points(face, column + u, row + v), tiling.river_points[rivers])
     )
-    joined = np.concatenate((np.zeros(RANDOM_BOXES, dtype=bool), geo.river_joins[rivers]))
-    fits, rank, _ = _coarse(geo, points, joined, BOX_COAST_M)
+    joined = np.concatenate((np.zeros(RANDOM_BOXES, dtype=bool), tiling.river_joins[rivers]))
+    fits, rank, height = _coarse(geo, kind, points, joined, BOX_COAST_M)
     if not fits.any():
         return None
-    sides = [
-        _ground(geo, _shifted(geo.base.world, points, np.float64(x), np.float64(y)))[0]
-        for x, y in ((LEVEL_M, 0), (-LEVEL_M, 0), (0, LEVEL_M), (0, -LEVEL_M))
-    ]
-    rank -= np.ptp(sides, axis=0) / 10
+    sides = _surroundings(geo, points)
+    if "prominence" in kind.weights:
+        rank += kind.weights["prominence"] * _prominence(height, sides)
+    else:
+        rank -= np.ptp(sides, axis=0) / 10
     return points[int(np.where(fits, rank, -np.inf).argmax())]
 
 
-def town_of(geo: _Geography, tile: tuple[int, int, int], major: bool = False) -> Town | None:
-    """The town of a tile (face, column, row), or None: no luck, or no site that fits."""
-    world, base = geo.base.world, geo.base
-    tile_id = f"{geo.lattice.faces[tile[0]]}:{tile[1]}:{tile[2]}"
-    rng = step_rng(world.seed, f"{TOWNS_STREAM}:{tile_id}")
-    if rng.random() >= TOWN_CHANCE and not major:
-        return None
-    centre = _box_centre(geo, tile, rng)
-    if centre is None:
-        return None
+def _covers(water: RefinedWater, windows: tuple[WaterWindow, ...]) -> bool:
+    """Whether a query holds everything these windows ask for."""
+    return all(
+        any(
+            own.face == asked.face
+            and own.x_min <= asked.x_min
+            and own.y_min <= asked.y_min
+            and own.x_max >= asked.x_max
+            and own.y_max >= asked.y_max
+            for own in water.windows
+        )
+        for asked in windows
+    )
 
-    side = round(TOWN_BOX_M / GRID_M)
+
+def _best_site(
+    geo: _Geography,
+    kind: Kind,
+    tile: tuple[int, int, int],
+    major: bool,
+    centre: NDArray[np.float64],
+    known: RefinedWater | None = None,
+) -> Settlement | None:
+    """The best site in the box around `centre`, or None if none fits.
+
+    `known` is water already queried; it is used where it covers the box and changes no result.
+    """
+    world, base, lattice = geo.base.world, geo.base, geo.tilings[kind.split].lattice
+    side = round(kind.box_m / GRID_M)
     offset = (np.arange(side) - (side - 1) / 2) * GRID_M
     down, right = (v.ravel() for v in np.meshgrid(offset, offset, indexing="ij"))
     grid = _shifted(world, np.repeat(centre[None], side**2, axis=0), right, down)
     height, land, carrier = _ground(geo, grid)
-    water = query_water(base, carrier_windows(world, base, carrier, centre[0]), geo.cells)
+    windows = carrier_windows(world, base, carrier, centre[0])
+    shared = known is not None and _covers(known, windows)
+    water = known if shared else query_water(base, windows, geo.cells)
     sources = geo.fresh, finer_water(world, geo.cells, water, geo.sea)
     distance = _water_m(sources, carrier)
     slope = np.degrees(
         np.arctan(np.hypot(*np.gradient(height.reshape(side, side), GRID_M)))
     ).ravel()
     biome = _land_biome(base, sources, grid, carrier)
-    ground = land & (distance > 0) & (slope <= TOWN_SLOPE_DEG)
-    ground &= ~np.isin(biome, UNSETTLED_BIOMES)
+    ground = land & (distance > 0) & (slope <= kind.slope_deg)
+    ground &= ~np.isin(biome, kind.unsettled_biomes)
 
     # Only points whose whole footprint disc lies in the box: the rest of it would be unknown.
-    reach = int(TOWN_RADIUS_M // GRID_M)
-    disc = np.hypot(*np.mgrid[-reach : reach + 1, -reach : reach + 1]) * GRID_M <= TOWN_RADIUS_M
+    reach = int(kind.radius_m // GRID_M)
+    disc = np.hypot(*np.mgrid[-reach : reach + 1, -reach : reach + 1]) * GRID_M <= kind.radius_m
     inner = np.zeros((side, side), dtype=bool)
     inner[reach:-reach, reach:-reach] = True
     inner = np.flatnonzero(inner)
@@ -449,8 +578,8 @@ def town_of(geo: _Geography, tile: tuple[int, int, int], major: bool = False) ->
 
     buildable, steepness = over_disc(ground), over_disc(slope)
     grid, carrier, distance = grid[inner], carrier[inner], distance[inner]
-    fits = ground[inner] & (distance > WATER_CLEARANCE_M) & (buildable >= TOWN_BUILDABLE)
-    fits &= geo.lattice.margin_m(tile, grid) >= TOWN_RADIUS_M
+    fits = ground[inner] & (distance > WATER_CLEARANCE_M) & (buildable >= kind.buildable)
+    fits &= lattice.margin_m(tile, grid) >= kind.radius_m
     if not fits.any():
         return None
     first, second = base.displacement.positions(grid)
@@ -459,21 +588,25 @@ def town_of(geo: _Geography, tile: tuple[int, int, int], major: bool = False) ->
     for join in joins:
         joined |= _gap_m(base, carrier, join) <= JOIN_M
     coast = _coast(geo, grid, COAST_M)
-    score = (
-        WEIGHTS["water_nearness"] * (1 - distance / WATER_REACH_M)
-        + WEIGHTS["flatness"] * np.maximum(1 - steepness / TOWN_SLOPE_DEG, 0)
-        + WEIGHTS["coast"] * coast
-        + WEIGHTS["river_join"] * joined
-        + WEIGHTS["buildable"] * buildable
-        + WEIGHTS["wetland"] * (biome[inner] == WETLAND)
-        + WEIGHTS["snow"] * snow_at(base, first, second, carrier)
-    )
+    terms = {
+        "water_nearness": 1 - distance / WATER_REACH_M,
+        "flatness": np.maximum(1 - steepness / kind.slope_deg, 0),
+        "coast": coast,
+        "river_join": joined,
+        "buildable": buildable,
+        "wetland": biome[inner] == WETLAND,
+        "snow": snow_at(base, first, second, carrier),
+    }
+    if "prominence" in kind.weights:
+        terms["prominence"] = _prominence(height[inner], _surroundings(geo, grid))
+    score = sum(weight * terms[name] for name, weight in kind.weights.items())
     order = np.argsort(-score, kind="stable")  # the first in grid order wins a tie
     for best in order[fits[order]]:
         clearance = _clearance_m(geo, sources, grid[best])
         if clearance > WATER_CLEARANCE_M:
-            return Town(
-                tile_id,
+            return Settlement(
+                kind,
+                _tile_id(lattice, tile),
                 major,
                 grid[best],
                 float(first[best]),
@@ -482,6 +615,60 @@ def town_of(geo: _Geography, tile: tuple[int, int, int], major: bool = False) ->
                 clearance,
             )
     return None
+
+
+def _box_reach_m(kind: Kind) -> float:
+    """How far from its box centre a footprint can reach: the box holds the whole disc."""
+    return kind.box_m / math.sqrt(2)
+
+
+class Sites:
+    """The settlements of a world, each found when first asked for."""
+
+    def __init__(self, geo: _Geography, known: RefinedWater | None = None) -> None:
+        self._geo, self._known = geo, known
+        self._centres, self._placed = {}, {}
+
+    def _major(self, kind: Kind, tile: tuple[int, int, int]) -> bool:
+        return kind.name == TOWN.name and major_tile(self._geo, tile) == tile
+
+    def box_centre(self, kind: Kind, tile: tuple[int, int, int]) -> NDArray[np.float64] | None:
+        """The middle of the box a tile's settlement lies in, known without a water query."""
+        key = kind.name, tile
+        if key not in self._centres:
+            major = self._major(kind, tile)
+            self._centres[key] = _box_centre(self._geo, kind, tile, major), major
+        return self._centres[key][0]
+
+    def at(self, kind: Kind, tile: tuple[int, int, int]) -> Settlement | None:
+        """The settlement of a tile (face, column, row), or None: no luck, no site, or dropped."""
+        key = kind.name, tile
+        if key not in self._placed:
+            self._placed[key] = self._find(kind, tile)
+        return self._placed[key]
+
+    def _find(self, kind: Kind, tile: tuple[int, int, int]) -> Settlement | None:
+        centre = self.box_centre(kind, tile)
+        if centre is None:
+            return None
+        major = self._centres[kind.name, tile][1]
+        site = _best_site(self._geo, kind, tile, major, centre, self._known)
+        if site is None:
+            return None
+        home = tile[0], tile[1] // kind.split, tile[2] // kind.split
+        for name, least in kind.clear_of_m.items():
+            other = KINDS[name]
+            box = self.box_centre(other, home)
+            # Most are too far away whatever their site: no need to look for it.
+            if box is None or self._gap(site.point, box) >= least + _box_reach_m(other):
+                continue
+            rival = self.at(other, home)
+            if rival is not None and self._gap(site.point, rival.point) < least:
+                return None
+        return site
+
+    def _gap(self, point: NDArray, other: NDArray) -> float:
+        return float(_gap_m(self._geo.base, point[None], other)[0])
 
 
 def _region_points(world: WorldDefinition, base: WorldBackbone, region: Region):
@@ -493,9 +680,9 @@ def _region_points(world: WorldDefinition, base: WorldBackbone, region: Region):
         yield rows, base.displacement.points(*_positions(world, region, x[None, :], y[:, None]))
 
 
-def _pixel(world: WorldDefinition, region: Region, town: Town) -> tuple[int, int]:
+def _pixel(world: WorldDefinition, region: Region, site: Settlement) -> tuple[int, int]:
     """Column and row of the centre; on a wrapped world of its copy nearest to the region."""
-    x, y = _segments(world, region, [(town.first, town.second)], False)[0][0]
+    x, y = _segments(world, region, [(site.first, site.second)], False)[0][0]
     if world.boundary == "wrap_x":
         middle = region.x_m + region.width / 2
         x += round((middle - x) / world.width_m) * world.width_m
@@ -508,48 +695,62 @@ def region_settlements(
     pixels: NDArray[np.uint16],
     category: NDArray[np.uint8],
     natural: NDArray[np.float64],
+    water: RefinedWater | None = None,
 ) -> tuple[list[dict], NDArray[np.uint8], NDArray[np.uint8]]:
     """The records, footprint mask and preview of a region, from what its export is made of.
 
-    `natural` is the field kept by `generate_region` with a margin of at least one sample.
+    `natural` is the field kept by `generate_region` with a margin of at least one sample, and
+    `water` is the region's own query, which only saves time.
     """
     geo = _geography(world)
+    sites = Sites(geo, water)
     # A footprint lies inside its tile, so only tiles with a pixel here can show one.
-    tiles = {
-        tuple(int(value) for value in tile)
-        for _, points in _region_points(world, geo.base, region)
-        for tile in np.unique(geo.lattice.tiles(points), axis=0)
-    }
-    majors = {tile: major_tile(geo, tile) == tile for tile in sorted(tiles)}
-    found = [town_of(geo, tile, major) for tile, major in majors.items()]
-    towns = sorted((t for t in found if t is not None), key=lambda town: town.settlement_id)
+    finest = max(kind.split for kind in KINDS.values())
+    tiles, sample = set(), []
+    for _, points in _region_points(world, geo.base, region):
+        found = np.unique(geo.tilings[finest].lattice.tiles(points), axis=0)
+        tiles |= {tuple(int(value) for value in tile) for tile in found}
+        sample.append(points.reshape(-1, region.width, points.shape[1])[::SAMPLE, ::SAMPLE])
+    sample = np.concatenate([part.reshape(-1, part.shape[-1]) for part in sample])
+    near = []
+    for kind in KINDS.values():
+        wider = finest // kind.split
+        for tile in sorted({(face, i // wider, j // wider) for face, i, j in tiles}):
+            centre = sites.box_centre(kind, tile)
+            # Every pixel lies within two sample steps of a sampled one.
+            reach = _box_reach_m(kind) + 2 * SAMPLE
+            if centre is None or _gap_m(geo.base, sample, centre).min() > reach:
+                continue
+            near.append(sites.at(kind, tile))
+    placed = sorted((site for site in near if site), key=lambda site: site.settlement_id)
 
     spare = (natural.shape[0] - region.height) // 2 - 1
     natural = natural[spare : natural.shape[0] - spare, spare : natural.shape[1] - spare]
     slope = slope_degrees(_within_world(world, region, natural * world.height_range_m))
-    buildable = (category == 0) & (slope <= TOWN_SLOPE_DEG)
     mask = np.zeros((region.height, region.width), dtype=np.uint8)
     preview = region_water_preview(pixels, category)
     shown = set()
     for rows, points in _region_points(world, geo.base, region):
-        for town in towns:
-            gap = _gap_m(geo.base, points, town.point).reshape(-1, region.width)
-            disc = gap <= TOWN_RADIUS_M
+        for site in placed:
+            kind = site.kind
+            gap = _gap_m(geo.base, points, site.point).reshape(-1, region.width)
+            disc = gap <= kind.radius_m
             if not disc.any():
                 continue
-            shown.add(town.settlement_id)
-            own, image = disc & buildable[rows], preview[rows]
-            mask[rows][own] = LEGEND["town"]
-            image[own] = np.rint(0.45 * image[own] + 0.55 * np.array(_FOOTPRINT))
-            image[disc & (gap > TOWN_RADIUS_M - 5)] = _RING
-            image[gap <= 9] = _RING
-            image[gap <= 6] = _CENTRE
+            shown.add(site.settlement_id)
+            own = disc & (category[rows] == 0) & (slope[rows] <= kind.slope_deg)
+            image = preview[rows]
+            mask[rows][own] = LEGEND[kind.name]
+            image[own] = np.rint(0.45 * image[own] + 0.55 * np.array(kind.colour))
+            image[disc & (gap > kind.radius_m - 5)] = kind.outline
+            image[gap <= 9] = kind.outline
+            image[gap <= 6] = (255, 255, 255)
 
     records = []
-    for town in towns:
-        if town.settlement_id not in shown:
+    for site in placed:
+        if site.settlement_id not in shown:
             continue
-        x, y = _pixel(world, region, town)
+        x, y = _pixel(world, region, site)
         inside = 0 <= x < region.width and 0 <= y < region.height
         names = ("lon", "lat") if world.geometry == "sphere" else ("x_m", "y_m")
         ground = None
@@ -557,16 +758,16 @@ def region_settlements(
             ground = world.height_min_m + float(pixels[y, x]) / 65535 * world.height_range_m
         records.append(
             {
-                "id": town.settlement_id,
-                "kind": "town",
-                "major": town.major,
-                "world": dict(zip(names, (town.first, town.second), strict=True)),
+                "id": site.settlement_id,
+                "kind": site.kind.name,
+                "major": site.major,
+                "world": dict(zip(names, (site.first, site.second), strict=True)),
                 "x": x,
                 "y": y,
-                "radius_m": TOWN_RADIUS_M,
+                "radius_m": site.kind.radius_m,
                 "ground_m": ground,
-                "coast": town.coast,
-                "fresh_water_m": town.fresh_water_m,
+                "coast": site.coast,
+                "fresh_water_m": site.fresh_water_m,
             }
         )
     return records, mask, preview
@@ -582,7 +783,7 @@ def region_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
             "layer": MASK_LAYER,
             "records": RECORDS_LAYER,
             "legend": LEGEND,
-            "kinds_placed": ["town"],
+            "kinds_placed": list(KINDS),
             "mask": (
                 "uint8; pixels within radius_m of a centre that are dry and whose natural slope "
                 "over one metre is within the limit of the kind"
@@ -596,6 +797,7 @@ def region_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
                 "spacing": "equal angles on each cube face"
                 if world.geometry == "sphere"
                 else "equal rectangles",
+                "village_tiles_per_side": VILLAGE.split,
             },
             "majors": {
                 "stream": MAJORS_STREAM,
@@ -605,28 +807,40 @@ def region_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
                 "coast_m": MAJOR_COAST_M,
                 "tie_break": MAJOR_TIE_BREAK,
             },
-            "town": {
-                "stream": TOWNS_STREAM,
-                "chance": TOWN_CHANCE,
-                "radius_m": TOWN_RADIUS_M,
-                "max_slope_degrees": TOWN_SLOPE_DEG,
-                "min_buildable_share": TOWN_BUILDABLE,
-                "box_m": TOWN_BOX_M,
-                "grid_m": GRID_M,
-                "box_centres": {
-                    "part_of_tile": list(MIDDLE),
-                    "random": RANDOM_BOXES,
-                    "on_rivers": RIVER_BOXES,
-                    "level_ground_m": LEVEL_M,
-                    "coast_m": BOX_COAST_M,
-                },
-                "water_clearance_m": WATER_CLEARANCE_M,
-                "coast_m": COAST_M,
-                "river_join_m": JOIN_M,
-                "weights": WEIGHTS,
-            },
+            **{name: _kind_metadata(kind) for name, kind in KINDS.items()},
         },
     }
+
+
+def _kind_metadata(kind: Kind) -> dict:
+    boxes = {
+        "part_of_tile": list(MIDDLE),
+        "random": RANDOM_BOXES,
+        "on_rivers": RIVER_BOXES,
+        "coast_m": BOX_COAST_M,
+    }
+    high = "prominence" in kind.weights
+    if not high:
+        boxes["level_ground_m"] = SURROUNDINGS_M
+    values = {
+        "stream": kind.stream,
+        "chance": kind.chance,
+        "radius_m": kind.radius_m,
+        "max_slope_degrees": kind.slope_deg,
+        "min_buildable_share": kind.buildable,
+        "unsettled_biome_ids": list(kind.unsettled_biomes),
+        "dropped_within_m_of": kind.clear_of_m,
+        "box_m": kind.box_m,
+        "grid_m": GRID_M,
+        "box_centres": boxes,
+        "water_clearance_m": WATER_CLEARANCE_M,
+        "coast_m": COAST_M,
+        "river_join_m": JOIN_M,
+        "weights": kind.weights,
+    }
+    if high:
+        values["prominence"] = {"distance_m": SURROUNDINGS_M, "full_m": PROMINENCE_M}
+    return values
 
 
 def region_settlement_document(world: WorldDefinition, region: Region, records: list[dict]) -> dict:

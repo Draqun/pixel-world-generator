@@ -47,8 +47,8 @@ major towns below.
 ### Choosing the site, in two steps
 
 1. **Coarse, no refinement.** Candidate box centres in the middle 60% of the tile: 12 random ones
-   and up to 8 points on backbone rivers, joins first. Rank by level ground (fortress: height above
-   surroundings), backbone water, coast and river join. Candidates in the sea or in a
+   and up to 8 points on backbone rivers, joins first. Rank by level ground (fortress: 2 x prominence,
+   as in the score), backbone water, coast and river join. Candidates in the sea or in a
    backbone lake are out: water nearness alone would rank the middle of a lake first, and its whole
    box is water. So are, for towns and villages, those on desert or tundra.
 2. **Fine.** One box around the best centre: 1024 m for towns, 512 m otherwise. Query the refined
@@ -75,6 +75,12 @@ level.
 A **river join** is where a river ends on the course of another one, or where two end at the start of
 the next. It counts within 128 m. Fine tributaries mostly end part-way along a larger river, so looking
 only for shared end points, as the prototype did, misses most joins that a person sees.
+
+**Prominence** is the natural height above the mean of the ground 200 m to the four sides, over 5 m and
+within -1 and 1, the same in both steps. The prototype looked only 64 m around in the second step.
+
+A fortress that is dropped for its town drops no village itself. The kinds differ only in the constants
+of one record per kind; choosing a site is the same code for all three.
 
 | Kind | Score (higher wins; ties by grid order) |
 |---|---|
@@ -117,7 +123,8 @@ The cost is one water query per major town. Asking for all boxes in one query di
 | Earth-sized (245 million km²) | 1.9 million | 25 million | 1 million |
 
 The first row was generated; the others follow from the densities. Only major towns are ever listed
-for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
+for a whole world. The finished code gives 4 towns, 11 to 23 villages and 0 to 2 fortresses on the
+16 km worlds of seeds 1, 3, 7 and 42.
 
 ### Footprint and files
 
@@ -128,7 +135,8 @@ for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
   95th percentile and 2 to 15 m of height difference (one unexported 16 km town had 23 m). Terrain stays
   as it is; a consumer levels under its own buildings.
 - `settlements.png`: uint8 mask of the region, 0 none, 1 village, 2 town, 3 fortress.
-- `settlements-preview.png`: footprints, disc outlines and centres over relief and water.
+- `settlements-preview.png`: footprints, disc outlines and centres over relief and water: towns red,
+  villages yellow, fortresses violet, and each kind has its own size.
 - `settlements.json`: every settlement whose footprint disc touches the region, sorted by ID:
 
 | Field | Meaning |
@@ -164,25 +172,32 @@ for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
 
 ## Risks / Trade-offs
 
-- [Region cost] Measured with towns only, a 1024 m region holding one town, on a machine with a load
-  of about 18: 8 to 11 s more on 16 km, up to 5 s on 256 km and 24 to 38 s Earth-sized, where the
-  region itself takes 68 to 78 s. Peak memory grows by about 40 MiB. Most of it is the town's own
-  water query. Sharing the region's query is not tried; it is the first thing to try.
+- [Region cost] All three kinds, a 1024 m region, best of three runs on a machine with a load of about
+  20: 1.2 to 1.5 times the CPU time of the region without the switch on 16 km and 256 km (six regions,
+  1.3 to 3.3 s more), 1.5 and 1.7 times Earth-sized (14 and 30 s more). Peak memory grows by 30 to
+  45 MiB. A 512 m box costs about 0.5 s of refining water, a 1024 m box 1.2 s, everything else about
+  0.1 s. So a box that cannot reach the region is not searched, and a box inside the region reuses the
+  region's query, which gives the same site. Boxes across the edge still take their own query.
 - [Empty tiles] 12 of 160 sampled land tiles had no fitting site (chance skipped): none of 16 at 16 km,
   2 of 80 at 256 km, 5 of 40 at 4000 km, 5 of 24 Earth-sized. In 11 of them every candidate box was
   ruled out from backbone data; those looked at were filled by a lake or were tundra.
+  On the same worlds 7 of 156 village tiles and 6 of 103 fortress tiles were empty.
+- [Villages often lie away from water] Within 128 m of fresh water stand 39% to 70% of the villages on
+  16 km and 256 km worlds, but only 15% of 27 on a 4000 km world and 1 of 7 Earth-sized. Few 2 km tiles
+  hold a backbone river there, and the first step sees no finer one. Left for the owner to judge; a
+  water query of the whole village tile would mend it and cost more.
 - [Oases] Because 70% of the disc must be off the desert, only a green strip wide enough for that gets a
   town. On an Earth-sized world (seed 42) 3 of 12 tiles with desert in the middle had a fitting site,
   against 16 of 16 with grassland or forest there.
 - [Earth overview takes over 10 minutes] Opt-in, computed once per published variant.
-- [Fortresses have little high ground] On smooth terrain they stand about 1 m above their
-  surroundings. Accepted; terrain is not changed here.
+- [Fortresses have little high ground] On smooth terrain they stand 0.3 to 2.7 m above their
+  surroundings, 1.2 to 1.5 m in the median, on worlds of 256 km and more. Accepted;
+  terrain is not changed here.
 - [Densities and weights are first guesses] Review them on the reference maps with the owner.
 - [Major towns are spread evenly] One per block gives a slightly regular pattern on open land.
 - [Prototype differs] It used plain cube coordinates on spheres and rounded the block size (153
   blocks on 4000 km instead of at most 128). Counts and times will shift somewhat.
-- [Not measured] The equal-angle lattice itself (only its tile areas), village and fortress quality on
-  large worlds, tile sizes other than 8 km and 2 km, and memory use.
+- [Not measured] Tile sizes other than 8 km and 2 km.
 
 ## Migration Plan
 

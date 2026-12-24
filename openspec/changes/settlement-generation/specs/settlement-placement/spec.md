@@ -49,6 +49,10 @@ that of the land without snow. A tile with no such site SHALL stay empty.
 - **WHEN** every candidate of a town tile lies on desert or tundra, under snow or not
 - **THEN** the tile has no town
 
+#### Scenario: Fortress in the desert
+- **WHEN** a fortress tile lies on desert or tundra and is otherwise fit
+- **THEN** its fortress stands there
+
 ### Requirement: Site choice follows geography
 Town and village scoring SHALL favour fresh water nearby, level ground, coast and river joins, and
 SHALL penalise wetland and polar snow. Fortress scoring SHALL favour height above the surroundings.
@@ -65,7 +69,8 @@ Water distance used in scoring SHALL not exceed 128 m.
 ### Requirement: Density and separation are fixed
 Town, village and fortress tiles SHALL hold at most one settlement of their kind, present with the
 recorded chance. A footprint SHALL lie inside its own tile. A fortress within 600 m of its town,
-and a village within 500 m of its town tile's town or fortress, SHALL be dropped.
+and a village within 500 m of its town tile's town or fortress, SHALL be dropped. A dropped fortress
+SHALL NOT drop a village.
 
 #### Scenario: No overlap
 - **WHEN** neighbouring tiles both hold settlements

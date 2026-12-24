@@ -262,7 +262,7 @@ def region_export(
     settlements: bool = typer.Option(
         False,
         "--settlements",
-        help="Add towns: records, footprints, preview (hydrology worlds only)",
+        help="Add towns, villages and fortresses (hydrology worlds only)",
     ),
 ) -> None:
     """Export terrain and optional water, biome and settlement layers of a saved world."""
