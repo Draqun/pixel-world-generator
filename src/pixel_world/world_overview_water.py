@@ -446,7 +446,8 @@ def _follow(
 
     Returns the segment of every point, its fraction of the segment and its carrier-to-world
     image, ordered along the segments. A piece is halved until the image of its middle is within
-    half the tolerance of its chord and it is shorter than half of every wavelength that matters.
+    a third of the tolerance of its chord (half still left some lines 5% over it) and it is shorter
+    than half of every wavelength that matters.
     """
     sphere = world.geometry == "sphere"
     wraps = not sphere and world.boundary == "wrap_x"
@@ -484,7 +485,7 @@ def _follow(
         foot = images[left] + np.clip(along, 0, 1)[:, None] * chord
         if sphere:
             foot /= np.sqrt((foot * foot).sum(axis=1))[:, None]
-        far = np.linalg.norm(shortest(image - foot), axis=1) * scale > tolerance / 2
+        far = np.linalg.norm(shortest(image - foot), axis=1) * scale > tolerance / 3
         far &= np.linalg.norm(chord, axis=1) * scale > tolerance / 4
         if not far.any():
             break
