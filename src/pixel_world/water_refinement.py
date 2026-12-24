@@ -2075,11 +2075,20 @@ def _union_count(rectangles: list[tuple[int, int, int, int]]) -> int:
     return count
 
 
-def _work_count(base: WorldBackbone, windows: tuple[WaterWindow, ...]) -> int:
+def river_levels(base: WorldBackbone) -> int:
+    """Refinement levels that can begin a river: its cells must drain more than the least area.
+
+    Finer levels add small lakes only.
+    """
+    area, least = float(base.mesh.areas_m2.max()), base.settings.min_river_area_m2
+    return sum(area / 16**level > least for level in range(base.mesh.layout.depth))
+
+
+def _work_count(base: WorldBackbone, windows: tuple[WaterWindow, ...], levels: int) -> int:
     count = 0
     if base.mesh.layout.depth > base.settings.max_refinement_depth:
         raise ValueError("refinement depth exceeds saved limit")
-    for level in range(base.mesh.layout.depth):
+    for level in range(levels):
         scale = 4**level
         for face in sorted({window.face for window in windows}):
             rectangles = [
@@ -2139,13 +2148,16 @@ def query_water(
     base: WorldBackbone,
     windows: tuple[WaterWindow, ...],
     cells: tuple[CellState, ...] | None = None,
+    levels: int | None = None,
 ) -> RefinedWater:
     """Stream only intersecting canonical patches and a fixed bank context; retain no fine cache.
 
-    `cells` reuses an already computed root_cells(base).
+    `cells` reuses an already computed root_cells(base). `levels` stops early: what is found is the
+    same, without what finer levels would add.
     """
+    levels = base.mesh.layout.depth if levels is None else levels
     working = _working_windows(base, windows)
-    expected = _work_count(base, working)
+    expected = _work_count(base, working, levels)
     features, footprints = {}, {}
     vertices = evaluated = peak = 0
 
@@ -2165,7 +2177,7 @@ def query_water(
 
     def visit(parent: CellState) -> None:
         nonlocal evaluated, peak
-        if parent.address.level >= base.mesh.layout.depth:
+        if parent.address.level >= levels:
             return
         patch = refine_patch(base, parent, *ground[parent.address])
         evaluated += 1
@@ -2182,7 +2194,7 @@ def query_water(
     ]
     # Which patches are needed depends on addresses only, so their terrain is sampled together.
     ground, level = {}, [parent.address for parent in parents]
-    for _ in range(base.mesh.layout.depth):
+    for _ in range(levels):
         for start in range(0, len(level), GROUND_BATCH):
             batch = level[start : start + GROUND_BATCH]
             ground.update(zip(batch, zip(*_patch_ground(base, batch), strict=True), strict=True))

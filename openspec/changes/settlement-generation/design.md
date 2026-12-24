@@ -50,7 +50,8 @@ major towns below.
    and up to 8 points on backbone rivers, joins first. Rank by level ground (fortress: 2 x prominence,
    as in the score), backbone water, coast and river join. Candidates in the sea or in a
    backbone lake are out: water nearness alone would rank the middle of a lake first, and its whole
-   box is water. So are, for towns and villages, those on desert or tundra.
+   box is water. So are, for towns and villages, those on desert or tundra. A village looks at finer
+   rivers too, see below.
 2. **Fine.** One box around the best centre: 1024 m for towns, 512 m otherwise. Query the refined
    water for that box and score a 32 m grid of points. Only points whose whole footprint disc lies in
    the box can win: the ground beyond it is unknown. For towns that is the inner 20 x 20 of 32 x 32.
@@ -94,6 +95,34 @@ always the spring line, so a season never moves a settlement.
 Step 1 matters. Random boxes alone left major towns of 4000 km worlds within 128 m of fresh water in
 34% to 47% of cases and never at a join. With backbone river points it is 90% to 95%, with 42% to 51%
 at a join.
+
+**Villages look at small rivers.** Few 2 km tiles of a large world hold a backbone river. So a village
+tile that tries takes one more water query, over the middle 80% of the tile, before its box is chosen.
+It gives every river of the tile, and up to 8 points on them, joins first and otherwise in random order,
+join the 12 random places. The query stops at the level where cells are smaller than the 1 km² that a
+river needs: finer levels only add small lakes. What it returns is an unchanged part of the full query,
+and it depends on the tile alone, so every region and order gives the same village. Towns and
+fortresses do not use it: their boxes, and with them the overview, stay as they were.
+
+Villages within 128 m of fresh water on the same land tiles (seeds 42 and 7, chance skipped, generator
+0.25.0 and 0.26.0), and the
+CPU time per tile that the choice of the box adds:
+
+| World | Backbone rivers only | With small rivers | Added per tile |
+|---|---|---|---|
+| 16 km | 60 of 128 (47%) | 85 of 128 (66%) | 0.1 s |
+| 256 km | 52 of 78 (67%) | 71 of 78 (91%) | 0.4 s |
+| 4000 km | 26 of 74 (35%) | 37 of 75 (49%) | 0.8 s |
+| Earth-sized | 6 of 22 (27%) | 10 of 23 (43%) | 1.4 s |
+
+With the water of 0.24.0, 36 of 75 tiles of 4000 km worlds had dry ground near such a river or lake at
+all, so most villages that still stand away from water have none in reach. Also tried then, on 40 or fewer tiles per world and seed:
+
+- The whole tile at full depth: 1.8 s per tile at 256 km, 2.5 s at 4000 km, 6.6 s Earth-sized, for at
+  most one more village by water per sample.
+- A second box, moved to a river of the first query when the first site is dry: no tile query, but it
+  sees only the 512 m box and its margin. As good at 256 km (35 of 40), worse on 16 km (23 of 30 against
+  28), 4000 km (25 of 75 against 28) and Earth-sized worlds (8 of 22 against 10).
 
 ### Major towns and the overview
 
@@ -199,14 +228,17 @@ for a whole world. The finished code gives 4 towns, 11 to 23 villages and 0 to 2
   0.1 s. So a box is searched only when its footprint could reach the region, or when it is the box of a
   town or fortress that could drop a settlement found that way. A box inside the region reuses the
   region's query, which gives the same site. Boxes across or beyond the edge take their own query.
+  The tile query of the villages came later. Old and new code side by side, 29 regions of 1024 m at
+  random land places on a loaded machine: 0.95, 1.04, 0.98 and 0.99 times the CPU time on 16 km, 256 km,
+  4000 km and Earth-sized worlds, which is within the noise. A region touches at most four village tiles,
+  so it adds at most about 6 s to an Earth-sized region of about 40 s.
 - [Empty tiles] 13 of 167 sampled land tiles had no fitting site for a town (generator 0.24.0, seeds 42
   and 7, chance skipped): none of 3 at 16 km, 2 of 80 at 256 km, 3 of 60 at 4000 km, 8 of 24 Earth-sized.
   In 11 of them every candidate box was ruled out from backbone data. On the same worlds 12 of 220
   village tiles and 11 of 167 fortress tiles were empty.
-- [Villages often lie away from water] Within 128 m of fresh water stand 39% to 70% of the villages on
-  16 km and 256 km worlds, but only 14 of 57 on 4000 km worlds and 3 of 17 Earth-sized. Few 2 km tiles
-  hold a backbone river there, and the first step sees no finer one. Left for the owner to judge; a
-  water query of the whole village tile would mend it and cost more.
+- [Villages often lie away from water] On 4000 km and Earth-sized worlds about half of the villages still
+  stand more than 128 m from fresh water, mostly because their tile has none in reach. Small lakes that
+  only the finest levels add are not looked for.
 - [Oases] Because 70% of the disc must be off the desert, only a green strip wide enough for that gets a
   town. On an Earth-sized world (seed 42) 4 of 12 tiles with desert in the middle had a fitting site,
   against 13 of 16 with grassland or forest there.

@@ -9,8 +9,8 @@ owner.
 
 Owner sees: a preview of a 4 km area with roads between towns, stopping at water.
 
-- [ ] 1.1 Add nodes, the neighbourhood rule and the coarse route in `roads.py`; verify order independence, shared stretches, sea and lake rejection, the wrap join and cube-face edges.
-- [ ] 1.2 Add smooth lines, town ends and `region-export --roads` with `roads.png`, `roads.json` and a preview, leaving water unpainted; verify identical overlapping regions, unchanged bytes without the switch and repeat hashes, and report time and memory.
+- [x] 1.1 Add nodes, the neighbourhood rule and the coarse route in `roads.py`; verify order independence, shared stretches, sea and lake rejection, the wrap join and cube-face edges.
+- [x] 1.2 Add smooth lines, town ends and `region-export --roads` with `roads.png`, `roads.json` and a preview, leaving water unpainted; verify identical overlapping regions, unchanged bytes without the switch and repeat hashes, and report time and memory.
 
 ## 2. Bridges, fords and lake detours
 

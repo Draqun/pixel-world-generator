@@ -286,6 +286,27 @@ def feature_bytes(result):
     return {feature.feature_id: canonical_json(feature.__dict__) for feature in result.features}
 
 
+@pytest.mark.parametrize(
+    ("definition", "face", "options", "levels"),
+    [
+        (world(), "flat", {}, 1),
+        (world("sphere"), "+x", {"min_river_area_m2": 100_000, "min_lake_area_m2": 100}, 1),
+        (world("sphere"), "+x", {}, 0),  # its backbone cells are smaller than any river's land
+    ],
+)
+def test_a_query_down_to_the_river_levels_holds_every_river(definition, face, options, levels):
+    base = backbone(definition, **options)
+    assert fine.river_levels(base) == levels < base.mesh.layout.depth
+    window = (fine.WaterWindow(face, 1.0, 1.0, 3.0, 3.0),)
+    few = fine.query_water(base, window, levels=levels)
+    whole = fine.query_water(base, window)
+    assert few.patches_evaluated < whole.patches_evaluated
+    kept, every = feature_bytes(few), feature_bytes(whole)
+    assert kept.items() <= every.items()
+    added = every.keys() - kept.keys()
+    assert not [name for name in added if name.startswith("river:")]
+
+
 def test_crop_overlap_split_and_repeat_queries_share_identical_feature_geometry(tmp_path):
     base = backbone(min_river_area_m2=1)
     whole = fine.WaterWindow("flat", 1.0, 1.0, 1.1, 1.1)

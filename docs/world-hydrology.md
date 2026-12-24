@@ -308,6 +308,9 @@ among 48 random tiles and up to 24 tiles with a point on a backbone river.
 1. Up to 20 places in the middle 60% of the tile (12 random, up to 8 on backbone rivers, joins first)
    are ranked by backbone water, coast, river join and level ground, for a fortress high ground. Places
    in the sea or in a backbone lake are left out, and for towns and villages those on desert or tundra.
+   A village looks at finer rivers too: one query of its tile gives all of them, and its up to 8 river
+   places are drawn from points every 200 m on the rivers in the middle 80% of the tile, joins first.
+   Places in the lakes of that query are left out as well.
 2. The refined water of the box around the best one is needed, and a 32 m grid of points is scored.
    Towns and villages: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable
    share of the disc - 0.5 on wetland - 1 on snow. Fortresses: 2 * prominence + 0.5 each for water
@@ -333,10 +336,15 @@ other box is tried.
   one metre is within the limit of the kind. All constants are in `metadata.json`.
 - On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
 
-Cost: nearly all of it is refining water for the boxes. A box is searched when its footprint could show
-in the region. The box of a town or fortress is also searched when it could drop a settlement found that
-way, even if it cannot show itself. A box that lies in the region reuses the region's own water. What
-remains are boxes across or just beyond the edge of the region, at most a few whatever its size.
+That query stops early. A river needs 1 km² of land, so cells smaller than that begin none, and finer
+levels add small lakes only. The query needs no more than the tile, so every region gets the same places.
+
+Cost: nearly all of it is refining water for the boxes and the village tiles. Every village tile that
+tries and touches the region needs its tile query, 0.4 s of CPU time at 256 km to 1.4 s Earth-sized.
+A box is searched when its footprint could show in the region. The box of a town or fortress is also
+searched when it could drop a settlement found that way, even if it cannot show itself. A box that lies
+in the region reuses the region's own water. What remains are boxes across or just beyond the edge of
+the region, at most a few whatever its size.
 
 ## Settlement overview
 
@@ -356,6 +364,50 @@ tile that has a fitting site. It rewrites no other export.
 
 Cost: one water query of a 1024 m box per town, one after another in one process. The command says how
 many tiles it will search before the first and reports about every tenth of them on standard error.
+
+## Regional roads
+
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --settlements --roads"`, or
+`write_region(..., settlements=True, roads=True)`, adds `roads.json`, `roads.png` and
+`roads-preview.png` to a region: the roads between the towns of neighbouring town tiles. The switch
+changes `metadata.json` and the guide, no other file.
+
+**Nodes and pairs.** Every town tile with dry ground has a node: the middle of the box in which its town
+is searched, whether the tile tries or not, moved up to 6 cells off backbone water. Where all candidate
+places lie in desert or tundra the best of those is taken: roads cross them. Two of the 8 neighbours are
+joined unless a third tile next to both has a node nearer to each of them than they are to each other,
+with straight lines to both that touch no sea and no backbone lake. Tiles go on over a wrap join and over
+the edges of a cube face; at a cube corner three tiles meet and one neighbour is missing.
+
+**The way.** The cheapest way between the two nodes is searched on cells of about 64 m, in the box around
+them with 2000 m more on every side, but not outside the two tiles (four for diagonal neighbours). A move goes in one of 16 directions. A metre costs
+`max(1 + 0.9 * noise(600 m) + 0.45 * noise(230 m), 0.2) + (slope / 6 degrees)^2`, 6 more beside backbone
+water and 2 more next to closed cells. Closed are sea, backbone lakes and slopes over 30 degrees. No way
+means no road.
+
+- The cells are not square: noise of 1000, 300 and 110 m bends them, so a way straight across cells is a
+  curve on the ground, and what is closed is judged at the bent place.
+- The way is rounded along its length by a Gaussian of 64 m, in steps of 8 m that start at every cell, so
+  roads that follow the same cells are the same line.
+- The noise comes from the stream `roads.wander`. All constants are in `metadata.json`.
+
+**Ends.** Within 768 m of a node a road leaves its way:
+
+- With a town it takes the cheapest way to the centre on cells of 16 m and ends at the edge of the
+  footprint. If no way leads there it ends at the node.
+- Without a town the two roads that lie most straight ahead of each other are led past the node as one,
+  and the others join it. A single road, or roads that all come from one side, end at the node.
+- In both cases the roads are led in one after the other, in a fixed order, and ground that already has
+  one costs half: they run together instead of side by side.
+
+Nothing of this shows further than 1024 m from the node, so only regions nearer than that look for the
+town. A region needs the nodes around its tiles and the ways whose box comes near it, whatever the size of
+the world.
+
+**Files.** `roads.png` marks the dry pixels whose centre lies within 2.5 m of a line. Water is left at 0:
+finer water than the backbone is not looked at when a way is searched, so a road can meet a brook or a
+small lake and goes on beyond it. `roads.json` keeps the whole line. Positions are metres from the top
+left corner of the export, so a pixel is their whole part.
 
 ## Globe picture
 

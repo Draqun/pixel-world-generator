@@ -10,7 +10,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | 3 | [climate-bands](../openspec/changes/climate-bands/tasks.md) | Deserts, tundra and moisture by latitude on spherical worlds | ✅ 4/4 tasks complete; awaiting owner acceptance and archive |
 | 4 | [globe-preview](../openspec/changes/globe-preview/tasks.md) | Saved overviews of spherical worlds seen as a globe | ✅ Complete; 3/3 tasks; 0 slices remaining; awaiting the owner's acceptance |
 | 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | ✅ 7/7 tasks complete; 0 slices remaining; awaiting owner acceptance and archive |
-| 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | ⏸️ 0/7 tasks; 4 slices; plan revised for saved worlds; awaits the first settlement slice |
+| 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | 🚧 In progress; 2/7 tasks; 3 slices remaining: bridges, village lanes, major roads |
 | 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | 📝 0/5 tasks; 3 slices; plan revised for saved worlds; needs the first settlement slice, not roads |
 
 ## Status legend
