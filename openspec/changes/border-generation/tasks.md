@@ -23,7 +23,7 @@ Owner sees: close-ups along a river and across open land, beside the overview of
 
 Owner sees: a preview of a region crossed by a border, with its settlements coloured by country.
 
-- [ ] 3.1 Add the `settlements` list to `borders.json` when both switches are given; verify every record of `settlements.json` appears once, the centre rule next to the line, and that `settlements.json` is unchanged.
+- [x] 3.1 Add the `settlements` list to `borders.json` when both switches are given; verify every record of `settlements.json` appears once, the centre rule next to the line, and that `settlements.json` is unchanged.
 
 ## Workflow follow-up
 

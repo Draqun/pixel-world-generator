@@ -490,6 +490,15 @@ are the same whichever export came first. A file that does not match its hash, o
 world, generator version or constants, stops the export. Older projects have no `countries/` and get
 it on their first export with borders.
 
+**Settlements.** A region export with `--settlements --borders` adds `settlements` to its
+`borders.json`, sorted by `id`: the `id` of every record of `settlements.json` and the `country` at
+its centre (`null` on a world with no countries). The centre alone decides, though a footprint may
+reach across the line, and it may lie outside the region. `settlements.json` does not change, and
+nothing about a settlement is stored with the countries. The preview fills the dry land of each
+footprint with the darkened colour of its country, rings it in the colour of its kind and marks the
+centre white; with `--roads` the roads are drawn too. The overview cannot do this yet:
+`world-overview` takes `--borders` or `--settlements`, not both.
+
 All constants are in `metadata.json`. Known limits: below about 200 m the line is smooth in a
 one-metre region; capitals chosen farthest apart often sit near coasts and world edges; the first
 export takes a fine-water search per capital (about 10 s each on an Earth-sized world on a busy

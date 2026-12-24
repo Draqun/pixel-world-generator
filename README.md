@@ -677,7 +677,10 @@ capital and neighbours of every country) and `borders-preview.png`; other overvi
 It cannot be combined with `--biomes`, `--settlements` or `--water major`. Capitals are major towns.
 
 `region-export --borders` adds `borders.png`, `borders.json` and `borders-preview.png` to a region;
-its other rasters do not change. A position has the same country in every export.
+its other rasters do not change. A position has the same country in every export. With
+`--settlements` too, `borders.json` also lists every settlement of the region with the country at
+its centre, `settlements.json` does not change, and `borders-preview.png` draws the settlements in
+their countries' colours (with `--roads`, the roads as well).
 
 The first export with borders, of either kind, stores the countries in the project's `countries/`
 and indexes them in `coverage.json`; later exports read them. It searches fine water once per

@@ -15,7 +15,7 @@ from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.settlements import Settlement, Sites, _geography
 from pixel_world.world import HydrologyDefinition, WorldDefinition
-from pixel_world.writer import load_project, write_region
+from pixel_world.writer import create_project, load_project, project_countries, write_region
 
 
 def _world(seed: int = 42, **kwargs) -> WorldDefinition:
@@ -399,3 +399,103 @@ def test_region_exports_share_the_stored_countries(tmp_path) -> None:
     with pytest.raises(ValueError, match="world_id"):
         borders.stored_countries(foreign, json.loads(stored), np.zeros((1, 8), dtype=np.uint8))
     run(*args, "--project", str(second))
+
+
+def test_a_settlement_next_to_the_line_takes_the_country_at_its_centre(box_towns) -> None:
+    world = _world(seed=7, width_m=128_000, height_m=128_000)
+    countries = borders.world_countries(world)
+    base = _geography(world).base
+
+    def value(x: np.ndarray, y: float) -> np.ndarray:
+        carrier = base.displacement.carrier(x, np.full_like(x, y))
+        return borders.country_at(base, countries, carrier)
+
+    x = np.arange(100.0, world.width_m, 200.0)
+    for y in np.arange(10_000.0, world.height_m, 10_000.0):
+        step = np.flatnonzero(np.diff(value(x, y).astype(int)))
+        if len(step):
+            break
+    west, east = x[step[0]], x[step[0] + 1]
+    own = value(np.array([west]), y)[0]
+    while east - west > 1:  # centres a metre apart, one on each side
+        middle = (west + east) / 2
+        west, east = (middle, east) if value(np.array([middle]), y)[0] == own else (west, middle)
+    records = [
+        {"id": name, "world": {"x_m": float(at), "y_m": float(y)}}
+        for name, at in (("town:b", east), ("town:a", west))
+    ]
+    listed = borders.settlement_countries(base, countries, records)
+    assert [entry["id"] for entry in listed] == ["town:a", "town:b"]
+    assert listed[0]["country"] == countries.ids[own - 1] != listed[1]["country"]
+    assert borders.settlement_countries(base, countries, []) == []
+
+
+def test_on_a_sphere_every_capital_lies_in_its_own_country(box_towns) -> None:
+    coarse = HydrologyDefinition(model="hierarchical-v1", backbone_resolution=16)
+    size = {"width_m": None, "height_m": None, "radius_m": 40_000}
+    world = _world(geometry="sphere", hydrology=coarse, **size)
+    countries = borders.world_countries(world)
+    records = [
+        {"id": capital.settlement_id, "world": {"lon": capital.first, "lat": capital.second}}
+        for capital in countries.capitals
+    ]
+    listed = borders.settlement_countries(_geography(world).base, countries, records)
+    assert len(listed) > 2
+    own = dict(zip((c.settlement_id for c in countries.capitals), countries.ids, strict=True))
+    assert {entry["id"]: entry["country"] for entry in listed} == own
+
+
+def test_region_exports_give_every_settlement_a_country(tmp_path) -> None:
+    definition = _world(width_m=16_000, height_m=16_000, overview_resolution=128)
+    first, second = tmp_path / "first", tmp_path / "second"
+    for project in (first, second):
+        create_project(project, definition)
+    # A capital is a town, so a region around it lists at least one settlement.
+    countries = project_countries(first, definition)
+    capital = countries.capitals[0]
+    left, top = (int(np.clip(at - 256, 0, 16_000 - 612)) for at in (capital.first, capital.second))
+    regions = [Region(left, top, 512, 512), Region(left + 100, top + 60, 512, 512)]
+    both = {"settlements": True, "roads": True}
+
+    a = [write_region(first, definition, region, borders=True, **both) for region in regions]
+    b = [write_region(second, definition, region, borders=True, **both) for region in regions[::-1]]
+    for one, two in zip(a, b[::-1], strict=True):
+        assert {p.name: p.read_bytes() for p in one.iterdir()} == {
+            p.name: p.read_bytes() for p in two.iterdir()
+        }
+
+    base = _geography(definition).base
+    listed = []
+    for folder in a:
+        records = json.loads((folder / "settlements.json").read_text())["settlements"]
+        entries = json.loads((folder / "borders.json").read_text())["settlements"]
+        assert [entry["id"] for entry in entries] == sorted(record["id"] for record in records)
+        x, y = (np.array([r["world"][name] for r in records]) for name in ("x_m", "y_m"))
+        values = borders.country_at(base, countries, base.displacement.carrier(x, y))
+        of = {r["id"]: countries.ids[v - 1] for r, v in zip(records, values, strict=True)}
+        assert {entry["id"]: entry["country"] for entry in entries} == of
+        listed.append(of)
+    assert listed[0][capital.settlement_id] == countries.ids[0]
+    shared = listed[0].keys() & listed[1].keys()
+    assert shared and all(listed[0][name] == listed[1][name] for name in shared)
+
+    # The borders change no other file, and settlements change no border raster.
+    plain = write_region(first, definition, regions[0], **both)
+    for name in ("settlements.json", "settlements.png", "settlements-preview.png", "roads.json"):
+        assert (plain / name).read_bytes() == (a[0] / name).read_bytes()
+    alone = write_region(first, definition, regions[0], borders=True)
+    assert "settlements" not in json.loads((alone / "borders.json").read_text())
+    assert (alone / "borders.png").read_bytes() == (a[0] / "borders.png").read_bytes()
+    # The capital's white centre is drawn over its country.
+    record = next(
+        r
+        for r in json.loads((a[0] / "settlements.json").read_text())["settlements"]
+        if r["id"] == capital.settlement_id
+    )
+    preview = read_png(a[0] / "borders-preview.png")[0]
+    assert preview[record["y"], record["x"]].tolist() == [255, 255, 255]
+    assert read_png(alone / "borders-preview.png")[0][record["y"], record["x"]].tolist() != [
+        255,
+        255,
+        255,
+    ]
