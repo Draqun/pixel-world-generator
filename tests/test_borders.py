@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -9,11 +10,12 @@ from typer.testing import CliRunner
 
 from pixel_world import borders
 from pixel_world.cli import app
-from pixel_world.overview import geography_field
+from pixel_world.overview import generate_overview
 from pixel_world.png import read_png
-from pixel_world.seeds import step_rng
+from pixel_world.regional import Region
 from pixel_world.settlements import Settlement, Sites, _geography
 from pixel_world.world import HydrologyDefinition, WorldDefinition
+from pixel_world.writer import load_project, write_region
 
 
 def _world(seed: int = 42, **kwargs) -> WorldDefinition:
@@ -80,6 +82,7 @@ def test_capitals_are_shared_among_landmasses_by_area() -> None:
         pairs=np.empty((0, 2), dtype=np.int64),
         cost=np.empty(0),
         river_m=np.empty(0),
+        channel=np.empty(0, dtype=bool),
         period_m=None,
     )
     part = np.repeat([0, 1], [30, 10])  # a mainland and an island
@@ -155,35 +158,82 @@ def test_countries_are_whole_and_hold_their_capitals(world: WorldDefinition, box
     assert values.tolist() == list(range(1, len(countries.ids) + 1))
     for name, near in zip(countries.ids, countries.neighbours, strict=True):
         assert all(name in countries.neighbours[countries.ids.index(other)] for other in near)
-    if world.geometry == "flat":
-        _neighbours_are_on_the_map(world, countries)
-
-
-def _neighbours_are_on_the_map(world: WorldDefinition, countries: borders.Countries) -> None:
-    """Countries that touch on a raster of the land are listed, and listed ones touch."""
-    base = _geography(world).base
-    size = 400
-    x, y = np.meshgrid(
-        (np.arange(size) + 0.5) * world.width_m / size,
-        (np.arange(size) + 0.5) * world.height_m / size,
-    )
-    rng = step_rng(world.seed, "world.geography")
-    field = geography_field(world, x.ravel(), y.ravel(), rng)
-    values = borders.country_at(base, countries, base.displacement.carrier(x.ravel(), y.ravel()))
-    dry = world.height_min_m + field * world.height_range_m > world.sea_level_m
-    values = np.where(dry, values, 0).reshape(size, size)
-    contacts = Counter()
-    for a, b in ((values[1:], values[:-1]), (values[:, 1:], values[:, :-1])):
-        meet = (a != b) & (a > 0) & (b > 0)
-        contacts.update(zip(*np.sort(np.stack((a[meet], b[meet])), axis=0).tolist(), strict=True))
     listed = {
         (value, countries.ids.index(other) + 1)
         for value, near in enumerate(countries.neighbours, 1)
         for other in near
         if value < countries.ids.index(other) + 1
     }
-    assert {pair for pair, count in contacts.items() if count > 5} <= listed
+    contacts = _contacts(world, countries, 512)
+    assert {pair for pair, sides in contacts.items() if sides > 5} <= listed <= set(contacts)
+    if world.geometry == "sphere":  # both sides of a cube edge
+        z = np.linspace(-0.9, 0.9, 500)
+        one, near = np.ones_like(z), np.full_like(z, 1 - 1e-9)
+        a, b = (
+            borders.country_at(base, countries, side / np.linalg.norm(side, axis=1)[:, None])
+            for side in (np.stack((one, near, z), axis=1), np.stack((near, one, z), axis=1))
+        )
+        assert (a == b).all()
+
+
+def _specks(values: np.ndarray) -> list[int]:
+    """Sizes of the connected pieces that are not the largest of their value."""
+    rows, columns = values.shape
+    label, seen, pieces = values.tolist(), set(), {}
+    for row in range(rows):
+        for column in range(columns):
+            if (row, column) in seen:
+                continue
+            seen.add((row, column))
+            stack, size = [(row, column)], 0
+            while stack:
+                r, c = stack.pop()
+                size += 1
+                for u in range(max(r - 1, 0), min(r + 2, rows)):
+                    for v in range(max(c - 1, 0), min(c + 2, columns)):
+                        if (u, v) not in seen and label[u][v] == label[r][c]:
+                            seen.add((u, v))
+                            stack.append((u, v))
+            pieces.setdefault(label[row][column], []).append(size)
+    return [size for found in pieces.values() for size in sorted(found)[:-1]]
+
+
+def _contacts(world: WorldDefinition, countries: borders.Countries, size: int) -> Counter:
+    """How many pixel sides each pair of values shares on the map the export draws."""
+    kept = {}
+    generate_overview(replace(world, overview_resolution=size), kept=kept)
+    base = _geography(world).base
+    values = borders.border_raster(base, countries, kept["carrier"], kept["category"])
+    wraps = world.geometry == "sphere" or world.boundary == "wrap_x"
+    contacts = Counter()
+    for axis in (0, 1):
+        other = np.roll(values, 1, axis)
+        meet = (values != other) & (values > 0) & (other > 0)
+        if axis == 0 or not wraps:
+            meet[(slice(None),) * axis + (0,)] = False
+        pairs = np.sort(np.stack((values[meet], other[meet])), axis=0)
+        contacts.update(zip(*pairs.tolist(), strict=True))
+    return contacts
+
+
+def test_neighbours_are_the_countries_that_meet_on_the_drawn_map() -> None:
+    world = _world(width_m=64_000, height_m=64_000)
+    base = _geography(world).base
+    graph = borders.backbone_graph(base)
+    # Forty small countries, some of them born at sea, give many short borders and coasts.
+    sources = list(range(0, len(graph.sea), len(graph.sea) // 40))[:40]
+    labels = borders.grow(graph.neighbours(), sources, [1.0] * len(sources)).astype(np.uint8)
+    triangles = base.mesh.triangles
+    weights = borders.corner_weights(triangles, graph, labels, sources)
+    free = borders.wiggle_room(triangles, graph, labels, sources)
+    countries = borders.Countries((), (), (), labels, weights, free)
+
+    listed = borders.land_neighbours(base, countries)
+    contacts = _contacts(world, countries, 1024)  # 62.5 m pixels; the line is sampled at 125 m
+    # A country met only across the sea is no neighbour.
     assert listed <= set(contacts)
+    # No contact longer than the sampling is left out.
+    assert {pair for pair, sides in contacts.items() if sides > 2} <= listed
 
 
 def test_the_line_runs_along_a_river_and_across_a_wrap_join(box_towns) -> None:
@@ -195,10 +245,11 @@ def test_the_line_runs_along_a_river_and_across_a_wrap_join(box_towns) -> None:
     labels = borders.grow(graph.neighbours(), sources, [1.0] * 4).astype(np.uint8)
     a, b = graph.pairs.T
     dry = ~(graph.sea[a] | graph.sea[b])
-    stretch = np.flatnonzero((labels[a] != labels[b]) & (graph.river_m > 0) & dry)
+    stretch = np.flatnonzero((labels[a] != labels[b]) & graph.channel & dry)
     assert len(stretch) > 20
     weights = borders.corner_weights(base.mesh.triangles, graph, labels, [])
-    countries = borders.Countries(("a", "b", "c", "d"), (), ((),) * 4, labels, weights)
+    free = borders.wiggle_room(base.mesh.triangles, graph, labels, [])
+    countries = borders.Countries(("a", "b", "c", "d"), (), ((),) * 4, labels, weights, free)
     ends = base.mesh.vertex_positions[graph.edges[stretch], :2]
     for share in (0.2, 0.5, 0.8):
         on = ends[:, 0] + share * (ends[:, 1] - ends[:, 0])
@@ -208,6 +259,16 @@ def test_the_line_runs_along_a_river_and_across_a_wrap_join(box_towns) -> None:
         left = borders.country_at(base, countries, on + 2 * side)
         right = borders.country_at(base, countries, on - 2 * side)
         assert (left != right).all()
+
+    # The wiggle moves the open-land line and leaves no specks behind.
+    size = 400
+    step = world.width_m / size
+    x, y = np.meshgrid((np.arange(size) + 0.5) * step, (np.arange(size) + 0.5) * step)
+    grid = np.stack((x.ravel(), y.ravel()), axis=1)
+    values = borders.country_at(base, countries, grid)
+    still = replace(countries, free=np.zeros_like(free))
+    assert (values != borders.country_at(base, still, grid)).any()
+    assert max(_specks(values.reshape(size, size)), default=0) <= 6
 
     wrapped = _world(boundary="wrap_x")
     countries = borders.world_countries(wrapped)
@@ -278,3 +339,63 @@ def test_overview_export(tmp_path) -> None:
     run("world-create", "--project", str(dry), *create)
     assert "hydrology" in run("world-overview", "--project", str(dry), "--borders", ok=False)
     assert not (dry / "overview-borders").exists()
+
+
+def test_region_exports_share_the_stored_countries(tmp_path) -> None:
+    runner = CliRunner()
+
+    def run(*args: str, ok: bool = True) -> str:
+        result = runner.invoke(app, list(args))
+        assert (result.exit_code == 0) == ok, result.output
+        return result.output
+
+    first, second, other = (tmp_path / name for name in ("first", "second", "other"))
+    create = ["--geometry", "flat", "--geography", "world", "--hydrology", "hierarchical"]
+    create += ["--width-m", "16000", "--height-m", "16000", "--overview-resolution", "128"]
+    for project, seed in ((first, "42"), (second, "42"), (other, "7")):
+        run("world-create", "--project", str(project), "--seed", seed, *create)
+    run("world-overview", "--project", str(first), "--borders")  # stores the countries
+    overview = read_png(first / "overview-borders" / "borders.png")[0]
+    meet = (overview[:, 1:] != overview[:, :-1]) & (overview[:, 1:] > 0) & (overview[:, :-1] > 0)
+    row, column = np.argwhere(meet)[len(np.argwhere(meet)) // 2]
+    left, top = (int(np.clip(125 * i - 192, 0, 16000 - 484)) for i in (column, row))
+    regions = [Region(left, top, 384, 384), Region(left + 100, top + 60, 384, 384)]
+
+    definition = load_project(first).definition
+    a = [write_region(first, definition, region, borders=True) for region in regions]
+    # The other order, and no overview before: the region export stores the countries itself.
+    b = [write_region(second, definition, region, borders=True) for region in regions[::-1]]
+    for one, two in zip(a, b[::-1], strict=True):
+        assert {p.name: p.read_bytes() for p in one.iterdir()} == {
+            p.name: p.read_bytes() for p in two.iterdir()
+        }
+    for name in ("countries.json", "labels.png"):
+        assert (first / "countries" / name).read_bytes() == (
+            second / "countries" / name
+        ).read_bytes()
+    values = [read_png(folder / "borders.png")[0] for folder in a]
+    assert len(np.unique(values[0][values[0] > 0])) == 2
+    assert (values[0][60:, 100:] == values[1][:-60, :-100]).all()
+    records = first / "overview-borders" / "borders.json"
+    assert (a[0] / "borders.json").read_bytes() == records.read_bytes()
+    # Overview pixel centres are region pixel centres here (125 m apart, from 62.5 m).
+    xs, ys = ([i for i in range(128) if 0 <= 62 + 125 * i - start < 384] for start in (left, top))
+    pairs = [
+        (values[0][62 + 125 * y - top, 62 + 125 * x - left], overview[y, x]) for y in ys for x in xs
+    ]
+    assert pairs and all(u == v for u, v in pairs if u and v)
+
+    plain = write_region(first, definition, regions[0])
+    for name in ("heightmap.png", "heightmap.r16", "water.png", "water.json"):
+        assert (plain / name).read_bytes() == (a[0] / name).read_bytes()
+    assert not list(plain.glob("borders*"))
+
+    # A stored file of another world, or a changed one, is refused and nothing is written.
+    args = ["region-export", "--x", "0", "--y", "0", "--width", "64", "--height", "64", "--borders"]
+    stored = (first / "countries" / "countries.json").read_bytes()
+    (first / "countries" / "countries.json").write_bytes(stored + b" ")
+    assert "stored countries" in run(*args, "--project", str(first), ok=False)
+    foreign = load_project(other).definition
+    with pytest.raises(ValueError, match="world_id"):
+        borders.stored_countries(foreign, json.loads(stored), np.zeros((1, 8), dtype=np.uint8))
+    run(*args, "--project", str(second))

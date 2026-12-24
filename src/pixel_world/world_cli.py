@@ -308,8 +308,11 @@ def region_export(
     roads: bool = typer.Option(
         False, "--roads", help="Add the roads between towns (needs --settlements)"
     ),
+    borders: bool = typer.Option(
+        False, "--borders", help="Add the countries (hydrology worlds only; first takes minutes)"
+    ),
 ) -> None:
-    """Export terrain and optional water, biome, settlement and road layers of a saved world."""
+    """Export terrain and optional water, biome, settlement, road and border layers."""
     try:
         world = load_project(project).definition
         grid = Region(x, y, width, height, anchor_lon=anchor_lon, anchor_lat=anchor_lat)
@@ -322,6 +325,8 @@ def region_export(
             season=season,
             settlements=settlements,
             roads=roads,
+            borders=borders,
+            progress=_report_capitals,
         )
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error

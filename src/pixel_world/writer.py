@@ -31,11 +31,15 @@ from pixel_world.borders import (
     BORDER_LAYER,
     BORDER_PREVIEW_LAYER,
     BORDER_RECORDS_LAYER,
+    Countries,
     border_document,
     border_metadata,
     border_preview,
     border_raster,
     check_borders,
+    countries_record,
+    region_border_preview,
+    stored_countries,
     world_countries,
 )
 from pixel_world.conditioning import WaterConditioner, water_model
@@ -190,7 +194,8 @@ def _project_readme(world: WorldDefinition) -> str:
             "Regional exports with --settlements add towns, villages and fortresses,\n"
             "with --roads also the roads between towns, the lanes of villages, bridges and fords.\n"
             "`overview-settlements/` shows the major towns of the world, `overview-borders/` its\n"
-            "countries. Regional exports have no borders."
+            "countries. Regional exports with --borders show which country each pixel is in; the\n"
+            "first export with borders stores the countries in `countries/`."
         )
     return f"""# World project
 
@@ -251,7 +256,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     if "borders" in meta:
         files[BORDER_RECORDS_LAYER] = "Countries of the world: value, capital and neighbours."
         files[BORDER_LAYER] = "Categorical uint8 countries, aligned with heightmap.png."
-        files[BORDER_PREVIEW_LAYER] = "Countries, borders and capitals over relief; preview only."
+        files[BORDER_PREVIEW_LAYER] = "Countries and their borders over relief; preview only."
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -354,14 +359,15 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "smaller water is unresolved."
         )
         preview = ""
-    elif "borders" in meta:
+    elif "borders" in meta and not regional:
         shading = (
             "## Countries\n\n"
             "borders.png = 0 on the sea, else the value of a country in borders.json. Lakes and\n"
             "rivers belong to a country. A border is where two neighbouring values above 0\n"
             "differ. Capitals are major towns of the world (their IDs are those of settlements);\n"
-            "neighbours are the countries that share a land border. Countries belong to the\n"
-            "world: a value means the same country in every export that has borders.\n"
+            "neighbours are the countries that share a border outside the sea; a very short\n"
+            "contact can be missing. Countries belong to the world: a value means the same\n"
+            "country in every export that has borders.\n"
             "borders-preview.png is for looking at: countries tinted, borders dark, capitals\n"
             "white with a dark centre, major water blue. Borders are as coarse as the water\n"
             "backbone."
@@ -396,7 +402,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         preview = ""
     else:
         shading = "Sea-datum height shading does not supply a water mask or river network."
-        preview = " No preview image is exported here."
+        preview = "" if "borders" in meta else " No preview image is exported here."
     if "slope" in meta:
         shading += (
             "\n\n## Slope\n\n"
@@ -500,6 +506,16 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "bridges and fords have a stable id, the roads that use them, both ends on dry\n"
             "ground, their length and the river below; ground_m is null for an end outside the\n"
             "image. Every region shows the same roads."
+        )
+    if "borders" in meta and regional:
+        shading += (
+            "\n\n## Countries\n\n"
+            f"{BORDER_LAYER} = 0 on the sea, else the value of a country in\n"
+            f"{BORDER_RECORDS_LAYER}, which lists every country of the world. A border is where\n"
+            "two neighbouring values above 0 differ.\n"
+            "A position has the same country in every export of this world. Where a border runs\n"
+            "along a river, the two banks belong to different countries.\n"
+            f"{BORDER_PREVIEW_LAYER}: countries tinted over this region's relief, borders dark."
         )
     return f"""# {kind}
 
@@ -810,6 +826,38 @@ def write_settlement_overview(
     return directory
 
 
+COUNTRIES_AREA = "countries"
+
+
+def project_countries(
+    out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
+) -> Countries:
+    """The countries of a project: the first export that needs them stores them in `countries/`.
+
+    A stored file that changed, or belongs to another world, is refused rather than replaced.
+    """
+    from pixel_world.png import encode_png, read_png
+
+    project = load_project(out, expected=definition)
+    record = next((r for r in project.coverage if r.area_id == COUNTRIES_AREA), None)
+    directory = out / COUNTRIES_AREA
+    if record is None:
+        _refuse_existing(project, COUNTRIES_AREA, directory, "countries are already stored")
+        countries = world_countries(definition, progress)
+        document, labels = countries_record(definition, countries)
+        files = {"countries.json": canonical_json(document), "labels.png": encode_png(labels)}
+        _publish(out, project, COUNTRIES_AREA, directory, files)
+        return countries
+    for name, digest in record.artifacts:
+        path = out / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(
+                f"stored countries are missing or changed: {name} does not match coverage.json"
+            )
+    document = json.loads((directory / "countries.json").read_text(encoding="utf-8"))
+    return stored_countries(definition, document, read_png(directory / "labels.png")[0])
+
+
 def write_border_overview(
     out: Path, definition: WorldDefinition, progress: Callable[[int, int], None] | None = None
 ) -> Path:
@@ -827,7 +875,8 @@ def write_border_overview(
         directory,
         f"{area_id} already exists; overview exports are never replaced",
     )
-    countries = world_countries(definition, progress)
+    countries = project_countries(out, definition, progress)
+    project = load_project(out, expected=definition)  # the countries may be new to the index
     kept = {}
     pixels = generate_overview(definition, kept=kept)
     values = border_raster(water_model(definition)[0], countries, kept["carrier"], kept["category"])
@@ -999,6 +1048,8 @@ def write_region(
     season: str = "spring",
     settlements: bool = False,
     roads: bool = False,
+    borders: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Publish complete region artifacts once, then register their hashes atomically."""
     from pixel_world.png import encode_png
@@ -1007,6 +1058,7 @@ def write_region(
     check_region_biomes(definition, biomes, season)
     check_region_settlements(definition, settlements)
     check_region_roads(settlements, roads)
+    check_borders(definition, borders)
     project = load_project(out, expected=definition)
     meta = region_metadata(definition, region)
     if water == "detailed":
@@ -1017,6 +1069,8 @@ def write_region(
         meta = region_settlement_metadata(definition, meta)
     if roads:
         meta = region_road_metadata(meta)
+    if borders:
+        meta = border_metadata(meta)
     metadata = canonical_json(meta)
     area_id = "region-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "regions" / area_id
@@ -1030,7 +1084,7 @@ def write_region(
     )
     # Slopes read samples beyond the region.
     margin = ROCK_STEP_M if biomes else 1 if settlements else 0
-    kept = {} if biomes or settlements else None
+    kept = {} if biomes or settlements or borders else None
     if water == "detailed" or kept is not None:  # both read the region's water and categories
         ringed, category, found = generate_region_water(
             definition, region, margin=margin, kept=kept
@@ -1066,6 +1120,17 @@ def write_region(
             ROAD_RECORDS_LAYER: _compact_json(region_road_document(definition, region, records)),
             ROADS_LAYER: encode_png(mask),
             ROADS_PREVIEW_LAYER: encode_png(preview),
+        }
+    if borders:
+        countries = project_countries(out, definition, progress)
+        project = load_project(out, expected=definition)  # the countries may be new to the index
+        base = water_model(definition)[0]
+        values = border_raster(base, countries, kept["carrier"], category)
+        preview = region_border_preview(countries, pixels, values, category)
+        layers |= {
+            BORDER_LAYER: encode_png(values),
+            BORDER_RECORDS_LAYER: canonical_json(border_document(definition, countries)),
+            BORDER_PREVIEW_LAYER: encode_png(preview),
         }
     files = {
         "heightmap.png": encode_png(pixels),
