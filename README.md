@@ -546,26 +546,34 @@ In Python, `write_region(..., settlements=True)`.
 
 #### Roads
 
-`region-export --settlements --roads` adds the roads between towns. `--roads` needs
-`--settlements`.
+`region-export --settlements --roads` adds the roads between towns, the lanes to villages, and their
+bridges and fords. `--roads` needs `--settlements`.
 
-- `roads.json`: every road that shows in the region, with a stable `id`, its `class` (`road`), the
-  tiles it joins as `from` and `to` (`town:<tile>` in `settlements.json` is the town there) and its
-  `lines`: `[x, y]` points about 8 m apart, in metres from the top left corner of the image. The first
-  and last point of a line may lie outside. Roads that share ground each list it;
-- `roads.png`: aligned with `heightmap.png`: 0 none, 2 road, 5 m wide. The other values are kept for
-  lanes, major roads, bridges and fords;
+- `roads.json`:
+  - `roads`: every way that shows in the region, with a stable `id`, its `class` (`road` or `lane`),
+    the tiles it joins as `from` and `to` (`town:<tile>` in `settlements.json` is the town there; a lane
+    leads from `village:<tile>` to the roads of a large tile) and its `lines`: `[x, y]` points about 8 m
+    apart, in metres from the top left corner of the image. The first and last point of a line may lie
+    outside. Roads that share ground each list it. `gaps` are places without a dry way, in
+    world coordinates;
+  - `bridges` and `fords`: a stable `id`, the `road_ids` that use it (a lane that runs only on
+    another one here has no record of its own in `roads`), both `ends` on dry ground (also as
+    `world_ends`), `length_m`, `width_m`, `river_id`, `river_width_m`, and the height of the ground at
+    the ends, `ground_m` (`null` outside the image);
+- `roads.png`: aligned with `heightmap.png`: 0 none, 1 lane (3 m wide), 2 road (5 m wide),
+  4 bridge, 5 ford. 3 is kept for major roads. Only bridges and fords cover water;
 - `roads-preview.png`: roads over the settlement preview, for viewing only.
 
 Roads join neighbouring large tiles. They end at the edge of the town's footprint; in a tile without a
 town they meet at a crossroads on open land. They wander over gentle ground, keep off steep slopes, the
 sea and the lakes that the whole world knows, and run together where they share the way. Where there
-is no dry way there is no road. Every region shows the same roads, in any order
-([rules](docs/world-hydrology.md#regional-roads)). All other layers are identical with and without the
-switch.
+is no dry way there is no road. Small lakes are walked round. A river is crossed square to its course,
+at a narrow place near by: up to 2 m wide by a ford, else by a bridge of at most 80 m. A lane leads
+from each village to the nearest road of its large tile, and lanes that go the same way become one.
+Every region shows the same roads, in any order ([rules](docs/world-hydrology.md#regional-roads)). All
+other layers are identical with and without the switch.
 
-Not made yet: bridges and fords (a road stops at the bank and goes on beyond the water, while its line
-runs on), ways round small lakes, lanes to villages, and major roads.
+Not made yet: major roads.
 
 ```sh
 make region-export PROJECT=out/water-sphere \

@@ -709,7 +709,7 @@ class Sites:
 
     def __init__(self, geo: _Geography, known: RefinedWater | None = None) -> None:
         self.geography = self._geo = geo
-        self._known = known
+        self.known = known
         self._centres, self._placed = {}, {}
 
     def _major(self, kind: Kind, tile: tuple[int, int, int]) -> bool:
@@ -735,7 +735,7 @@ class Sites:
         if centre is None:
             return None
         major = self._centres[kind.name, tile][1]
-        site = _best_site(self._geo, kind, tile, major, centre, self._known)
+        site = _best_site(self._geo, kind, tile, major, centre, self.known)
         if site is None:
             return None
         home = tile[0], tile[1] // kind.split, tile[2] // kind.split

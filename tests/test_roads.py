@@ -2,16 +2,18 @@
 
 import json
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from pixel_world import roads
+from pixel_world import road_water, roads
 from pixel_world.cli import main
+from pixel_world.conditioning import _closest
 from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.roads import NODE_REACH_M, Network
-from pixel_world.settlements import TOWN, Settlement, Sites, _geography
+from pixel_world.settlements import TOWN, VILLAGE, Settlement, Sites, _geography
 from pixel_world.writer import create_project, write_region
 from test_output_readmes import assert_file_table
 from test_regional import hashes
@@ -25,11 +27,11 @@ WORLDS = {
 }
 
 
-def network(world, towns=(), near=True):
+def network(world, towns=()):
     """The roads of a world with only these towns; no water is ever refined for them."""
     sites = Sites(_geography(world))
     sites.at = lambda kind, tile: dict(towns).get(tile)
-    return Network(sites, lambda place, reach: near)
+    return Network(sites, lambda place, reach: True)
 
 
 def all_tiles(net):
@@ -50,7 +52,7 @@ def drawn():
         net = network(world)
         tiles = [(0, 0, 0)] if kind == "sphere" else all_tiles(net)
         pairs = sorted({pair for tile in tiles for pair in net.pairs(tile)})
-        lines = {pair: net.line(*pair) for pair in pairs}
+        lines = {pair: net.line(*pair, set(pair)) for pair in pairs}
         found[kind] = net, {pair: line for pair, line in lines.items() if line is not None}
     return found
 
@@ -105,7 +107,7 @@ def test_roads_do_not_depend_on_the_order_they_are_asked_for(drawn, kind):
     _, lines = drawn[kind]
     again = network(WORLDS[kind])
     for pair in list(lines)[::-1][:2]:
-        assert np.array_equal(again.line(*pair), lines[pair])
+        assert np.array_equal(again.line(*pair, set(pair)), lines[pair])
 
 
 @pytest.mark.parametrize("kind", WORLDS)
@@ -142,7 +144,7 @@ def test_no_road_crosses_sea_or_lake(drawn, monkeypatch, water):
         monkeypatch.setattr(roads, "_ground", sea)
     else:
         monkeypatch.setattr(net._geo.fresh._lakes, "contain", drowned)
-    assert net.line(*pair) is None
+    assert net.line(*pair, set(pair)) is None
 
 
 @pytest.mark.parametrize("kind", ["flat", "wrap"])
@@ -187,9 +189,9 @@ def test_roads_cross_the_wrap_join(drawn):
 @pytest.mark.parametrize("kind", ["flat", "sphere"])
 def test_what_happens_at_a_node_shows_only_near_it(drawn, kind):
     net, lines = drawn[kind]
-    far = network(WORLDS[kind], near=False)
+    far = network(WORLDS[kind])
     for (a, b), line in list(lines.items())[:2]:
-        plain = far.line(a, b)
+        plain = far.line(a, b, set())
         for one, other in ((line, plain), (plain, line)):
             away = np.min([net._gap(one, net.node(tile).place) for tile in (a, b)], axis=0)
             assert apart(net, one[away > NODE_REACH_M], other).max(initial=0) < 1e-6
@@ -203,10 +205,356 @@ def test_roads_end_at_the_footprint_of_a_town(drawn, kind):
     town = Settlement(TOWN, "", False, place, 0.0, 0.0, False, 128.0)
     served = network(WORLDS[kind], {tile: town})
     for pair in [pair for pair in lines if tile in pair][:2]:
-        line = served.line(*pair)
+        line = served.line(*pair, set(pair))
         gaps = served._gap(line, place)
         end = gaps[0] if pair[0] == tile else gaps[-1]
         assert TOWN.radius_m - 2 * roads.STEP_M < end == gaps.min() <= TOWN.radius_m
+
+
+def served_by_lanes(monkeypatch, near, town=None):
+    """The flat world with a village in the middle of every box and no fine water."""
+    monkeypatch.setattr(road_water.RoadWater, "stretches", lambda *_: [])
+    sites = Sites(_geography(WORLDS["flat"]))
+
+    def village(kind, tile):
+        if kind is VILLAGE:
+            place = sites.box_centre(VILLAGE, tile)
+        else:
+            place = town if tile == (0, 0, 1) else None
+        return place if place is None else Settlement(kind, "", False, place, 0, 0, False, 128.0)
+
+    sites.at = village
+    return Network(sites, near)
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_lanes_lead_from_villages_into_roads_or_to_the_town(monkeypatch, served):
+    town = network(WORLDS["flat"]).node((0, 0, 1)).place if served else None
+    net = served_by_lanes(monkeypatch, lambda place, reach: True, town)
+    lanes = net.lanes((0, 0, 1))
+    assert len(lanes) == 6
+    ways = [np.concatenate(net.road(*pair).lines) for pair in net.pairs((0, 0, 1))]
+    joined = 0
+    for home, lane in lanes.items():
+        village = net._sites.at(VILLAGE, home).point
+        line = flat_metres(net, np.concatenate(lane.lines))
+        assert abs(net._gap(lane.lines[0], village)[0] - VILLAGE.radius_m) < 2 * roads.STEP_M
+        others = [np.concatenate(o.lines) for h, o in lanes.items() if h != home]
+        end = lane.lines[-1][-1]
+        assert len(lane.lines) == 1  # does not leave a way that it has joined
+        edge = np.inf
+        if served:
+            edge = net._gap(lane.lines[0], town).min() - TOWN.radius_m
+            assert edge > -2 * roads.STEP_M  # never through the town
+        assert min(net._gap(way, end).min() for way in ways + others) < 0.01 or edge < 0.01
+        joined += min(net._gap(way, end).min() for way in ways) < 0.01 or edge < 0.01
+        for way in ways + others:  # never side by side
+            gaps = apart(net, np.concatenate(lane.lines), way)
+            beside = np.concatenate(([0], (gaps > 1) & (gaps < 15), [0])).astype(int)
+            starts, ends = (np.flatnonzero(np.diff(beside) == side) for side in (1, -1))
+            assert (ends - starts).max(initial=0) <= 2 * roads.BLEND
+        step = line[3:] - line[:-3]
+        step /= np.linalg.norm(step, axis=1)[:, None]
+        assert (step[3:] * step[:-3]).sum(axis=1).min(initial=1) > 0.3  # nor a corner at its end
+    assert joined >= 2
+
+
+def test_a_lane_goes_round_water_that_cuts_it_off_near_the_node(monkeypatch):
+    net = served_by_lanes(monkeypatch, lambda place, reach: True)
+    tile, home = (0, 0, 1), (0, 0, 7)
+    node = net.node(tile).place
+    paths = [np.concatenate(net.road(*pair).lines) for pair in net.pairs(tile)]
+    # A strait beside the node, longer than the ground on which a lane looks for the real roads.
+    side = np.sign(np.mean([path.mean(axis=0) for path in paths], axis=0)[0] - node[0])
+
+    def drowned(points):
+        away = -side * (points[:, 0] - node[0])
+        return (away > 300) & (away < 700) & (abs(points[:, 1] - node[1]) < 1800)
+
+    ground = roads._ground
+
+    def sea(geo, points):
+        height, land, carrier = ground(geo, points)
+        return height, land & ~drowned(points), carrier
+
+    monkeypatch.setattr(roads, "_ground", sea)
+    net = served_by_lanes(monkeypatch, lambda place, reach: True)
+    village = node - side * np.array((1000.0, 0.0))
+    monkeypatch.setattr(
+        net._sites,
+        "box_centre",
+        lambda kind, at: village if kind is VILLAGE and at == home else None,
+    )
+    lane = net.lanes(tile)[home]
+    ways = [np.concatenate(net.road(*pair).lines) for pair in net.pairs(tile)]
+    line = np.concatenate(lane.lines)
+    assert min(net._gap(way, line[-1]).min() for way in ways) < 0.01 and not drowned(line).any()
+
+
+def test_a_lane_that_water_keeps_from_the_road_on_one_side_takes_the_other(monkeypatch):
+    net = served_by_lanes(monkeypatch, lambda place, reach: True)
+    tile = (0, 0, 1)
+    ways = [np.concatenate(net.road(*pair).lines) for pair in net.pairs(tile)]
+    found = 0
+    for home, lane in net.lanes(tile).items():
+        end = lane.lines[-1][-1]
+        way = min(ways, key=lambda way: net._gap(way, end).min())
+        at = int(net._gap(way, end).argmin())
+        if net._gap(way, end).min() > 0.01 or not 40 < at < len(way) - 40:
+            continue
+        # A pool on the road just behind the junction, on the side to which the lane turns.
+        ahead = 1 if (way[at + 4] - way[at - 4]) @ (end - lane.lines[-1][-12]) > 0 else -1
+        pool = way[at + 6 * ahead]
+
+        def stretches(water, line, pool=pool):
+            wet = np.flatnonzero(net._gap(line, pool) < 30)
+            return [(int(wet[0]), int(wet[-1]))] if wet.size else []
+
+        flooded = served_by_lanes(monkeypatch, lambda place, reach: True)
+        monkeypatch.setattr(road_water.RoadWater, "stretches", stretches)
+        monkeypatch.setattr(road_water.RoadWater, "led", lambda *_: None)
+        other = flooded.lanes(tile)[home]
+        roads_now = [np.concatenate(flooded.road(*pair).lines) for pair in flooded.pairs(tile)]
+        assert not other.gaps
+        assert min(net._gap(way, other.lines[-1][-1]).min() for way in roads_now) < 0.01
+        found += 1
+    assert found
+
+
+def test_a_village_joins_a_road_that_it_reaches_before_its_way(monkeypatch):
+    net = served_by_lanes(monkeypatch, lambda place, reach: True)
+    tile, home = (0, 0, 1), (0, 0, 7)
+    path = np.concatenate(net.road(*net.pairs(tile)[0]).lines)
+    beside = path[abs(net._gap(path, net.node(tile).place) - 2500).argmin()] + (150.0, 0.0)
+    centre = net._sites.box_centre(VILLAGE, next(iter(net.lanes(tile))))
+    monkeypatch.setattr(
+        net._sites,
+        "box_centre",
+        lambda kind, at: centre if kind is VILLAGE and at == home else None,
+    )
+    site = Settlement(VILLAGE, "", False, beside, 0, 0, False, 128.0)
+    monkeypatch.setattr(net._sites, "at", lambda kind, at: site if kind is VILLAGE else None)
+    lane = np.concatenate(net.lanes(tile)[home].lines)
+    assert np.linalg.norm(np.diff(lane, axis=0), axis=1).sum() < 400
+    assert net._gap(path, lane[-1]).min() < 0.01
+
+
+def test_a_way_that_meets_an_earlier_one_goes_on_as_that_does():
+    earlier = {}
+    assert roads._joined([1, 2, 3, 4], earlier) == [1, 2, 3, 4]
+    assert roads._joined([3, 9, 8], earlier) == [1, 2, 3, 9, 8]
+    assert roads._joined([9, 7], earlier) == [1, 2, 3, 9, 7]
+    assert roads._joined([], earlier) == []
+
+
+def test_a_lane_is_the_same_wherever_a_region_lies(monkeypatch):
+    net = served_by_lanes(monkeypatch, lambda place, reach: True)
+    lanes = net.lanes((0, 0, 1))
+    for home, lane in list(lanes.items())[::3]:
+        for spot in (lane.lines[0][0], lane.lines[-1][-1]):
+            part = served_by_lanes(
+                monkeypatch,
+                lambda place, reach, at=spot: net._gap(at[None], place)[0] <= reach + 200,
+            ).lanes((0, 0, 1))
+            for name in lanes:
+                whole, seen = (
+                    np.concatenate(found[name].lines) if name in found else np.empty((0, 2))
+                    for found in (lanes, part)
+                )
+                whole, seen = (p[net._gap(p, spot) < 200] if len(p) else p for p in (whole, seen))
+                assert np.array_equal(whole, seen), (home, name)
+
+
+class Fake:
+    """Water made of round lakes and of rivers along real lines, on a flat world."""
+
+    step_m = 3  # between the saved points of a river
+
+    def __init__(self, net, lakes, rivers, joins):
+        self.lakes, self.courses, self.rivers = lakes, rivers, []
+        self.joins = np.array(joins, dtype=float).reshape(-1, 2)
+        for line, widths in rivers:
+            count = len(line) - 1
+            at = np.arange(
+                0, count + 1e-9, self.step_m * count / np.linalg.norm(line[-1] - line[0])
+            )
+            dense = np.stack([np.interp(at, np.arange(count + 1), axis) for axis in line.T])
+            feature = SimpleNamespace(feature_id="river", width_m=float(max(widths)))
+            self.rivers.append((feature, net._base.displacement.carrier(*dense)))
+
+    def at(self, points):
+        found = np.zeros(len(points), dtype=np.uint8)
+        for line, widths in self.courses:
+            for a, b, width in zip(line, line[1:], widths, strict=False):
+                gaps = _closest(points, a[None], b[None], None)[0]
+                found[gaps <= width / 2] = 3
+        for place, radius in self.lakes:
+            found[np.linalg.norm(points - place, axis=1) <= radius] = 2
+        return found
+
+
+START = np.array((11_000.0, 4_000.0))  # dry land, no backbone water
+
+
+def led(monkeypatch, **water):
+    """A gently bent road eastwards over 1 km, led over some made-up water around its middle."""
+    net = network(WORLDS["flat"])
+    x = np.arange(0, 1000, 8.0)
+    line = START + np.stack((x, 20 * np.sin(x / 150) + water.get("south", 0)), axis=1)
+    shifted = {
+        "lakes": [(START + place, radius) for place, radius in water.get("lakes", ())],
+        "rivers": [
+            (START + np.array(course), widths) for course, widths in water.get("rivers", ())
+        ],
+        "joins": [START + place for place in water.get("joins", ())],
+    }
+    fake = Fake(net, **shifted)
+    monkeypatch.setattr(net._water, "water", lambda points: fake)
+    monkeypatch.setattr(net, "route", lambda a, b: line)
+    monkeypatch.setattr(net, "line", lambda a, b, right: line)
+    monkeypatch.setattr(net, "node", lambda tile: SimpleNamespace(place=START - 9000))
+    road = net.road((0, 0, 0), (0, 1, 0))
+    for part in road.lines:
+        track = part[:-1, None] + np.linspace(0, 1, 9)[:, None] * np.diff(part, axis=0)[:, None]
+        track = track.reshape(-1, 2)
+        over = [np.linalg.norm(track - d.centre, axis=1) <= d.length_m / 2 for d in road.decks]
+        assert not fake.at(track[~np.any([*over, np.zeros(len(track), bool)], axis=0)]).any()
+        if len(part) > 20:  # no kinks, also where the new way begins
+            step = np.diff(part[::3], axis=0)
+            step /= np.linalg.norm(step, axis=1)[:, None]
+            assert (step[1:] * step[:-1]).sum(axis=1).min() > 0.5
+    for deck in road.decks:
+        assert deck.length_m <= road_water.DECK_M and not fake.at(deck.ends).any()
+    assert np.array_equal(road.lines[0][0], line[0]) and np.array_equal(
+        road.lines[-1][-1], line[-1]
+    )
+    return road
+
+
+def course(x0, y0, x1, y1):
+    return np.linspace((x0, y0), (x1, y1), 21)
+
+
+@pytest.mark.parametrize("width, ford", [(8.0, False), (2.0, True)])
+def test_a_river_is_crossed_square_to_its_course(monkeypatch, width, ford):
+    river = course(300, -500, 700, 500)  # the road meets it at about 68 degrees
+    road = led(monkeypatch, rivers=[(river, np.full(20, width))])
+    (deck,) = road.decks
+    along = (river[-1] - river[0]) / np.linalg.norm(river[-1] - river[0])
+    over = (deck.ends[1] - deck.ends[0]) / np.linalg.norm(deck.ends[1] - deck.ends[0])
+    assert abs(along @ over) < 0.1 and deck.ford == ford and len(road.lines) == 1
+    assert deck.length_m == pytest.approx(width + 2 * road_water.BANK_M, abs=1.5)
+
+
+def test_places_to_cross_lie_close_on_stretched_land():
+    """The land stretches a river between its saved points; a wide gap would let a road through."""
+    net = network(WORLDS["flat"])
+    moved = net._base.displacement
+
+    def ground(start):
+        saved = np.array(start, dtype=float) + ((0, 0), (0, 500))
+        return saved, moved.real(saved[0] + np.linspace(0, 1, 251)[:, None] * (0, 500), 0.01)
+
+    def length(course):
+        return np.linalg.norm(np.diff(course, axis=0), axis=1).sum()
+
+    starts = [(x, y) for x in range(2000, 22_000, 2000) for y in range(2000, 14_000, 3000)]
+    saved, course = max((ground(start) for start in starts), key=lambda pair: length(pair[1]))
+    assert length(course) > 700
+    x, y = (
+        np.arange(a - 60, b + 60, 8.0) for a, b in zip(course.min(0), course.max(0), strict=True)
+    )
+    centre = course[0]
+    local = np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2) - centre
+    river = SimpleNamespace(feature_id="river", width_m=2.0)
+    water = SimpleNamespace(
+        rivers=[(river, saved)],
+        joins=np.empty((0, 2)),
+        at=lambda points: np.zeros(len(points), dtype=np.uint8),
+    )
+    places = net._water._places(water, moved.carrier(*(local + centre).T), centre, local)
+    middles = np.array([place[0] for place in places])
+    assert np.linalg.norm(np.diff(middles, axis=0), axis=1).max() < 1.3 * road_water.STATION_M
+
+
+def test_a_river_is_divided_inside_the_world_at_a_wrap_join():
+    """Past the join the bending has no inverse: the places to cross would be nowhere."""
+    net = network(WORLDS["wrap"])
+    width = WORLDS["wrap"].width_m
+    for saved in ([[300.0, 7000], [width - 300, 7000]], [[width - 300, 7000], [300.0, 7100]]):
+        saved = np.array(saved)
+        line, _ = net._water._divided(saved, net._gap(saved[:-1], saved[1:]))
+        assert (line[:, 0] >= 0).all() and (line[:, 0] < width).all()
+        assert (
+            net._gap(line[1:], line[:-1]).max() <= road_water.STATION_M + 1e-6 and len(line) > 100
+        )
+
+
+def test_what_is_led_over_a_wrap_join_lies_inside_the_world():
+    net = network(WORLDS["wrap"])
+    width = WORLDS["wrap"].width_m
+    placed = net._water._placed(np.array([[-5.0, 1], [30, 2]]), np.array([width - 10, 7000]))
+    assert np.allclose(placed, [[width - 15, 7001], [20, 7002]])
+
+
+def test_a_bridge_takes_a_narrow_place_near_by(monkeypatch):
+    widths = np.full(20, 24.0)
+    widths[10:12] = 6.0  # 20 to 120 m south of the road
+    road = led(monkeypatch, rivers=[(course(500, -480, 500, 520), widths)])
+    (deck,) = road.decks
+    assert deck.length_m < 16 and 20 < deck.centre[1] - START[1] < 120
+
+
+def test_roads_near_each_other_share_a_ford_or_have_two_apart(monkeypatch):
+    monkeypatch.setattr(Fake, "step_m", 25)
+    river = (course(480, -500, 520, 500), np.full(20, 2.0))
+    decks = [led(monkeypatch, rivers=[river], south=y).decks[0].centre for y in range(0, 41, 4)]
+    gaps = np.linalg.norm(np.diff(decks, axis=0), axis=1)
+    assert ((gaps < 0.01) | (gaps > 10)).all() and (gaps < 0.01).sum() > 3
+
+
+def test_a_road_keeps_to_one_bank_and_clear_of_joins(monkeypatch):
+    x = np.linspace(-200, 1200, 71)
+    bend = np.stack((x, 90 - 110 * np.exp(-(((x - 500) / 60) ** 2))), axis=1)
+    assert led(monkeypatch, rivers=[(bend, np.full(70, 6.0))]).decks == []
+
+    monkeypatch.undo()
+    rivers = [
+        (course(500, -500, 500, 500), np.full(20, 6.0)),
+        (course(500, 0, 900, 400), np.full(20, 4.0)),
+    ]
+    assert led(monkeypatch, rivers=rivers, joins=[(500, 0)]).decks
+
+    monkeypatch.undo()
+    (deck,) = led(monkeypatch, rivers=rivers[:1], joins=[(500, 0)]).decks
+    assert 20 < np.linalg.norm(deck.centre - START - (500, 0)) < 60
+
+
+def test_no_deck_leads_over_a_lake_in_a_river(monkeypatch):
+    lakes = [((500, y), 15) for y in range(-150, 151, 10)]
+    river = (course(500, -500, 500, 500), np.full(20, 6.0))
+    (deck,) = led(monkeypatch, lakes=lakes, rivers=[river]).decks
+    assert abs(deck.centre[1] - START[1]) > 165 and deck.length_m < 16
+
+
+def test_a_road_keeps_four_metres_from_water(monkeypatch):
+    place, radius = np.array((500, 60)), 61
+    road = led(monkeypatch, lakes=[(place, radius)])
+    before, after = (
+        np.linalg.norm(line - START - place, axis=1).min() - radius
+        for line in (road.before, np.concatenate(road.lines))
+    )
+    assert 0 < before < 4 <= after
+
+
+def test_a_road_goes_round_a_lake_or_has_a_gap(monkeypatch):
+    road = led(monkeypatch, lakes=[((500, 10), 90)])
+    assert road.decks == road.gaps == [] and len(road.lines) == 1
+    monkeypatch.undo()
+    wall = [((500, y), 60) for y in range(-900, 901, 50)]
+    road = led(monkeypatch, lakes=wall)
+    assert len(road.lines) == 2 and len(road.gaps) == 1 and road.decks == []
+    assert abs(road.gaps[0] - START - (500, 0)).max() < 30
 
 
 def beside(net, place, width=150, height=120, dx=0, dy=0):
@@ -230,40 +578,60 @@ def test_roads_left_out_early_would_not_show(monkeypatch):
     dry, blank = np.zeros((200, 300), dtype=np.uint8), np.zeros((200, 300, 3), dtype=np.uint8)
     asked = []
     line = Network.line
-    monkeypatch.setattr(Network, "line", lambda net, a, b: asked.append(a) or line(net, a, b))
+    monkeypatch.setattr(Network, "line", lambda net, *at: asked.append(at) or line(net, *at))
 
     def found():
-        region = Region(7850, 7900, 300, 200)  # where four tiles meet
-        records, mask, _ = roads.region_roads(WORLDS["flat"], region, sites, dry, blank)
+        region = Region(15_800, 300, 300, 200)
+        records, mask, _ = roads.region_roads(WORLDS["flat"], region, sites, dry, dry, blank)
         return records, mask.tobytes()
 
     some = found()
     few = len(asked)
     monkeypatch.setattr(Network, "may_show", lambda *_: True)
-    assert found() == some and few < len(asked) - few
+    assert found() == some and few < len(asked) - few  # some roads were not drawn at all
 
 
 def listed(directory):
     return json.loads((directory / "roads.json").read_bytes())["roads"]
 
 
-@pytest.mark.parametrize("kind", ["wrap", "sphere"])
+@pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
 def test_overlapping_regions_agree_in_either_order(tmp_path, drawn, kind):
     net, lines = drawn[kind]
     world = WORLDS[kind]
-    crosses = (
-        [line for (a, b), line in lines.items() if a[0] != b[0]]
-        if kind == "sphere"
-        else [line for line in lines.values() if abs(np.diff(line[:, 0])).max() > 1000]
-    )
-    line = crosses[0]  # over the join or a cube edge
-    middle, aside = (beside(net, line[len(line) // 2], **by) for by in ({}, {"dx": 40, "dy": 30}))
+    if kind == "flat":  # at a crossing far from the nodes, where a town could change the road
+        place = max(
+            (deck.centre for deck in net.road(*list(lines)[0]).decks),
+            key=lambda at: min(
+                net._gap(at[None], net.node(tile).place)[0] for tile in list(lines)[0]
+            ),
+        )
+    else:  # over the join or a cube edge
+        line = next(
+            line
+            for (a, b), line in lines.items()
+            if (a[0] != b[0] if kind == "sphere" else abs(np.diff(line[:, 0])).max() > 1000)
+        )
+        place = line[len(line) // 2]
+    middle, aside = (beside(net, place, **by) for by in ({}, {"dx": 40, "dy": 30}))
     first = [export(tmp_path / "a", world, region) for region in (middle, aside)]
-    _geography.cache_clear()
-    assert hashes(export(tmp_path / "b", world, aside)) == hashes(first[1])  # asked for first
+    if kind == "wrap":  # asked for first
+        _geography.cache_clear()
+        assert hashes(export(tmp_path / "b", world, aside)) == hashes(first[1])
     whole, part = (read_png(d / "roads.png")[0] for d in first)
     dx, dy = aside.x_m - middle.x_m, aside.y_m - middle.y_m
     assert (part == 2).any() and np.array_equal(whole[dy:, dx:], part[:-dy, :-dx])
+    if kind == "flat":
+        documents = [json.loads((d / "roads.json").read_bytes()) for d in first]
+        (one,), (two,) = (found["bridges"] + found["fords"] for found in documents)
+        assert set(np.unique(part)) == {0, 2, 4 if documents[0]["bridges"] else 5}
+        for name in ("id", "road_ids", "world_ends", "length_m", "river_id", "river_width_m"):
+            assert one[name] == two[name], name
+        assert np.allclose(np.subtract(one["ends"], two["ends"]), (dx, dy), atol=0.02)
+        x, y = np.mean(one["ends"], axis=0).astype(int)
+        assert whole[y, x] >= 4 and read_png(first[0] / "water.png")[0][y, x] == 3
+        roads_there = {record["id"]: record for record in documents[0]["roads"]}
+        assert set(one["road_ids"]) <= set(roads_there) and None not in one["ground_m"]
 
 
 def test_the_switch_adds_layers_and_changes_no_other(tmp_path, drawn):
@@ -280,18 +648,28 @@ def test_the_switch_adds_layers_and_changes_no_other(tmp_path, drawn):
     for name in set(before) - {"metadata.json", "README.md"}:
         assert after[name] == before[name], name
     meta, original = (json.loads((d / "metadata.json").read_bytes()) for d in (added, plain))
-    assert meta.pop("roads")["legend"] == {"none": 0, "road": 2}
+    assert meta.pop("roads")["legend"] == {
+        "none": 0,
+        "lane": 1,
+        "road": 2,
+        "bridge": 4,
+        "ford": 5,
+    }
     omitted = [name for name in original.pop("omitted_layers") if name != "roads"]
     assert meta.pop("omitted_layers") == omitted and meta == original
     guide, old = assert_file_table(added), assert_file_table(plain)
-    assert "roads.png labels: 0 = none, 2 = road" in guide and "roads.png" not in old
+    assert (
+        "roads.png labels: 0 = none, 1 = lane, 2 = road, 4 = bridge, 5 = ford" in guide
+        and "roads.png" not in old
+    )
 
     mask, water = (read_png(added / name)[0] for name in ("roads.png", "water.png"))
-    assert set(np.unique(mask)) == {0, 2} and not mask[water != 0].any()
+    assert (mask == 2).any() and (mask[water != 0] != 2).all()
     records = listed(added)
     names = ["flat:{1}:{2}".format(*tile) for tile in pair]
     record = next(r for r in records if r["id"] == "road:" + "/".join(names))
     assert (record["class"], record["from"], record["to"]) == ("road", *names)
+    assert record["gaps"] == []
     # The mask holds what lies within half a road width of the listed lines, water apart.
     rows, columns = np.indices(mask.shape) + 0.5
     near = np.zeros(mask.shape, dtype=bool)

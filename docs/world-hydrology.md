@@ -375,7 +375,8 @@ many tiles it will search before the first and reports about every tenth of them
 
 `make region-export PROJECT=path ARGS="--x 0 --y 0 --settlements --roads"`, or
 `write_region(..., settlements=True, roads=True)`, adds `roads.json`, `roads.png` and
-`roads-preview.png` to a region: the roads between the towns of neighbouring town tiles. The switch
+`roads-preview.png` to a region: the roads between the towns of neighbouring town tiles, the lanes to
+villages, and their bridges and fords. The switch
 changes `metadata.json` and the guide, no other file.
 
 **Nodes and pairs.** Every town tile with dry ground has a node: the middle of the box in which its town
@@ -410,9 +411,42 @@ Nothing of this shows further than 1024 m from the node, so only regions nearer 
 town. A region needs the nodes around its tiles and the ways whose box comes near it, whatever the size of
 the world.
 
-**Files.** `roads.png` marks the dry pixels whose centre lies within 2.5 m of a line. Water is left at 0:
-finer water than the backbone is not looked at when a way is searched, so a road can meet a brook or a
-small lake and goes on beyond it. `roads.json` keeps the whole line. Positions are metres from the top
+**Fine water.** The search between the towns knows only backbone water. The drawn line is then looked at
+every 0.5 m against the water the region paints, 4 m to both sides. Each stretch that touches water is led
+anew, from 64 m before it to 64 m after it; stretches less than 192 m apart are one.
+
+- The cheapest way is searched on bent cells of about 8 m, up to 300 m around, where all water is closed.
+- The only ways over are straight decks square to a river's own course, at places at most 6 m apart
+  on the ground. They are fixed by the river and not by the road. Every fourth is preferred and the others
+  cost as much as 30 m more, so roads near each other share one or cross well apart. A deck rests 3 m on
+  both banks, is at most 80 m long, and keeps 20 m off a place where rivers join.
+- A deck costs as much as 60 m of level road (a ford 15 m) and 7 m for each metre of water, so a road goes
+  some way round for a narrow place. A river up to 2 m wide has a ford, any other a bridge.
+- Lakes and the sea are never crossed. Where no way is found the road has a gap: its line is split there
+  and `gaps` holds the place, in world coordinates.
+
+A region looks at the stretches near it and follows each to its end, so every region finds the same.
+
+**Lanes.** A town tile holds 16 village tiles. In each the cheapest way is searched on the 64 m cells of
+the town tile, from the middle of the box in which the village is searched to the nearest cell with a road;
+in a tile without roads, to its node. The village tiles come in the order of their distance from the node,
+and one that meets an earlier lane goes on as that does, over the same bridges. Within 1280 m of the node
+they are led to the town, where they end at the edge of the footprint, or to the roads as they run there.
+Whether a tile has a village is asked only near the region: the way of one without a village still counts
+for the others, but no lane is drawn.
+
+- Within 1280 m of the node a lane is only led over ground with a dry way to a road or to the node.
+- A village is joined to its way, or to a road that is reached before it, by a short search. Its lane
+  starts at the edge of the footprint.
+- A lane bends into the road in the direction of the smaller turn. If water then keeps it from the road, or
+  gives it a second crossing within 300 m of the road's own, it takes the other side where that is better.
+  Where it comes within 15 m of the road or of an earlier lane for more than 8 points (64 m) it ends there
+  and becomes one with it.
+- Lanes are led over fine water like roads.
+
+**Files.** `roads.png` marks the dry pixels whose centre lies within 2.5 m of a road or 1.5 m of a lane, and
+all pixels of the decks. A deck that several roads use is one record with all their ids; its own id is its
+centre in the world to 1 m. Positions are metres from the top
 left corner of the export, so a pixel is their whole part.
 
 ## Countries
