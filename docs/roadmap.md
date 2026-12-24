@@ -11,7 +11,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | 4 | [globe-preview](../openspec/changes/globe-preview/tasks.md) | Saved overviews of spherical worlds seen as a globe | 📝 Proposed; 0/3 tasks; 2 slices; plan accepted |
 | 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | 📝 Proposed for saved worlds; 0/7 tasks; 3 slices; plan accepted; next after climate and globe slices |
 | 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | ⏸️ 0/7 tasks; 4 slices; plan revised for saved worlds; awaits the first settlement slice |
-| 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | ⏸️ 0/4 tasks; 2 slices; awaits transport and a cross-region territory contract |
+| 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | 📝 0/5 tasks; 3 slices; plan revised for saved worlds; needs the first settlement slice, not roads |
 
 ## Status legend
 
