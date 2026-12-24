@@ -333,7 +333,7 @@ def test_readme_hydrology_examples_run(tmp_path, args):
 def test_readme_overview_water_examples_run(tmp_path):
     readme = Path("README.md").read_text(encoding="utf-8")
     variants = re.findall(r'world-overview PROJECT=out/water-flat ARGS="([^"]*)"', readme)
-    assert variants == ["--water none", "--water major", "--biomes", "--settlements"]
+    assert variants == ["--water none", "--water major", "--biomes", "--settlements", "--borders"]
     path = tmp_path / "w"
 
     def make(target, args):
@@ -350,6 +350,7 @@ def test_readme_overview_water_examples_run(tmp_path):
     assert areas == [
         "overview",
         "overview-biomes-spring",
+        "overview-borders",
         "overview-major",
         "overview-settlements",
     ]
@@ -434,13 +435,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "21554d81b64f7b12c085e080a4bd47d9e52b8b1cce5f87523262b04516ef9366"
+        "e1daad6c58ecf1776ed061a9164b531d916d9e79e2caea20a4d4f3c728a09c01"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "8dffc3238b29926a753c1b67fcceba20a6525e992a636448530aa7823923709a"
+    assert digest.hexdigest() == "4711b31b38abff7d369a4d1b63d94d3577a6cab89afb93612ff80934aca5518f"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])

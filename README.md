@@ -661,6 +661,19 @@ make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
 make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -110 --anchor-lat 52.6382 --biomes --season winter"
 ```
 
+#### Countries
+
+`world-overview --borders`, for worlds with hydrology, writes `overview-borders/` with
+`heightmap.png`, `borders.png` (0 on the sea, else a country value), `borders.json` (value,
+capital and neighbours of every country) and `borders-preview.png`; other overviews keep their bytes.
+It cannot be combined with `--biomes` or `--water major`. Capitals are major towns. It searches
+fine water once per capital, so large worlds take minutes. Regional exports have no borders yet.
+How countries are chosen: [countries](docs/world-hydrology.md#countries).
+
+```sh
+make world-overview PROJECT=out/water-flat ARGS="--borders"
+```
+
 #### Globe
 
 `world-globe` draws an overview that a spherical world already has, so that shapes near the poles can
@@ -774,5 +787,6 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and borders are not offered for this workflow yet. For towns,
-villages and fortresses see [settlements](#settlements), for the roads between towns [roads](#roads).
+ocean flooding, and regional exports have no borders. For the countries of the whole world see
+[countries](#countries). For towns, villages and fortresses see [settlements](#settlements), for the
+roads between towns [roads](#roads).

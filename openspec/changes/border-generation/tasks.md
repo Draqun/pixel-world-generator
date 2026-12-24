@@ -9,8 +9,8 @@ listed images to the owner.
 
 Owner sees: whole-world country maps of a 256 km and an Earth-sized world, seeds 42 and 7.
 
-- [ ] 1.1 Add capitals, growth, corner weights and river stretches in `borders.py`; verify the count rule with 0, 1 and many major towns, each capital in its own country, one connected piece per country on the mesh, islands, the wrap join, cube-face edges and repeat results.
-- [ ] 1.2 Add `world-overview --borders` with `borders.png`, `borders.json` and a preview; verify sea is 0, values match the JSON, neighbours, unchanged bytes without the switch and repeat hashes; report time and memory.
+- [x] 1.1 Add capitals, growth, corner weights and river stretches in `borders.py`; verify the count rule with 0, 1 and many major towns, each capital in its own country, one connected piece per country on the mesh, islands, the wrap join, cube-face edges and repeat results.
+- [x] 1.2 Add `world-overview --borders` with `borders.png`, `borders.json` and a preview; verify sea is 0, values match the JSON, neighbours, unchanged bytes without the switch and repeat hashes; report time and memory.
 
 ## 2. Natural lines and regions
 
