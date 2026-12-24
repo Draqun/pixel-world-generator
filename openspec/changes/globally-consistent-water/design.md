@@ -179,9 +179,12 @@ line (receiver level, low inlets, overview anchors); if none of three curves pas
 line stays. Finer patches inherit the curve itself, so their rivers end on it and their lakes keep
 clear of it. Rejected: routing on straight lines and bending the finished rivers of a query. Finer
 water then knew only the straight line: bent rivers crossed each other, ran through lakes and over
-anchors, and a brook could reach its moved receiver through tiles that did not list it. The price is about a
-quarter of the new lakes: they drain into a river of their own patch, and a curve, unlike a line along
-a patch border, passes through one patch only. Curves also cross grandchildren at places where no
+anchors, and a brook could reach its moved receiver through tiles that did not list it. A lake drains into
+water of its own patch, and a curve, unlike a line along a patch border, passes through one patch only,
+which cost about a quarter of the new lakes. So a lake with an outlet below the river threshold may
+drain through the patch outlet instead, to the water known downstream, if it is at least 3 m deep.
+Rejected: the same without a depth, which made up to three times as many lakes as before the curves,
+and a minimum catchment, which fitted worlds of 256 km or of 4,000 km but not both. Curves also cross grandchildren at places where no
 tree keeps every carrier a little more often. Constraints stop at the prescribed outgoing interface; boundary-only curves carry
 transport only when an imported port matches their profile. Sea/lake polygons take surface
 precedence over covered curve segments. Ordinary child interfaces crossing an active inherited
