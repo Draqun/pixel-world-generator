@@ -48,13 +48,33 @@ major towns below.
 
 1. **Coarse, no refinement.** Candidate box centres in the middle 60% of the tile: 12 random ones
    and up to 8 points on backbone rivers, joins first. Rank by level ground (fortress: height above
-   surroundings), backbone water, coast and river join.
+   surroundings), backbone water, coast and river join. Candidates in the sea or in a
+   backbone lake are out: water nearness alone would rank the middle of a lake first, and its whole
+   box is water. So are, for towns and villages, those on desert or tundra.
 2. **Fine.** One box around the best centre: 1024 m for towns, 512 m otherwise. Query the refined
-   water for that box and score a 32 m grid of points.
+   water for that box and score a 32 m grid of points. Only points whose whole footprint disc lies in
+   the box can win: the ground beyond it is unknown. For towns that is the inner 20 x 20 of 32 x 32.
 
 A point is eligible when it is above the sea, more than 24 m from lake or river water, its slope on
 the grid is at most 8 (town), 12 (village) or 25 degrees (fortress), and at least 70% (fortress 50%)
-of its footprint disc is dry and within the slope limit.
+of its footprint disc is dry and within the slope limit. Its disc must lie in its tile.
+
+**No town and no village stands on desert (ID 6) or tundra (ID 7); a fortress may** (owner's
+decision). One named set of biome IDs, `UNSETTLED_BIOMES`, holds both. Such ground counts as not
+buildable, so neither the centre nor more than 30% of the disc lies on it: a centre on the narrow
+wetland strip of a tundra river is not enough. The biome is that of the land itself, read without
+water, rock and snow. Snow hides tundra in biome.png for a season only, and a town on it would stand
+on tundra in a summer export.
+
+The 24 m and the exported `fresh_water_m` are metres on the ground, checked in 64 directions around the
+best points in turn. The score and joins use carrier metres, as moisture does. The two differ: beside
+rivers the carrier is stretched by 1.3 to 1.5 in the median and up to 6 times, and with carrier metres
+alone a town stood 13 m from a stream. "Coast" means the sea of water.png, not any ground below sea
+level.
+
+A **river join** is where a river ends on the course of another one, or where two end at the start of
+the next. It counts within 128 m. Fine tributaries mostly end part-way along a larger river, so looking
+only for shared end points, as the prototype did, misses most joins that a person sees.
 
 | Kind | Score (higher wins; ties by grid order) |
 |---|---|
@@ -71,9 +91,10 @@ at a join.
 
 ### Major towns and the overview
 
-Town tiles are grouped into blocks: at most 16 blocks along the long axis of a flat world, 4 x 4 per
-cube face. Each block names one town tile as major, using backbone data only (water, coast within
-4 km, river joins, and a seeded tie-break). A major tile skips the 0.5 chance; if no site fits, the
+Town tiles are grouped into square blocks of `ceil(tiles / 16)` tiles along the long axis of a flat
+world, `ceil(tiles / 4)` along a cube-face edge, so at most 16 and 4 blocks. Each block names one town
+tile as major, using backbone data only (water, coast within 4 km, river joins, and a seeded
+tie-break) and skipping desert and tundra. A major tile skips the 0.5 chance; if no site fits, the
 block has none. Its town is computed exactly like any other, so overview and region give the same
 position. A region can tell whether a tile is major without looking at any other output.
 
@@ -107,6 +128,7 @@ for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
   95th percentile and 2 to 15 m of height difference (one unexported 16 km town had 23 m). Terrain stays
   as it is; a consumer levels under its own buildings.
 - `settlements.png`: uint8 mask of the region, 0 none, 1 village, 2 town, 3 fortress.
+- `settlements-preview.png`: footprints, disc outlines and centres over relief and water.
 - `settlements.json`: every settlement whose footprint disc touches the region, sorted by ID:
 
 | Field | Meaning |
@@ -117,7 +139,7 @@ for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
 | `world` | `x_m`, `y_m` on flat worlds, `lon`, `lat` on spheres |
 | `x`, `y` | integer pixel of the centre in this export; may lie outside a region |
 | `radius_m` | footprint radius |
-| `ground_m` | exported height at the centre; null when the centre is outside the export |
+| `ground_m` | exported height at the centre pixel; null when the centre is outside the export, so it is the one field besides `x`, `y` that differs between regions |
 | `coast`, `fresh_water_m` | coast within 256 m; distance to lake or river water, capped at 128 |
 
 - `world-overview --settlements` publishes its own variant with the major towns in JSON and a preview
@@ -142,8 +164,16 @@ for a whole world. Seed 7 on 16 km (160 km² of land) gave 4, 19 and 1.
 
 ## Risks / Trade-offs
 
-- [Region cost] A 1 km region costs about 2 s more (Earth-sized about 8 s, worst 16 s). Measure per
-  slice; sharing the region's own water query is the first thing to try.
+- [Region cost] Measured with towns only, a 1024 m region holding one town, on a machine with a load
+  of about 18: 8 to 11 s more on 16 km, up to 5 s on 256 km and 24 to 38 s Earth-sized, where the
+  region itself takes 68 to 78 s. Peak memory grows by about 40 MiB. Most of it is the town's own
+  water query. Sharing the region's query is not tried; it is the first thing to try.
+- [Empty tiles] 12 of 160 sampled land tiles had no fitting site (chance skipped): none of 16 at 16 km,
+  2 of 80 at 256 km, 5 of 40 at 4000 km, 5 of 24 Earth-sized. In 11 of them every candidate box was
+  ruled out from backbone data; those looked at were filled by a lake or were tundra.
+- [Oases] Because 70% of the disc must be off the desert, only a green strip wide enough for that gets a
+  town. On an Earth-sized world (seed 42) 3 of 12 tiles with desert in the middle had a fitting site,
+  against 16 of 16 with grassland or forest there.
 - [Earth overview takes over 10 minutes] Opt-in, computed once per published variant.
 - [Fortresses have little high ground] On smooth terrain they stand about 1 m above their
   surroundings. Accepted; terrain is not changed here.

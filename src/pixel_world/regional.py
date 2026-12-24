@@ -373,17 +373,27 @@ def water_windows(
 
     query_water adds the context. `carrier` reuses the region's already displaced points.
     """
-    columns, rows = base.mesh.layout.columns, base.mesh.layout.rows
     if carrier is None:
         carrier = _carrier(base.displacement, world, region)[0]
+    west = region.x_m % world.width_m if world.boundary == "wrap_x" else region.x_m
+    beside = west + np.arange(region.width, dtype=float) + 0.5
+    return carrier_windows(world, base, carrier, beside)
+
+
+def carrier_windows(
+    world: WorldDefinition, base: WorldBackbone, carrier: NDArray, beside: NDArray | float
+) -> tuple[WaterWindow, ...]:
+    """Backbone-cell boxes holding all of the carrier points (..., 2 or 3).
+
+    `beside` is a real x near each of them, which tells their side of a wrap join.
+    """
+    columns, rows = base.mesh.layout.columns, base.mesh.layout.rows
     margin = 1e-6  # positive extent for a single row or column of pixels
     if world.geometry == "flat":
         x, y = carrier[..., 0], carrier[..., 1]
         if world.boundary == "wrap_x":
-            # Unwrap each carrier beside its own pixel, so a window never splits at the join.
-            west = region.x_m % world.width_m
-            pixel = west + np.arange(region.width, dtype=float) + 0.5
-            x = x + np.rint((pixel - x) / world.width_m) * world.width_m
+            # Unwrap each carrier beside its real x, so a window never splits at the join.
+            x = x + np.rint((beside - x) / world.width_m) * world.width_m
         x0 = float(x.min()) / world.width_m * columns - margin
         x1 = float(x.max()) / world.width_m * columns + margin
         y0 = max(float(y.min()) / world.height_m * rows - margin, 0.0)
@@ -397,7 +407,7 @@ def water_windows(
     faces = sorted(FACES)
     frames = np.asarray([FACES[face] for face in faces], dtype=float)  # normal, right, down
     low, high = np.full((6, 2), np.inf), np.full((6, 2), -np.inf)
-    for start in range(0, region.height, ROW_BATCH):
+    for start in range(0, len(carrier), ROW_BATCH):
         direction = carrier[start : start + ROW_BATCH].reshape(-1, 3)
         owner = (direction @ frames[:, 0].T).argmax(axis=1)
         for i in np.unique(owner):

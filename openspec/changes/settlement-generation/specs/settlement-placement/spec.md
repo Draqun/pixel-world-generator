@@ -28,6 +28,7 @@ contains it, in any export order.
 #### Scenario: Overlapping regions
 - **WHEN** two regions that overlap are exported in either order
 - **THEN** every settlement touching the overlap has the same record apart from pixel coordinates
+  and the centre height read from the export
 
 #### Scenario: Season change
 - **WHEN** a sphere is exported in two seasons
@@ -36,11 +37,17 @@ contains it, in any export order.
 ### Requirement: Settlements occupy suitable land
 A centre SHALL be above the sea and more than 24 m from lake or river water. Its slope on the site
 grid SHALL be within the limit of its kind, and the required share of its footprint disc SHALL be
-dry and within that limit. A tile with no such site SHALL stay empty.
+dry and within that limit. Towns and villages SHALL NOT stand on desert or tundra: such ground counts
+as unfit for their centre and for the required share. Fortresses MAY stand there. The biome SHALL be
+that of the land without snow. A tile with no such site SHALL stay empty.
 
 #### Scenario: Unfit tile
 - **WHEN** every candidate of a tile is wet or too steep
 - **THEN** the tile has no settlement and no constraint is relaxed
+
+#### Scenario: Desert or tundra
+- **WHEN** every candidate of a town tile lies on desert or tundra, under snow or not
+- **THEN** the tile has no town
 
 ### Requirement: Site choice follows geography
 Town and village scoring SHALL favour fresh water nearby, level ground, coast and river joins, and

@@ -426,20 +426,32 @@ def fresh_water(
     world: WorldDefinition, cells: tuple[CellState, ...], water: RefinedWater | None
 ) -> tuple[FreshWater, FreshWater | None]:
     """Backbone water, which the overview knows too, and the finer water of a regional query."""
-    # The sea is inherited from the backbone alone, so it cuts every course the same way.
+    sea, backbone = backbone_water(world, cells)
+    return backbone, None if water is None else finer_water(world, cells, water, sea)
+
+
+def backbone_water(
+    world: WorldDefinition, cells: tuple[CellState, ...]
+) -> tuple[_Areas, FreshWater]:
+    """The sea, which is inherited from the backbone alone, and the backbone's fresh water."""
     sea = _Areas(world, [s for c in cells for s in c.footprints if s.kind == "sea"])
     features = {f.feature_id: f for c in cells for f in c.inherited}
     shapes = {(s.feature_id, s.parent_id, s.vertices): s for c in cells for s in c.footprints}
-    backbone = FreshWater(world, list(features.values()), list(shapes.values()), sea)
-    if water is None:
-        return backbone, None
-    finer = FreshWater(
+    return sea, FreshWater(world, list(features.values()), list(shapes.values()), sea)
+
+
+def finer_water(
+    world: WorldDefinition, cells: tuple[CellState, ...], water: RefinedWater, sea: _Areas
+) -> FreshWater:
+    """The fresh water of a query that the backbone does not hold."""
+    features = {f.feature_id for c in cells for f in c.inherited}
+    shapes = {(s.feature_id, s.parent_id, s.vertices) for c in cells for s in c.footprints}
+    return FreshWater(
         world,
         [f for f in water.features if f.feature_id not in features],
         [s for s in water.footprints if (s.feature_id, s.parent_id, s.vertices) not in shapes],
         sea,
     )
-    return backbone, finer
 
 
 def proximity_at(
