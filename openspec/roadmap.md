@@ -48,7 +48,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | climate-bands | 📝 0/4 tasks; 2 slices remaining | Deliver tundra, the first slice |
 | globe-preview | 📝 0/3 tasks; 2 slices remaining | Deliver the globe picture, the first slice |
 | settlement-generation | 📝 0/7 tasks; 3 slices remaining | Deliver the first slice after the climate and globe slices |
-| roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
+| roads-and-bridges | ⏸️ 0/7 tasks; 4 slices remaining | Await the first settlement slice, then deliver town roads |
 | border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived
@@ -112,7 +112,7 @@ inadequate hardware performance must not be hidden as successful complete genera
 | Water | water.png |
 | Biomes | slope.png, moisture.png, biome.png |
 | Settlements | settlements.json |
-| Transport | roads.png, roads.json, bridges.json |
+| Transport | roads.png, roads.json (roads, bridges and fords) |
 | Territories | territories.png, borders.png, borders.json |
 
 Within each detailed export, rasters share size, one-metre pixels and top-left x-right/y-down
