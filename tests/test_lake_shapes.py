@@ -8,8 +8,14 @@ import pytest
 from pixel_world.conditioning import WaterConditioner, water_model
 from pixel_world.lake_shapes import lake_shape
 from pixel_world.overview import anchor_distance_m
-from pixel_world.water_refinement import CellAddress, _footprint_intersects
-from test_conditioning import dry, refined, river, square, world
+from pixel_world.water_refinement import (
+    CellAddress,
+    WaterFootprint,
+    _footprint_intersects,
+    refine_patch,
+    root_cells,
+)
+from test_conditioning import backbone, dry, refined, river, square, world
 from test_displacement import packed_lakes
 
 BANK = 1 / 16
@@ -52,8 +58,11 @@ def holds(ring, point):
     return np.count_nonzero(at > point[0]) % 2 == 1
 
 
-@pytest.mark.parametrize("group", GROUPS)
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize(
+    "group,seed",
+    [(group, seed) for group in GROUPS for seed in range(6)]
+    + [((5, 6), 91)],  # the shore comes too close here if discs do not keep clear of the bank
+)
 def test_a_lake_is_one_piece_in_its_cells_and_holds_its_outlet(group, seed):
     source = group[seed % len(group)]
     outline, parts = lake_shape(group, source, BANK, np.random.default_rng(seed))
@@ -143,6 +152,34 @@ def test_no_new_lake_lies_in_a_cell_that_an_earlier_lake_touches():
 
 
 @pytest.mark.usefixtures("undisplaced")
+def test_what_is_left_of_a_depression_beside_its_lake_gets_no_lake():
+    base = backbone(world(overview_resolution=1), min_river_area_m2=1)
+    parent = next(p for p in root_cells(base) if p.anchor is not None)
+    ground = np.full(16, parent.surface_m + 20)
+    ground[0] = parent.surface_m - 10
+    x, y = (4000 * i for i in (parent.address.x, parent.address.y))
+    earlier = square("lake:a", "lake", x + 3600, y + 100, 100, parent.surface_m)
+    lakes = [
+        refine_patch(base, replace(parent, footprints=shapes), ground).footprints
+        for shapes in ((), (earlier,))
+    ]
+    assert lakes[0] and not lakes[1]
+
+
+def test_an_outlet_leaves_its_lake_without_crossing_it():
+    _, water = packed_lakes()
+    features = {f.feature_id: f for f in water.features}
+    lakes = [s for s in water.footprints if s.parts]
+    assert lakes
+    for lake in lakes:
+        path = np.asarray(features[lake.feature_id].outlet_geometry)[:, :2]
+        t = np.linspace(0, 1, 50)[:, None, None]
+        points = (path[:-1] + t * np.diff(path, axis=0)).reshape(-1, 2)
+        for part in lake.parts:
+            assert depth(np.asarray(part)[:, :2], points).max() < 0.01
+
+
+@pytest.mark.usefixtures("undisplaced")
 def test_ground_beside_a_lake_is_never_below_its_surface():
     base = dry()
     lakes = [
@@ -176,6 +213,20 @@ def test_ground_beside_a_lake_is_never_below_its_surface():
     assert np.array_equal(result[gap >= 128], height[gap >= 128])
     tile = np.s_[100:300, 90:210]
     assert np.array_equal(conditioner.apply(x[tile], y[tile], height[tile]), result[tile])
+
+
+@pytest.mark.usefixtures("undisplaced")
+def test_a_shore_high_above_its_ground_reaches_the_level_of_the_lake():
+    base = dry()
+    lake = square("lake:a", "lake", 9000.4, 9000.4, 100, 120.0)
+    conditioner = WaterConditioner(base, refined(base, footprints=[lake]))
+    # A neighbouring pixel can lie more than one metre away in the displaced frame.
+    x = np.array([8996.5, 8999.5, 9101.5, 9104.3])
+    y = np.full(4, 9050.5)
+    assert anchor_distance_m(base.world, x, y).min() > 1
+    result = np.rint(conditioner.apply(x, y, np.zeros(4)) * 65535) / 65535
+    metres = base.world.height_min_m + result * base.world.height_range_m
+    assert (conditioner.sample(x, y)[0] == 0).all() and (metres >= 120).all()
 
 
 @pytest.mark.usefixtures("undisplaced")
@@ -243,3 +294,30 @@ def test_the_bed_of_a_lake_slopes_down_from_its_shore():
     np.testing.assert_allclose(split, result, rtol=0, atol=1e-12)
     sea = WaterConditioner(base, refined(base, footprints=[replace(whole, kind="sea")]))
     assert (sea.apply(x, y, height) <= height).all()
+
+
+@pytest.mark.usefixtures("undisplaced")
+def test_a_bed_rises_towards_the_shore_but_not_where_parts_of_the_lake_meet():
+    base = dry()
+    outline, parts = lake_shape(tuple(range(16)), 5, BANK, np.random.default_rng(0))
+
+    def placed(ring):
+        return tuple((8000 + 200 * x, 8000 + 200 * y, 0.0) for x, y in ring)
+
+    lake = WaterFootprint(
+        "lake:a", "lake", placed(outline), 120.0, "flat:0:0:0", tuple(map(placed, parts))
+    )
+    x, y = np.meshgrid(np.arange(8000.5, 8800, 8), np.arange(8000.5, 8800, 8))
+    height = np.full(x.shape, (110.0 - base.world.height_min_m) / base.world.height_range_m)
+    conditioner = WaterConditioner(base, refined(base, footprints=[lake]))
+    rise = conditioner.apply(x, y, height) - height
+    a = np.asarray(lake.vertices)[:, :2]
+    step = np.roll(a, -1, axis=0) - a
+    away = np.stack((x, y), axis=-1)[..., None, :] - a
+    t = np.clip((away * step).sum(axis=-1) / (step**2).sum(axis=-1), 0, 1)
+    shore = np.hypot(*np.moveaxis(away - t[..., None] * step, -1, 0)).min(axis=-1)
+    wet = conditioner.sample(x, y)[0] == 2
+    middle = wet & (shore > 24)
+    assert middle.any() and (rise[middle] == 0).all()
+    near = wet & (shore < 12) & (anchor_distance_m(base.world, x, y) > 1)
+    assert near.any() and (rise[near] > 0).all()

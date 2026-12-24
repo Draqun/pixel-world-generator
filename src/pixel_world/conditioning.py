@@ -15,6 +15,8 @@ from pixel_world.world_water import WorldBackbone, generate_backbone
 _SEA, _LAKE, _RIVER = 1, 2, 3
 _SHORE = 4  # marks a distance to a lake from outside it: dry ground
 _PLAIN_M = 24.0  # from a lake or a river over which a raised bank starts to be like other ground
+# Dry ground this close to a lake is level with it; displaced neighbours are rarely 3 m apart.
+_BRINK_M = 4.0
 _SHELF_M = 24.0  # from its shore over which the bed of a lake slopes down to its depth
 _BATCH = 32_768
 _PAIRS = 1 << 18  # candidates expanded at once: bounds memory however dense the geometry is
@@ -618,7 +620,8 @@ class WaterConditioner:
             np.minimum.at(finer, sample[fine], lowered[fine])
             np.minimum.at(river_at, sample[river], (distance - wet)[river])
             np.minimum.at(shore_at, sample[shore], distance[shore])
-            shores.append((sample[shore], surface[shore], 1 - rise[shore]))
+            t = np.clip((distance[shore] - _BRINK_M) / (self._bank_m - _BRINK_M), 0, 1)
+            shores.append((sample[shore], surface[shore], 1 - t * t * (3 - 2 * t)))
         touched = np.flatnonzero(finer < ground)
         taper = self._taper(x[touched], y[touched])
         raw, lowered = ground[touched], finer[touched]
@@ -631,8 +634,8 @@ class WaterConditioner:
             np.maximum.at(lift, sample, (self._crest(surface) / 65535 - coarse[sample]) * share)
             np.maximum.at(share_at, sample, share)
         near = np.flatnonzero((shore_at < self._bank_m) & (code_at == _SHORE))
-        # Pixels at the shore, at most 2 m from it, stay level with the lake even at an outlet.
-        t = np.clip(np.stack((shore_at[near] - 2, river_at[near])) / _PLAIN_M, 0, 1)
+        # Pixels at the shore stay level with the lake even at an outlet.
+        t = np.clip(np.stack((shore_at[near] - _BRINK_M, river_at[near])) / _PLAIN_M, 0, 1)
         away, aside = t * t * (3 - 2 * t)
         # The bank slopes down to a river beside it, except where the river meets the lake.
         added = lift[near] * (1 - away * (1 - aside))

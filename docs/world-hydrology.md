@@ -87,11 +87,25 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
 - New small lakes are fairly round, and some have a long, almost straight side.
 - A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
   a backbone lake is a pit about 1 m in radius.
-- Small worlds have few new lakes. A lake covers about a quarter of its cells, and a cell there is
-  small: worlds of 4 km keep about a quarter of the new lakes that 0.14.0 had there.
-- A river through a depression that gets no new lake, or beside the lake in it, runs at the level the
-  depression would fill to. It often stands above the land beside it: 58% of the samples 3 to 6 m from
-  72 such rivers lie more than 1 m below the river, at most 6.1 m.
+- Small worlds have no new lakes, only those of the backbone. Whole flat worlds of 4, 8 and 16 km with
+  default settings had none, in 0.14.0 either: at 4 km the backbone is already the finest level, and at
+  8 and 16 km overview anchors are 16 and 31 m apart, too close for a lake of 4,096 m² between them. Worlds of 4 and 8 km made
+  from Python with a `backbone_resolution` of 16 or 32 had them up to 0.14.0 and lost them all: a lake
+  covers about a quarter of its cells, and the few depressions wide enough for that had an outflow
+  that could not join any river of their patch (all 30 cases checked).
+- Large worlds have fewer new lakes than in 0.14.0, and less lake area. In the same random windows
+  256 km worlds went from 63 lakes on 2.82 km² to 58 on 1.06 in 0.15.0, and 4,000 km worlds from 83 on
+  34.2 km² to 65 on 13.5. Levels that follow the ground leave 35 on 0.72 km² and 37 on 11.5,
+  because a cell outlet that stood too high no longer turns the land behind it into a depression.
+- Finer rivers follow the ground, but never below the backbone water they drain to, which does not
+  change. In 59 fixed regions 10% of the samples 3 to 6 m from a river lie more than 1 m below it (27%
+  in 0.15.0). In 57 regions around rivers that 0.15.0 added it is 38% (58%), and the worst is
+  still 6.1 m: there, inherited water sets the level for 81% of these samples, and for 99% of those
+  above 3 m. The rest is relief between the sampled points.
+- New lakes in large worlds still stand on low mounds. At 128 to 160 m from the shore the median ground
+  is 0.8 m below the lake, at worst 2.4 m (18 lakes; 0.9 m and 2.8 m in 0.15.0). Where backbone water
+  stands well above the ground nearby, lakes beside it look like cones, up to 7 m high in the worst
+  place seen (seed 7, 4,000 km, x 1979483, y 3180539).
 - Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
   anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
   strength of 0.02, none shows. The same holds for worlds without hydrology.
@@ -112,7 +126,8 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   reaches 8.8 m. These are seeds 42, 7, 1 and 2 on Earth-sized, 4,000 km, 256 km and 16 km worlds.
 - In 1 m regions of the same worlds (seeds 42 and 7, ten random windows along shown rivers each)
   0.5–46% of the water pixels bordering dry ground stand more than 1 m above it, at most 9.4 m. In
-  the windows around the worst backbone points the step reaches 10.2 m.
+  the windows around the worst backbone points the step reaches 10.2 m. This was measured before
+  finer water followed the ground.
 - Where overview pixels are 3.5 m or less apart (worlds up to about 1.8 km at the default
   resolution) there is no finer water at all, see [Overview anchors](#overview-anchors).
 - Small islands and peninsulas carry only a few short river systems (4–10 on a 16 or 256 km
@@ -496,6 +511,14 @@ check that it preserves access from the known inlets of every affected child. Th
 most sixteen fixed-size routing graphs; it generates no finer terrain or geometry. Conflicting
 candidates are excluded deterministically.
 
+Levels are set after routing and before channels and lakes are drawn. Each patch samples the ground at
+its sixteen child centres and at four points on the way between neighbours. A child takes the lowest
+ground on the course above it, but no less than the child it drains to, the patch outlet, inherited
+water it lies under and any level prescribed for its own way out. So a river cuts through a
+depression instead of crossing it on its fill, its surface never rises downstream, and a new lake
+stands at the lowest ground sampled in its children instead of at the brim. Both sides of an edge read
+the same port, so patches still agree without knowing each other.
+
 New tributaries use the same physical-area thresholds and width rule as the backbone. New
 lakes belong to a common canonical parent, share one surface and retain a physical spill path,
 even when its river symbol is below threshold. Coarse lakes gain explicit outlet descriptors
@@ -567,8 +590,8 @@ The result depends only on position, original height and canonical geometry, so 
 request order give identical samples. Finer influence fades to zero within 1 m of an anchor.
 Dry ground beside a river may still lie below its surface: conditioning never builds levees there.
 
-Within 128 m of a lake, dry ground is raised so that the shore is never below the water: fully at the
-shore and less and less away from it. Raised ground keeps the finest detail of the terrain and slopes
+Within 128 m of a lake, dry ground is raised so that the shore is never below the water: fully within
+4 m of the shore and less and less away from it. Raised ground keeps the finest detail of the terrain and slopes
 down to a river over the last 24 m beside it. The bed of a lake starts just below the surface at the
 shore and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
 

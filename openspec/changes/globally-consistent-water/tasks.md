@@ -65,6 +65,7 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 
 - [x] 11.1 Replace the grid-bound outline of each small lake by one irregular outline without necks; verify deterministic shapes, no touching or split lakes, an outlet for every lake, split-equals-whole and agreement of overview and regions at anchors.
 - [x] 11.2 Raise dry ground beside a lake to its surface and slope the bed from the shore; verify no dry shore below the water, no bed at or above it, unchanged anchors and unchanged worlds without hydrology.
+- [x] 11.3 Let finer rivers and new lakes stand at the level of the ground instead of the fill of a depression; verify falling surfaces, an outlet for every lake, split-equals-whole, unchanged overviews and major water, and record where inherited water still keeps them high.
 
 ## Workflow follow-up
 
