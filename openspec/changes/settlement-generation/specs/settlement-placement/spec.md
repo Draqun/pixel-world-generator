@@ -58,6 +58,13 @@ Town and village scoring SHALL favour fresh water nearby, level ground, coast an
 SHALL penalise wetland and polar snow. Fortress scoring SHALL favour height above the surroundings.
 Water distance used in scoring SHALL not exceed 128 m.
 
+A village SHALL also look for a site on rivers finer than the backbone, anywhere in the middle of its
+own tile. The box of a town or fortress SHALL be chosen from backbone data only.
+
+#### Scenario: Village on a small river
+- **WHEN** the only rivers in the middle of a village tile are ones that the backbone does not show
+- **THEN** places on them are among those its box is chosen from, the same in every region and order
+
 #### Scenario: Water preference
 - **WHEN** two town candidates differ only in distance to fresh water
 - **THEN** the nearer one scores no lower

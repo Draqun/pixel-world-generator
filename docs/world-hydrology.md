@@ -308,6 +308,9 @@ among 48 random tiles and up to 24 tiles with a point on a backbone river.
 1. Up to 20 places in the middle 60% of the tile (12 random, up to 8 on backbone rivers, joins first)
    are ranked by backbone water, coast, river join and level ground, for a fortress high ground. Places
    in the sea or in a backbone lake are left out, and for towns and villages those on desert or tundra.
+   A village looks at finer rivers too: one query of its tile gives all of them, and its up to 8 river
+   places are drawn from points every 200 m on the rivers in the middle 80% of the tile, joins first.
+   Places in the lakes of that query are left out as well.
 2. The refined water of the box around the best one is needed, and a 32 m grid of points is scored.
    Towns and villages: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable
    share of the disc - 0.5 on wetland - 1 on snow. Fortresses: 2 * prominence + 0.5 each for water
@@ -333,10 +336,15 @@ other box is tried.
   one metre is within the limit of the kind. All constants are in `metadata.json`.
 - On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
 
-Cost: nearly all of it is refining water for the boxes. A box is searched when its footprint could show
-in the region. The box of a town or fortress is also searched when it could drop a settlement found that
-way, even if it cannot show itself. A box that lies in the region reuses the region's own water. What
-remains are boxes across or just beyond the edge of the region, at most a few whatever its size.
+That query stops early. A river needs 1 km² of land, so cells smaller than that begin none, and finer
+levels add small lakes only. The query needs no more than the tile, so every region gets the same places.
+
+Cost: nearly all of it is refining water for the boxes and the village tiles. Every village tile that
+tries and touches the region needs its tile query, 0.4 s of CPU time at 256 km to 1.4 s Earth-sized.
+A box is searched when its footprint could show in the region. The box of a town or fortress is also
+searched when it could drop a settlement found that way, even if it cannot show itself. A box that lies
+in the region reuses the region's own water. What remains are boxes across or just beyond the edge of
+the region, at most a few whatever its size.
 
 ## Settlement overview
 

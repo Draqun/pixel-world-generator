@@ -73,10 +73,10 @@ def water_once():
     """Refine the water of each place once: a query is pure, which its own tests prove."""
     known = {}
 
-    def query(base, windows, cells=None):
-        key = base.world, windows
+    def query(base, windows, cells=None, levels=None):
+        key = base.world, windows, levels
         if key not in known:
-            known[key] = query_water(base, windows, cells)
+            known[key] = query_water(base, windows, cells, levels)
         return known[key]
 
     with pytest.MonkeyPatch.context() as patch:
@@ -511,6 +511,7 @@ def test_the_water_of_the_region_is_reused_and_changes_nothing(towns, monkeypatc
     known = whole_water(geo)
     apart = {name: repr(site_of(geo, kind, tile)) for name, kind in KINDS.items()}
     part = replace(known, windows=(replace(known.windows[0], x_max=0.5, y_max=0.5),))
+    centres = {name: settlements._box_centre(geo, kind, tile, True) for name, kind in KINDS.items()}
     once = settlements.query_water
     queries = []
     monkeypatch.setattr(
@@ -521,8 +522,7 @@ def test_the_water_of_the_region_is_reused_and_changes_nothing(towns, monkeypatc
     for water, asked in ((known, 0), (part, 3)):
         queries.clear()
         for name, kind in KINDS.items():
-            centre = settlements._box_centre(geo, kind, tile, True)
-            site = settlements._best_site(geo, kind, tile, True, centre, water)
+            site = settlements._best_site(geo, kind, tile, True, centres[name], water)
             assert repr(site) == apart[name]
         assert len(queries) == asked
 
@@ -563,6 +563,43 @@ def test_no_box_is_searched_in_the_middle_of_a_lake():
     lake = geo.fresh._lakes.contain(carrier)
     fits, _, _ = settlements._coarse(geo, TOWN, points, np.zeros(len(points), dtype=bool), 512.0)
     assert lake.any() and fits.any() and not (fits & lake).any()
+
+
+@pytest.mark.parametrize(("kind", "size"), [("wrap", 256_000.0), ("sphere", 60_000.0)])
+def test_only_villages_look_for_rivers_finer_than_the_backbone(monkeypatch, kind, size):
+    geo = _geography(sized(kind, size))
+    tiling, moved = geo.tilings[VILLAGE.split], geo.base.displacement
+    lattice, backbone_only = tiling.lattice, replace(VILLAGE, small_rivers=False)
+    known = {tuple(tile) for tile in tiling.river_tiles.tolist()}
+    rng = np.random.default_rng(3)
+    centres = {}
+    while len(centres) < 3:
+        tile = tuple(
+            int(rng.integers(n)) for n in (len(lattice.faces), lattice.columns, lattice.rows)
+        )
+        plain = settlements._box_centre(geo, backbone_only, tile, True)
+        if tile in known or plain is None:
+            continue
+        finer, points, joined = settlements._tile_rivers(geo, lattice, tile)
+        assert (lattice.tiles(points) == tile).all()
+        if not len(points):
+            continue
+        if not settlements._coarse(geo, VILLAGE, points, joined, 512.0, finer)[0].any():
+            continue
+        centre = settlements._box_centre(geo, VILLAGE, tile, True)
+        water = [
+            settlements._water_m((geo.fresh, finer), moved.carrier(*moved.positions(p[None])))[0]
+            for p in (centre, plain)
+        ]
+        assert water[0] <= water[1]
+        centres[tile] = centre, water
+    assert any(near < 5 and far == 128 for _, (near, far) in centres.values())
+    for tile, (centre, _) in reversed(centres.items()):  # whatever was asked before
+        assert np.array_equal(settlements._box_centre(geo, VILLAGE, tile, True), centre)
+
+    monkeypatch.setattr(settlements, "query_water", lambda *_: pytest.fail("fine water asked for"))
+    for own in (TOWN, FORTRESS):
+        settlements._box_centre(geo, own, (0, 0, 0), True)
 
 
 def test_joins_are_confluences_and_not_bends():

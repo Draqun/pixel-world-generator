@@ -41,7 +41,13 @@ from pixel_world.overview import ROW_BATCH, world_to_overview
 from pixel_world.region_water import _segments, region_water_preview
 from pixel_world.regional import Region, _positions, _terrain_field, carrier_windows
 from pixel_world.seeds import step_rng
-from pixel_world.water_refinement import CellState, RefinedWater, WaterWindow, query_water
+from pixel_world.water_refinement import (
+    CellState,
+    RefinedWater,
+    WaterWindow,
+    query_water,
+    river_levels,
+)
 from pixel_world.world import WorldDefinition
 from pixel_world.world_water import FACE_ORDER, WorldBackbone
 
@@ -65,6 +71,8 @@ GRID_M = 32.0
 SAMPLE = 16  # every so many pixels are asked which boxes a region is near
 MIDDLE = (0.2, 0.8)  # box centres lie in this part of a tile
 RANDOM_BOXES, RIVER_BOXES = 12, 8
+RIVER_STEP_M = 200.0  # between the points looked at on small rivers
+RIVER_PART = (0.1, 0.9)  # of a tile, where they are looked at
 SURROUNDINGS_M = 200.0  # level or high ground is judged against the ground this far to each side
 PROMINENCE_M = 5.0  # this far above its surroundings a place is as high as can be
 BOX_COAST_M = 512.0
@@ -88,6 +96,7 @@ class Kind:
     unsettled_biomes: tuple[int, ...]
     clear_of_m: dict[str, float]  # nearer to these of its town tile, it is dropped
     weights: dict[str, float]
+    small_rivers: bool  # whether its box is sought on rivers finer than the backbone, too
     colour: tuple[int, int, int]  # of the preview
     outline: tuple[int, int, int]
 
@@ -113,6 +122,7 @@ TOWN = Kind(
     unsettled_biomes=UNSETTLED_BIOMES,
     clear_of_m={},
     weights=_HOMES,
+    small_rivers=False,
     colour=(214, 72, 48),
     outline=(150, 16, 16),
 )
@@ -135,6 +145,7 @@ FORTRESS = Kind(
         "buildable": 0.5,
         "snow": -1.0,
     },
+    small_rivers=False,
     colour=(150, 60, 220),
     outline=(70, 0, 130),
 )
@@ -150,6 +161,7 @@ VILLAGE = Kind(
     unsettled_biomes=UNSETTLED_BIOMES,
     clear_of_m={"town": 500.0, "fortress": 500.0},
     weights=_HOMES,
+    small_rivers=True,
     colour=(250, 205, 40),
     outline=(140, 90, 0),
 )
@@ -308,27 +320,50 @@ def _joins(rivers: dict) -> list[tuple[float, float]]:
     return sorted(place for place, count in ends.items() if count > 1 or place not in starts)
 
 
+def _river_points(
+    base: WorldBackbone, rivers: dict, step_m: float = math.inf, near: Callable | None = None
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Points on rivers, joins first, and which are joins; between those at most step_m apart.
+
+    `near` picks the carrier points worth placing in the world, which costs time.
+    """
+    joins = _model_points(base.world, _joins(rivers))
+    places = [joins]
+    for _, river in sorted(rivers.items()):
+        line = _model_points(base.world, river.geometry)
+        # Also across a wrap join or the antimeridian.
+        step = base.displacement._wrapped(line[1:] - line[:-1])
+        length = np.linalg.norm(step, axis=1) * (base.world.radius_m or 1.0)
+        for part in range(count := max(1, math.ceil(length.max() / step_m))):
+            places.append(base.displacement._step(line[:-1], step * ((part + 0.5) / count)))
+    places = np.concatenate(places)
+    joined = np.arange(len(places)) < len(joins)
+    if near is not None:
+        keep = near(places)
+        places, joined = places[keep], joined[keep]
+    return base.displacement.real(places, 1.0), joined
+
+
+def _inside(
+    lattice: Lattice, points: NDArray[np.float64], part: tuple[float, float]
+) -> NDArray[np.bool_]:
+    """Which points lie in this part of whatever tile they are in, along both axes."""
+    _, u, v = lattice.locate(points)
+    low, high = part
+    return np.all([(low <= t % 1) & (t % 1 <= high) for t in (u, v)], axis=0)
+
+
 @lru_cache(maxsize=1)
 def _geography(world: WorldDefinition) -> _Geography:
     base, cells = water_model(world)
     sea, fresh = backbone_water(world, cells)
     rivers = _rivers(f for c in cells for f in c.inherited)
-    joins = _model_points(world, _joins(rivers))
-    middles = [np.empty((0, joins.shape[1]))]
-    for _, river in sorted(rivers.items()):
-        line = _model_points(world, river.geometry)
-        # Half way along each segment, also across a wrap join or the antimeridian.
-        step = base.displacement._wrapped(line[1:] - line[:-1])
-        middles.append(base.displacement._step(line[:-1], step / 2))
-    points = base.displacement.real(np.concatenate((joins, *middles)), 1.0)
-    joined = np.arange(len(points)) < len(joins)
-    low, high = MIDDLE
+    points, joined = _river_points(base, rivers)
     tilings = {}
     for split in sorted({kind.split for kind in KINDS.values()}):
         lattice = town_lattice(world)
         lattice = Lattice(world, split * lattice.columns, split * lattice.rows)
-        _, u, v = lattice.locate(points)
-        keep = np.all([(low <= t % 1) & (t % 1 <= high) for t in (u, v)], axis=0)
+        keep = _inside(lattice, points, MIDDLE)
         kept = points[keep]
         tilings[split] = _Tiling(lattice, kept, joined[keep], lattice.tiles(kept))
     return _Geography(tilings, base, cells, sea, fresh)
@@ -447,13 +482,25 @@ def _land_biome(
 
 
 def _coarse(
-    geo: _Geography, kind: Kind, points: NDArray, joined: NDArray, coast_m: float
+    geo: _Geography,
+    kind: Kind,
+    points: NDArray,
+    joined: NDArray,
+    coast_m: float,
+    finer: FreshWater | None = None,
 ) -> tuple[NDArray, NDArray, NDArray]:
-    """Which points are land for this kind, their rank by backbone data, and their heights."""
+    """Which points are land for this kind, their rank by backbone data, and their heights.
+
+    `finer` is the water of the tile beyond the backbone, if it was looked up.
+    """
     height, land, carrier = _ground(geo, points)
-    land &= ~geo.fresh._lakes.contain(carrier)  # nearest to water, but a whole box may drown there
-    biome = _land_biome(geo.base, (geo.fresh, None), points, carrier)
-    rank = 1 - geo.fresh.distance_m(carrier) / WATER_REACH_M
+    distance = np.full(len(points), WATER_REACH_M)
+    for source in (geo.fresh, finer) if finer else (geo.fresh,):
+        # Nearest to water, but a whole box may drown in a lake.
+        land &= ~source._lakes.contain(carrier)
+        distance = np.minimum(distance, source.distance_m(carrier))
+    biome = _land_biome(geo.base, (geo.fresh, finer), points, carrier)
+    rank = 1 - distance / WATER_REACH_M
     weights = kind.weights
     rank += weights["coast"] * _coast(geo, points, coast_m) + weights["river_join"] * joined
     return land & ~np.isin(biome, kind.unsettled_biomes), rank, height
@@ -498,22 +545,54 @@ def _tile_id(lattice: Lattice, tile: tuple[int, int, int]) -> str:
     return f"{lattice.faces[tile[0]]}:{tile[1]}:{tile[2]}"
 
 
+def _tile_rivers(
+    geo: _Geography, lattice: Lattice, tile: tuple[int, int, int]
+) -> tuple[FreshWater, NDArray[np.float64], NDArray[np.bool_]]:
+    """The finer water of a tile, points on all rivers in it, and which of them are joins.
+
+    Every river is there: the query stops where only small lakes would follow, so it is cheap.
+    """
+    world, base, (face, column, row) = geo.base.world, geo.base, tile
+    across = np.linspace(*RIVER_PART, 5)
+    u, v = (side.ravel() for side in np.meshgrid(column + across, row + across))
+    middle = lattice.points(face, u, v)
+    carrier = base.displacement.carrier(*base.displacement.positions(middle))
+    windows = carrier_windows(world, base, carrier, middle[:, 0])
+    water = query_water(base, windows, geo.cells, river_levels(base))
+    centre = carrier[len(carrier) // 2]
+    reach = _gap_m(base, carrier, centre).max()
+    points, joined = _river_points(
+        base,
+        _rivers(water.features),
+        RIVER_STEP_M,
+        lambda places: _gap_m(base, places, centre) <= reach,
+    )
+    own = (lattice.tiles(points) == tile).all(axis=1) & _inside(lattice, points, RIVER_PART)
+    return finer_water(world, geo.cells, water, geo.sea), points[own], joined[own]
+
+
 def _box_centre(
     geo: _Geography, kind: Kind, tile: tuple[int, int, int], major: bool = False
 ) -> NDArray[np.float64] | None:
-    """The middle of the box to search in a tile, chosen without fine water, or None: no luck."""
+    """The middle of the box to search in a tile, chosen before the box is refined, or None."""
     tiling = geo.tilings[kind.split]
     rng = step_rng(geo.base.world.seed, f"{kind.stream}:{_tile_id(tiling.lattice, tile)}")
     if rng.random() >= kind.chance and not major:
         return None
     face, column, row = tile
     u, v = rng.uniform(*MIDDLE, (2, RANDOM_BOXES))
-    rivers = np.flatnonzero((tiling.river_tiles == tile).all(axis=1))[:RIVER_BOXES]
+    rivers = np.flatnonzero((tiling.river_tiles == tile).all(axis=1))
+    finer, on_rivers, joins = None, tiling.river_points[rivers], tiling.river_joins[rivers]
+    if kind.small_rivers:
+        finer, on_rivers, joins = _tile_rivers(geo, tiling.lattice, tile)
+        mixed = rng.permutation(len(joins))  # or all would lie on one river
+        mixed = mixed[np.argsort(~joins[mixed], kind="stable")]
+        on_rivers, joins = on_rivers[mixed], joins[mixed]
     points = np.concatenate(
-        (tiling.lattice.points(face, column + u, row + v), tiling.river_points[rivers])
+        (tiling.lattice.points(face, column + u, row + v), on_rivers[:RIVER_BOXES])
     )
-    joined = np.concatenate((np.zeros(RANDOM_BOXES, dtype=bool), tiling.river_joins[rivers]))
-    fits, rank, height = _coarse(geo, kind, points, joined, BOX_COAST_M)
+    joined = np.concatenate((np.zeros(RANDOM_BOXES, dtype=bool), joins[:RIVER_BOXES]))
+    fits, rank, height = _coarse(geo, kind, points, joined, BOX_COAST_M, finer)
     if not fits.any():
         return None
     sides = _surroundings(geo, points)
@@ -917,6 +996,8 @@ def _kind_metadata(kind: Kind) -> dict:
         "on_rivers": RIVER_BOXES,
         "coast_m": BOX_COAST_M,
     }
+    if kind.small_rivers:
+        boxes["small_rivers"] = {"step_m": RIVER_STEP_M, "part_of_tile": list(RIVER_PART)}
     high = "prominence" in kind.weights
     if not high:
         boxes["level_ground_m"] = SURROUNDINGS_M

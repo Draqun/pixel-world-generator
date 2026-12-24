@@ -526,10 +526,10 @@ fortresses to the region.
 
 The world is divided into tiles of about 8 km. Half of them try to place one town, on level, dry
 ground, near fresh water where they can, and rather at a coast or a river join. Villages follow the
-same taste in tiles of about 2 km, two in five of which try. A quarter of the large tiles try to place
-one fortress, on ground higher than its surroundings. Villages and fortresses keep their distance from
-the town. A tile without a fitting site stays empty; no town or village stands on desert or tundra, a
-fortress may. A few large tiles spread over the whole world always try: their towns are the `major`
+same taste in tiles of about 2 km, two in five of which try, and look for small rivers too. A quarter
+of the large tiles try to place one fortress, on ground higher than its surroundings. Villages and
+fortresses keep their distance from the town. A tile without a fitting site stays empty; no town or
+village stands on desert or tundra, a fortress may. A few large tiles spread over the whole world always try: their towns are the `major`
 ones, which the [settlement overview](#settlement-overview) lists. A settlement depends on the world and its own large tile only, so every region that shows it
 gives the same place, in any order and season
 ([rules](docs/world-hydrology.md#regional-settlements)). When only the edge of a disc shows, `x` and
