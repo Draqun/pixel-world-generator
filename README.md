@@ -335,8 +335,8 @@ Each export creates `regions/region-<request-hash>/heightmap.png`, `heightmap.r1
 dimensions, grid, all effective controls, projection corners, distortion including context,
 overview anchor formula, vertical datum and omitted layers. Decode elevation as
 `height_min_m + sample / 65535 * height_range_m`; subtract `sea_level_m` for sea-relative height.
-There is no per-region normalization. These exports omit settlements, roads and borders, and biomes
-unless you ask for them ([biome layers](#biome-layers));
+There is no per-region normalization. These exports omit roads and borders, and biomes and
+settlements unless you ask for them ([biome layers](#biome-layers), [settlements](#settlements));
 worlds without hydrology, such as this one, omit water too ([regional water](#regional-water)).
 Regional edges are not ocean outlets.
 
@@ -508,6 +508,38 @@ make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --
 ```
 
 In Python, `write_region(..., biomes=True)`.
+
+#### Settlements
+
+`region-export --settlements`, for worlds with hydrology, adds towns, villages and
+fortresses to the region.
+
+- `settlements.json`: every settlement whose footprint disc shows in the region (radius 200 m for a
+  town, 100 m for a village, 50 m for a fortress), with a stable `id`, `kind`, `major` flag, `world` position, pixel `x` and `y` of the centre, `radius_m`,
+  `ground_m`, `coast` flag and `fresh_water_m`, the distance to lake or river water (at most 128);
+- `settlements.png`: footprints aligned with `heightmap.png`: 0 none, 1 village, 2 town, 3 fortress.
+  Water inside a disc stays 0, and so does ground steeper than 8 degrees for a town, 12 for a village
+  and 25 for a fortress;
+- `settlements-preview.png`: towns red, villages yellow and fortresses violet over relief and water,
+  for viewing only.
+
+The world is divided into tiles of about 8 km. Half of them try to place one town, on level, dry
+ground, near fresh water where they can, and rather at a coast or a river join. Villages follow the
+same taste in tiles of about 2 km, two in five of which try. A quarter of the large tiles try to place
+one fortress, on ground higher than its surroundings. Villages and fortresses keep their distance from
+the town. A tile without a fitting site stays empty; no town or village stands on desert or tundra, a
+fortress may. A few large tiles spread over the whole world always try: their towns are the `major`
+ones. A settlement depends on the world and its own large tile only, so every region that shows it
+gives the same place, in any order and season
+([rules](docs/world-hydrology.md#regional-settlements)). When only the edge of a disc shows, `x` and
+`y` lie outside the image and `ground_m` is null. All other layers are identical with and without
+the switch. Heights are not levelled.
+
+```sh
+make region-export PROJECT=out/water-flat ARGS="--x 1600 --y 2400 --width 1024 --height 1024 --settlements"
+```
+
+In Python, `write_region(..., settlements=True)`.
 
 #### Major-water overview
 
@@ -688,4 +720,5 @@ Worlds without hydrology have no world-linked water: their metadata reports `wat
 null coverage/resolution and `exact_global_drainage=false`, alongside `omitted_layers`. The
 overview's sea-datum shading is not a water network. For worlds with hydrology see
 [regional water](#regional-water) and the [biome layers](#biome-layers). No export runs local-edge
-ocean flooding, and settlements, roads and borders are not offered for this workflow yet.
+ocean flooding, and roads and borders are not offered for this workflow yet. For towns,
+villages and fortresses see [settlements](#settlements).

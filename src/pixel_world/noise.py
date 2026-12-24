@@ -1,4 +1,4 @@
-"""Fractal gradient (Perlin-style) and coordinate-keyed value noise, vectorised."""
+"""Fractal and coordinate-keyed gradient noise and coordinate-keyed value noise, vectorised."""
 
 import numpy as np
 from numpy.typing import NDArray
@@ -117,3 +117,41 @@ def value_noise_channels(
             bits = (key >> np.uint64(21 * channel)) & np.uint64(2**21 - 1)
             total += weight * (bits.astype(np.int64) * 2.0**-20 - 1)
     return noise
+
+
+# Both give `gradient_noise` the look of value noise on the same coordinates: the first its spread,
+# so limits keep their shares, the second its patch size.
+_SLOPE_SCALE = 1.94
+_STRETCH = 1.5
+
+
+def gradient_noise(coordinates: tuple, salt: np.uint64) -> NDArray[np.float64]:
+    """Smooth noise in [-1, 1] at 3D coordinates, from a slope keyed to each lattice corner.
+
+    Its level lines have no preferred direction. Those of value noise follow the lattice, so a
+    biome drawn from it got straight edges and square corners.
+    """
+    keys, corners = [salt], [(1.0, ())]  # weight and offsets of each corner of a cell
+    with np.errstate(over="ignore"):
+        for c, prime in zip(coordinates, _PRIMES, strict=True):
+            c = c / _STRETCH
+            floor = np.floor(c)
+            t = c - floor
+            blend = _fade(t)
+            low = floor.astype(np.int64)
+            sides = [side.astype(np.uint64) * np.uint64(prime) for side in (low, low + 1)]
+            keys = [key ^ side for side in sides for key in keys]
+            corners = [
+                (weight * share, (*offsets, offset))
+                for share, offset in ((1 - blend, t), (blend, t - 1))
+                for weight, offsets in corners
+            ]
+    total = np.zeros_like(coordinates[0])
+    for key, (weight, offsets) in zip(keys, corners, strict=True):
+        key = _mix(key)
+        rise = 0.0
+        for axis, offset in enumerate(offsets):  # 21 bits of the key for each part of the slope
+            bits = (key >> np.uint64(21 * axis)) & np.uint64(2**21 - 1)
+            rise = rise + (bits.astype(np.int64) * 2.0**-20 - 1) * offset
+        total += weight * rise
+    return np.clip(total * _SLOPE_SCALE, -1, 1)

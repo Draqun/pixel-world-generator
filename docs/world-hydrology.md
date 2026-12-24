@@ -135,13 +135,18 @@ the same water query, and counts against no sample budget; it changes no other r
 `mean` is the world's area-weighted mean dryness over land. It is an artistic proxy, not a
 climate simulation, and depends on the world and the position only.
 
-- `climate` is 0.5 plus seven octaves of 3D value noise from the stream `world.biomes.moisture`,
+- `climate` is 0.5 plus seven octaves of 3D gradient noise from the stream `world.biomes.moisture`,
   sampled at carrier points: lattice spacings of 1/4 and 1/16 of the world's long axis (or cube-face
   edge) with weights 0.50 and 0.40, then 4096, 512, 128, 32 and 8 m with weights 0.04, 0.07, 0.04,
   0.015 and 0.005. Flat worlds lie on a plane, wrapped worlds on a cylinder and spheres on their
   surface; each octave is turned out of the map's axes. The short octaves roughen the edges of
   patches at one metre. Samples kilometres apart see them as a little grain, so together they weigh
   0.17.
+- All biome noise (climate, wetland width, snow and band offsets) is gradient noise: every lattice
+  corner holds a random slope, not a value. Level lines of value noise run along their lattice twice
+  as often as across it, so biomes got straight edges and square corners. The slopes are scaled to
+  the spread of value noise, and the rare values beyond -1 to 1 are clipped. Its lattice is 1.5
+  times the spacings listed here, which gives patches as large as value noise drew at those spacings.
 - `d` is the carrier distance to the nearest lake polygon or river course, less half the modelled
   width. The sea is not fresh water: a course ends at the shore, although its geometry runs on
   beneath the sea to the node it drains to. Water finer than the backbone counts with
@@ -190,7 +195,7 @@ climate simulation, and depends on the world and the position only.
   not rock. Unlike `slope.png` it compares heights 8 m to each side (16 m apart): over one metre the
   fine detail alone would decide, and rock would be scattered dashes. A region generates 8 m of
   margin for it.
-- The snow offset is value noise on carrier directions from the stream `world.biomes.snow`. Octaves
+- The snow offset is gradient noise on carrier directions from the stream `world.biomes.snow`. Octaves
   are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
   an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
   line.
@@ -208,7 +213,7 @@ climate simulation, and depends on the world and the position only.
   regions match. Water is not shaded.
 
 - The wetland width is `clamp(32 m + 200 m * (climate - 0.6), 0, 64 m) * (1 + noise)`, at most
-  128 m: wetland is ground closer to lake or river water than that. The noise is value noise of 96, 40, 16 and 6 m (weights 0.9,
+  128 m: wetland is ground closer to lake or river water than that. The noise is gradient noise of 96, 40, 16 and 6 m (weights 0.9,
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
   it off in others. The same value shapes what water adds to moisture.
 
@@ -247,6 +252,71 @@ water never freezes, the sea is never white and vegetation does not change.
 On Earth-sized worlds of seeds 42 and 7 desert covers 14 and 25 percent of the land and tundra 6 and
 5. The dry subtropical belt is weak where dry interiors dominate (seed 7), because dryness weighs as
 much as latitude there. The band constants were picked on these two worlds only.
+
+## Regional settlements
+
+`make region-export PROJECT=path ARGS="--x 0 --y 0 --settlements"`, or
+`write_region(..., settlements=True)`, adds `settlements.json`, `settlements.png` and
+`settlements-preview.png` to a region of an enabled world: its towns, villages and fortresses. The
+switch changes no other raster and not `water.json`; without it no file changes.
+
+| | Town | Village | Fortress |
+|---|---|---|---|
+| tile | about 8 km | 4 x 4 in a town tile, about 2 km | the town tile |
+| chance that a tile tries | 0.5, major tiles always | 0.4 | 0.25 |
+| radius of the footprint disc | 200 m | 100 m | 50 m |
+| steepest ground | 8 degrees | 12 degrees | 25 degrees |
+| least share of the disc that fits | 70% | 70% | 50% |
+| box searched | 1024 m | 512 m | 512 m |
+| desert and tundra | no | no | yes |
+| dropped when nearer than | - | 500 m to the town or fortress | 600 m to the town |
+
+**Tiles.** A flat world has `round(width / 8 km)` by `round(height / 8 km)` equal town tiles, at least
+one each way, and they wrap where the world wraps. A sphere has `round(face edge / 8 km)` town tiles
+along each cube-face edge at equal angles, which keeps the largest tile within 1.42 times the area of
+the smallest. A tile holds at most one settlement of its kind, whose disc lies inside the tile. Only the
+town and fortress of its own town tile can drop a settlement, so nothing beyond that tile matters and no
+two discs overlap. A dropped fortress drops no village. The ID names the kind and its tile:
+`town:<face>:<column>:<row>`, for example `town:flat:3:5`; villages count village tiles.
+
+**Major towns.** Town tiles are grouped into square blocks, at most 16 along the long axis of a flat
+world and 4 along a cube-face edge. Each block names one major tile, which always tries. It is chosen
+from backbone data alone: nearness to water, coast within 4 km, river joins and a seeded tie-break,
+among 48 random tiles and up to 24 tiles with a point on a backbone river.
+
+**The site.** Two steps:
+
+1. Up to 20 places in the middle 60% of the tile (12 random, up to 8 on backbone rivers, joins first)
+   are ranked by backbone water, coast, river join and level ground, for a fortress high ground. Places
+   in the sea or in a backbone lake are left out, and for towns and villages those on desert or tundra.
+2. The refined water of the box around the best one is needed, and a 32 m grid of points is scored.
+   Towns and villages: 1.5 * water nearness + flatness + 0.7 * coast + 0.7 * river join + buildable
+   share of the disc - 0.5 on wetland - 1 on snow. Fortresses: 2 * prominence + 0.5 each for water
+   nearness, coast, river join and buildable share - 1 on snow. The first point in grid order wins a tie.
+
+A point fits when its natural height is above the sea, it is more than 24 m from lake or river water,
+its slope on the grid is within the limit, and enough of its disc is dry, within that slope and, for
+towns and villages, neither desert nor tundra. The biome is that of the land without snow, so a season
+moves nothing. Only points whose disc lies inside the box count. If none fits, the tile stays empty; no
+other box is tried.
+
+- Prominence is the natural height above the mean of the ground 200 m to the four sides, over 5 m and
+  within -1 and 1. The land is smooth: 30 fortresses of a 256 km world stand 0.3 to 1.8 m
+  above that mean.
+- The 24 m and `fresh_water_m` are metres on the ground, looked up in 64 directions. The score uses
+  carrier metres, as moisture does. Water and joins count up to 128 m only: that much context every
+  water query holds, so a wider query chooses the same site.
+- A join is where a river ends on the course of another, or where two end at the start of the next.
+- Random numbers come from the streams `settlements.majors`, `settlements.towns`,
+  `settlements.villages` and `settlements.fortresses`, each extended with the block or tile address.
+  Villages and fortresses therefore change no town, and villages change no fortress.
+- `settlements.png` holds the pixels of a disc that are dry in `water.png` and whose natural slope over
+  one metre is within the limit of the kind. All constants are in `metadata.json`.
+- On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
+
+Cost: nearly all of it is refining water for the boxes. A box too far from the region to show there is
+not searched, and one that lies in the region reuses the region's own water. What remains are the boxes
+across the edge of the region, at most a few whatever its size.
 
 ## Globe picture
 

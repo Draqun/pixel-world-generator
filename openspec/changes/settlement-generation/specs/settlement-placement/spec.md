@@ -28,6 +28,7 @@ contains it, in any export order.
 #### Scenario: Overlapping regions
 - **WHEN** two regions that overlap are exported in either order
 - **THEN** every settlement touching the overlap has the same record apart from pixel coordinates
+  and the centre height read from the export
 
 #### Scenario: Season change
 - **WHEN** a sphere is exported in two seasons
@@ -36,11 +37,21 @@ contains it, in any export order.
 ### Requirement: Settlements occupy suitable land
 A centre SHALL be above the sea and more than 24 m from lake or river water. Its slope on the site
 grid SHALL be within the limit of its kind, and the required share of its footprint disc SHALL be
-dry and within that limit. A tile with no such site SHALL stay empty.
+dry and within that limit. Towns and villages SHALL NOT stand on desert or tundra: such ground counts
+as unfit for their centre and for the required share. Fortresses MAY stand there. The biome SHALL be
+that of the land without snow. A tile with no such site SHALL stay empty.
 
 #### Scenario: Unfit tile
 - **WHEN** every candidate of a tile is wet or too steep
 - **THEN** the tile has no settlement and no constraint is relaxed
+
+#### Scenario: Desert or tundra
+- **WHEN** every candidate of a town tile lies on desert or tundra, under snow or not
+- **THEN** the tile has no town
+
+#### Scenario: Fortress in the desert
+- **WHEN** a fortress tile lies on desert or tundra and is otherwise fit
+- **THEN** its fortress stands there
 
 ### Requirement: Site choice follows geography
 Town and village scoring SHALL favour fresh water nearby, level ground, coast and river joins, and
@@ -58,7 +69,8 @@ Water distance used in scoring SHALL not exceed 128 m.
 ### Requirement: Density and separation are fixed
 Town, village and fortress tiles SHALL hold at most one settlement of their kind, present with the
 recorded chance. A footprint SHALL lie inside its own tile. A fortress within 600 m of its town,
-and a village within 500 m of its town tile's town or fortress, SHALL be dropped.
+and a village within 500 m of its town tile's town or fortress, SHALL be dropped. A dropped fortress
+SHALL NOT drop a village.
 
 #### Scenario: No overlap
 - **WHEN** neighbouring tiles both hold settlements

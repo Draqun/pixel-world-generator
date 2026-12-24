@@ -9,7 +9,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | 2 | [biome-generation](../openspec/changes/biome-generation/tasks.md) | Physical slope, moisture, biome and seasonal snow layers of saved worlds | ✅ Complete; 13/13 tasks; 0 slices remaining; awaiting the owner's acceptance |
 | 3 | [climate-bands](../openspec/changes/climate-bands/tasks.md) | Deserts, tundra and moisture by latitude on spherical worlds | ✅ 4/4 tasks complete; awaiting owner acceptance and archive |
 | 4 | [globe-preview](../openspec/changes/globe-preview/tasks.md) | Saved overviews of spherical worlds seen as a globe | ✅ Complete; 3/3 tasks; 0 slices remaining; awaiting the owner's acceptance |
-| 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | 📝 Proposed for saved worlds; 0/7 tasks; 3 slices; plan accepted; next after climate and globe slices |
+| 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | 🚧 In progress; 5/7 tasks; 1 slice remaining: major towns on the overview |
 | 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | ⏸️ 0/7 tasks; 4 slices; plan revised for saved worlds; awaits the first settlement slice |
 | 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | 📝 0/5 tasks; 3 slices; plan revised for saved worlds; needs the first settlement slice, not roads |
 
