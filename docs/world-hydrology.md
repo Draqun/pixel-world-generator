@@ -438,10 +438,19 @@ anew, from 64 m before it to 64 m after it; stretches less than 192 m apart are 
 - Where the line of a road meets a river less than 120 m from its source, the way is searched once more
   with 10 more for each metre across the 120 m of ground upstream of the source, so that a ford costs
   less than the way round the source. The road takes this second way only if it is not the longer one.
+- The new line is looked at every 0.5 m. If it is in water beside its decks, as where a second brook runs
+  close to a ford, those decks are left out, or the cells there closed, and the way is searched again.
+  Where no way is free of water, the one with the least of it is kept. Water in the first or last 8 m of
+  a road is left out with that end.
+- Where the new line crosses itself or the road before or after it, the loop is cut off there and the
+  bend rounded.
 - Lakes and the sea are never crossed. Where no way is found the road has a gap: its line is split there
   and `gaps` holds the place, in world coordinates.
 
-A region looks at the stretches near it and follows each to its end, so every region finds the same.
+A region leads every stretch whose search can reach it: the box around that part of the road and 400 m more.
+A long stretch reaches far, so a way round can show in a region where the road itself is over a kilometre off.
+To find them without a look at all water, each part of a road is first taken as wet: where even that could not
+reach the region, the water is not asked for. Each stretch is followed to its end, so every region finds the same.
 
 **Lanes.** A town tile holds 16 village tiles. In each the cheapest way is searched on the 64 m cells of
 the town tile, from the middle of the box in which the village is searched to the nearest cell with a road;

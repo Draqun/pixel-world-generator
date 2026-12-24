@@ -44,8 +44,8 @@ machine at load 16 to 37, so times are upper values.
    river, or crossings cost nothing. The search stays within 2 km of the box around the two nodes. In 63
    pairs no road was lost by that and one took another way. No route means no road.
 2. **Fine legs.** The drawn line is checked against fine water. Only the stretches that touch water are
-   led anew, within 300 m of the line; wet stretches less than 192 m apart are led as one. A region
-   computes only the stretches near it, each to its end.
+   led anew, within 300 m of the box around them; wet stretches less than 192 m apart are led as one. A
+   region computes the stretches whose box, with 100 m more, comes near it, each to its end.
 
 Natural shapes come from five rules:
 
@@ -74,6 +74,8 @@ Natural shapes come from five rules:
 - Deck length limit: 100 m. Channels are at most 64 m wide, but the bent land widens some.
 - Less than 120 m below a source, a second search with a price on the ground upstream of it looks for a
   ford. The road takes it unless the way round the source is shorter.
+- The line is checked after it is drawn: if it is in water beside its decks, it is searched again without
+  those decks. The best line found is kept, so this never makes a gap. A loop in it is cut off.
 - Crossing places are fixed by the river, at most 6 m apart on the ground, so roads share them. The price
   prefers narrow ones, and it keeps a road that crosses twice to one bank.
 - No bridge stands within 20 m of a river join; the road moves along the river.
