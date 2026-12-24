@@ -18,8 +18,8 @@ Owner sees: the Earth 42 and Earth 7 world maps before and after, in spring, sum
 Owner sees: the world biome and moisture maps before and after, and 1 m regions of a river in a
 desert and of a desert edge.
 
-- [ ] 2.1 Add `band(t)` to moisture on spheres; verify the table values, unchanged flat and wrapped moisture, unchanged wetland width, split-equals-whole and anchor agreement.
-- [ ] 2.2 Add desert (ID 6) with its moisture and latitude limits; verify threshold equality and no desert at 45 degrees or beyond, extend the reference target, report biome shares, tune constants only with the owner and document the limits.
+- [x] 2.1 Add `band(t)` to moisture on spheres; verify the table values, unchanged flat and wrapped moisture, unchanged wetland width, split-equals-whole and anchor agreement.
+- [x] 2.2 Add desert (ID 6) with its moisture and latitude limits; verify threshold equality and no desert at 45 degrees or beyond, extend the reference target, report biome shares, tune constants only with the owner and document the limits.
 
 ## Workflow follow-up
 

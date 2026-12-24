@@ -484,9 +484,12 @@ simulation: a climate field fixed to the world, plus up to 0.4 within 128 m of l
 How far that wet ground reaches varies from place to place, so a wood along a river in dry land
 widens, narrows and breaks off. The sea adds nothing. Land that is far from the sea, or cut off from it by high ground, is drier;
 the climate is raised by as much as this takes from the average land, so forests move to the coasts
-and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea.
+and do not vanish. The effect is weak on worlds much smaller than 4000 km and needs a sea. On
+spheres latitude counts too: wetter near the equator, drier near 25 degrees and a little wetter near
+50, with irregular edges ([table](docs/world-hydrology.md#regional-biome-layers)).
 
-It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow, 7 tundra) and
+It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow, 6 desert,
+7 tundra) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
 land before water carving is 7 degrees or steeper over 16 m (heights 8 m to each side, unlike
 `slope.png`); snow, on spheres only, poleward of an irregular line near 66.5 degrees; wetland on wet
@@ -495,6 +498,10 @@ ones and never past 128 m; tundra, on spheres only, poleward of an irregular lin
 forest where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is
 rare and large worlds have none.
 `--season` changes where the snow lies, see [seasons](#seasons). Tundra does not move.
+
+On spheres, dry ground that would be grassland is desert (sand) where moisture is below 0.3, nearer
+the equator than an irregular line near 45 degrees. A river through it keeps a narrow strip of
+forest and grass. Desert does not move with the season either.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"
@@ -538,7 +545,7 @@ bytes. It cannot be combined with `--water major`. Every pixel is the sample at 
 rules above, so `biome.png` and `moisture.png` agree with a region that samples the same point.
 Only backbone water exists here, and most rivers are far narrower than a pixel: the preview alone
 draws major water on top. Where samples are more than 128 m apart, the preview also smooths the
-edges of forest and tundra and hides lone samples.
+edges of forest, desert and tundra and hides lone samples.
 
 ```sh
 make world-overview PROJECT=out/water-flat ARGS="--biomes"

@@ -35,8 +35,8 @@ BIOME_LAYER = "biome.png"
 PREVIEW_LAYER = "biome-preview.png"
 
 # IDs of biome.png; the first matching rule wins: water, rock, snow, wetland, tundra, forest,
-# grassland. ID 6 is not used yet.
-WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW, _, TUNDRA = range(8)
+# desert, grassland.
+WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW, DESERT, TUNDRA = range(8)
 BIOMES = {
     WATER: "water",
     GRASSLAND: "grassland",
@@ -44,6 +44,7 @@ BIOMES = {
     WETLAND: "wetland",
     ROCK: "rock",
     SNOW: "snow",
+    DESERT: "desert",
     TUNDRA: "tundra",
 }
 COLOURS = (  # of biome-preview.png, by ID
@@ -53,7 +54,7 @@ COLOURS = (  # of biome-preview.png, by ID
     (130, 166, 136),
     (146, 134, 122),
     (242, 245, 248),
-    (0, 0, 0),  # no sample has ID 6
+    (222, 198, 140),
     (166, 164, 148),
 )
 # Rock: natural slope of at least this, from samples ROCK_STEP_M to each side (16 m apart). Over a
@@ -90,11 +91,20 @@ SNOW_OFFSET_DEG = 10.0
 _EDGE_SPACING = 1.8  # lattice spacing of an octave as an arc, in units of its height
 _EDGE_FINEST_M = 7.0
 
-# Tundra lies where the band value, abs(latitude) plus an offset within BAND_OFFSET_DEG, reaches
-# TUNDRA_DEG. Height plays no part.
+# On spheres the band value t is abs(latitude) plus an offset within BAND_OFFSET_DEG; height plays
+# no part. Moisture adds BAND_MOISTURE (degrees of t, added moisture; linear between, constant
+# beyond). Tundra lies where t reaches TUNDRA_DEG, desert on dry ground where t is below DESERT_DEG.
 BAND_STREAM = "world.biomes.bands"
 BAND_OFFSET_DEG = 8.0
+BAND_MOISTURE = ((0, 10, 25, 40, 50, 65), (0.22, 0.15, -0.20, 0.0, 0.08, 0.0))
+# BAND_MOISTURE reads this many octaves of the offset; the finer ones move moisture by under 0.001
+# and cost more than half of the noise.
+_BAND_OCTAVES = 4
+_BAND_FINE_DEG = BAND_OFFSET_DEG / 4**_BAND_OCTAVES  # bound of the octaves left out
 TUNDRA_DEG = 56.0
+# poleward of this, a belt of grassland keeps sand away from the tundra
+DESERT_DEG = 45.0
+DESERT_MOISTURE = 0.30  # desert below this
 
 CLIMATE_STREAM = "world.biomes.moisture"
 # Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
@@ -537,7 +547,8 @@ def moisture_at(
     """Moisture in [0, 1] at N positions, see `proximity_at`."""
     near = proximity_at(base, sources, first, second, points)
     noise = shore_noise(base, points, near)
-    return _moisture(climate(base, points), near, noise, _drying(base, points))
+    band = bands_at(base, second, points)[0]
+    return _moisture(climate(base, points), near, noise, _drying(base, points), band)
 
 
 def shore_noise(
@@ -551,12 +562,12 @@ def shore_noise(
 
 
 def _moisture(
-    dampness: NDArray, near: NDArray, noise: NDArray, drying: NDArray
+    dampness: NDArray, near: NDArray, noise: NDArray, drying: NDArray, band: NDArray | float = 0.0
 ) -> NDArray[np.float64]:
     # Noise below 0 weakens the water's share and pulls it in; above 0 lets it reach further.
     # In the water itself (near is 1) it stays whole, or lakes would look blotchy.
     wet = np.where(near < 1, np.clip(1 + noise, 0, 1) * near**0.5**noise, 1.0)
-    return np.clip(dampness + WATER_WEIGHT * wet - drying, 0, 1)
+    return np.clip(dampness + WATER_WEIGHT * wet - drying + band, 0, 1)
 
 
 def wetland_shore(
@@ -572,15 +583,30 @@ def wetland_shore(
 
 
 def _edge_noise(
-    world: WorldDefinition, stream: str, bound_deg: float, points: NDArray[np.float64]
+    world: WorldDefinition,
+    stream: str,
+    bound_deg: float,
+    points: NDArray[np.float64],
+    finest: int | None = None,
 ) -> NDArray[np.float64]:
-    """Degrees within `bound_deg` that move a latitude edge at N carrier points of a sphere."""
+    """Degrees within `bound_deg` that move a latitude edge at N carrier points of a sphere.
+
+    `finest` limits the number of octaves, coarsest first.
+    """
+    if len(points) > _NOISE_BATCH:  # same values, but the corner arrays stay in the cache
+        parts = range(0, len(points), _NOISE_BATCH)
+        return np.concatenate(
+            [
+                _edge_noise(world, stream, bound_deg, points[i : i + _NOISE_BATCH], finest)
+                for i in parts
+            ]
+        )
     heights = []
     height = bound_deg * 3 / 4  # the whole series of quarters adds up to the bound
     while math.radians(height) * _EDGE_SPACING * world.radius_m >= _EDGE_FINEST_M:
         heights.append(height)
         height /= 4
-    octaves = [(math.radians(h) * _EDGE_SPACING, h) for h in heights]
+    octaves = [(math.radians(h) * _EDGE_SPACING, h) for h in heights[:finest]]
     return _octaves(world, stream, points.T, octaves, np.zeros(len(points)))
 
 
@@ -625,18 +651,31 @@ def snow_at(
     return _past_edge(beyond, SNOW_OFFSET_DEG, edge_at)
 
 
-def tundra_at(
+def bands_at(
     base: WorldBackbone, latitude: NDArray[np.float64], points: NDArray[np.float64]
-) -> NDArray[np.bool_]:
-    """Which positions are cold enough for tundra: the band value reaches TUNDRA_DEG."""
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+    """What latitude does at N positions: the moisture it adds, which are cold enough for tundra
+    (t reaches TUNDRA_DEG) and which warm enough for desert (t below DESERT_DEG).
+
+    Nothing, and neither, off a sphere.
+    """
     world = base.world
     if world.geometry != "sphere":
-        return np.zeros(len(points), dtype=bool)
-    return _past_edge(
-        np.abs(latitude) - TUNDRA_DEG,
-        BAND_OFFSET_DEG,
-        lambda part: -_edge_noise(world, BAND_STREAM, BAND_OFFSET_DEG, points[part]),
-    )
+        neither = np.zeros(len(points), dtype=bool)
+        return np.zeros(len(points)), neither, neither
+
+    def offset(where: NDArray, finest: int | None = None) -> NDArray:
+        return _edge_noise(world, BAND_STREAM, BAND_OFFSET_DEG, where, finest)
+
+    coarse = offset(points, _BAND_OCTAVES)
+    t = np.abs(latitude) + coarse
+
+    def reaches(line: float) -> NDArray[np.bool_]:  # only near a line do the finer octaves decide
+        return _past_edge(
+            t - line, _BAND_FINE_DEG, lambda part: coarse[part] - offset(points[part])
+        )
+
+    return np.interp(t, *BAND_MOISTURE), reaches(TUNDRA_DEG), ~reaches(DESERT_DEG)
 
 
 def classify(
@@ -646,15 +685,16 @@ def classify(
     shore: NDArray[np.bool_],
     moisture: NDArray[np.float64],
     tundra: NDArray[np.bool_],
+    warm: NDArray[np.bool_],
 ) -> NDArray[np.uint8]:
-    """Biome IDs from the water category, natural slope, snow, `wetland_shore`, moisture and
-    `tundra_at`."""
+    """Biome IDs from the water category, natural slope, snow, `wetland_shore`, moisture and the
+    cold and warm positions of `bands_at`."""
     wet = moisture >= WET_MOISTURE
     wetland = wet & shore & (natural_deg <= WETLAND_SLOPE_DEG)
     return np.select(
         (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, tundra, wet),
         (WATER, ROCK, SNOW, WETLAND, TUNDRA, FOREST),
-        GRASSLAND,
+        np.where(warm & (moisture < DESERT_MOISTURE), DESERT, GRASSLAND),
     ).astype(np.uint8)
 
 
@@ -709,11 +749,13 @@ def region_layers(
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
-        value = _moisture(dampness, near, noise, _drying(base, points))
+        band, tundra, warm = bands_at(base, second.ravel(), points)
+        value = _moisture(dampness, near, noise, _drying(base, points), band)
         snow = snow_at(base, first.ravel(), second.ravel(), points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        tundra = tundra_at(base, second.ravel(), points)
-        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value, tundra)
+        ids = classify(
+            category[rows].ravel(), natural[rows].ravel(), snow, shore, value, tundra, warm
+        )
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
     return {
@@ -776,9 +818,9 @@ def _ringed(array: NDArray, wraps: bool) -> NDArray:
 def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
     """Preview colours for samples too far apart to draw the edges between them: no lone pixels.
 
-    Grass, forest, wetland and tundra take the 3 x 3 majority among grass, the wooded two (a
-    wetland being narrower than such a pixel) and tundra. A lone water sample reads as the land
-    around it.
+    Grass, forest, wetland, desert and tundra take the 3 x 3 majority among grass, the wooded two
+    (a wetland being narrower than such a pixel), desert and tundra. A lone water sample reads as
+    the land around it.
     """
 
     def around(mask: NDArray[np.bool_]) -> NDArray[np.uint8]:
@@ -788,12 +830,16 @@ def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
 
     lone = (ids == WATER) & (around(ids == WATER) == 1)
     wooded = (ids == FOREST) | (ids == WETLAND)
-    grass, tundra = ids == GRASSLAND, ids == TUNDRA
-    changed = wooded | grass | tundra | lone
-    forests, grasses, tundras = around(wooded), around(grass), around(tundra)
+    grass = ids == GRASSLAND
+    changed = wooded | grass | (ids == DESERT) | (ids == TUNDRA) | lone
+    forests, grasses = around(wooded), around(grass)
+    majority = np.where(forests > grasses, FOREST, GRASSLAND)  # a tie goes to the kind listed first
+    most = np.maximum(forests, grasses)
+    for code in (DESERT, TUNDRA):
+        count = around(ids == code)
+        majority[count > most] = code
+        most = np.maximum(most, count)
     shown = ids.copy()
-    majority = np.where(forests > grasses, FOREST, GRASSLAND)
-    majority[tundras > np.maximum(forests, grasses)] = TUNDRA
     shown[changed] = majority[changed]
     shown[lone & (around(ids == SNOW) > 4)] = SNOW
     return shown
@@ -828,11 +874,11 @@ def overview_layers(
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
-        value = _moisture(dampness, near, noise, _drying(base, points))
+        band, tundra, warm = bands_at(base, second, points)
+        value = _moisture(dampness, near, noise, _drying(base, points), band)
         snow = snow_at(base, first, second, points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        tundra = tundra_at(base, second, points)
-        ids = classify(category[rows].ravel(), natural, snow, shore, value, tundra)
+        ids = classify(category[rows].ravel(), natural, snow, shore, value, tundra, warm)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
         biome[rows] = ids.reshape(category[rows].shape)
     sphere = world.geometry == "sphere"
@@ -871,7 +917,8 @@ def overview_biome_metadata(metadata: dict, season: str = "spring") -> dict:
         "preview_water_symbols": "major overview water, drawn on the preview only",
         "preview_smoothing": (
             f"where samples are more than {WATER_REACH_M} m apart, the preview shows the 3 x 3 "
-            "majority among grass, forest with wetland, and tundra, and hides lone water samples"
+            "majority among grass, forest with wetland, desert and tundra, and hides lone water "
+            "samples"
         ),
     }
     return result
@@ -888,7 +935,16 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
             "preview": PREVIEW_LAYER,
             "encoding": "uint8 IDs, see legend; the preview is presentation only",
             "legend": {str(code): name for code, name in BIOMES.items()},
-            "precedence": ["water", "rock", "snow", "wetland", "tundra", "forest", "grassland"],
+            "precedence": [
+                "water",
+                "rock",
+                "snow",
+                "wetland",
+                "tundra",
+                "forest",
+                "desert",
+                "grassland",
+            ],
             "natural_slope": (
                 "slope of relief and detail before erosion and water carving, not quantized, by "
                 "central differences of samples rock_slope_step_metres to each side"
@@ -931,13 +987,20 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "offset_bound_degrees": BAND_OFFSET_DEG,
                 "offset": "value noise built like biome.snow.offset",
             },
+            "desert": {
+                "geometry": "spherical worlds only",
+                "rule": "moisture < max_moisture and abs(latitude) + offset < max_degrees",
+                "max_moisture": DESERT_MOISTURE,
+                "max_degrees": DESERT_DEG,
+                "offset": "the offset of biome.tundra",
+            },
         },
         "moisture": {
             "layer": MOISTURE_LAYER,
             "encoding": "uint8; moisture = value / 255",
             "method": (
                 "climate + water_weight * w - dryness.weight * (dryness - its world mean over "
-                "land), clipped to [0, 1]; w = min(1, max(0, 1 + n)) * "
+                "land) + the latitude value, clipped to [0, 1]; w = min(1, max(0, 1 + n)) * "
                 "max(0, 1 - d / water_reach_m) ** (2 ** (1 - n)), and 1 in water; "
                 "n is the noise of biome.wetland_width at the same point; "
                 "d is the carrier distance to lake or river water; water finer than the backbone "
@@ -945,6 +1008,15 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
             ),
             "water_reach_m": WATER_REACH_M,
             "water_weight": WATER_WEIGHT,
+            "latitude": {
+                "geometry": "spherical worlds only; 0 elsewhere",
+                "rule": (
+                    "added_moisture at t degrees, linear between them and constant beyond; t = "
+                    f"abs(latitude) + the {_BAND_OCTAVES} coarsest octaves of biome.tundra.offset"
+                ),
+                "degrees": list(BAND_MOISTURE[0]),
+                "added_moisture": list(BAND_MOISTURE[1]),
+            },
             "dryness": {
                 "weight": DRYNESS_WEIGHT,
                 "method": (

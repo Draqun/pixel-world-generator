@@ -333,7 +333,8 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "a climate field fixed to the world, wetter within "
             f"{meta['moisture']['water_reach_m']:.0f} m of lake and river water\n"
             "(not the sea), unevenly, and drier where the way from the sea is long or climbs high\n"
-            "ground. Small worlds are hardly affected."
+            "ground. Small worlds are hardly affected. On spheres it is also wetter near the\n"
+            "equator and drier in the subtropics."
         )
     if "biome" in meta:
         legend = ", ".join(f"{code} = {name}" for code, name in BIOMES.items())
@@ -355,13 +356,16 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "tundra, spheres only, poleward of irregular lines near "
             f"{meta['biome']['tundra']['min_degrees']:.0f} degrees north and south;\n"
             f"forest, moisture {limits['wetland_and_forest_min_moisture']} or more; "
+            "desert, spheres only, moisture below "
+            f"{meta['biome']['desert']['max_moisture']} and nearer the equator than\n"
+            f"irregular lines near {meta['biome']['desert']['max_degrees']:.0f} degrees; "
             "grassland, the rest.\n"
             "Natural slope is that of the land before erosion and water carve it, so river banks\n"
             "are not rock. Rock compares its heights "
             f"{limits['rock_slope_step_metres']} m to each side, not as slope.png does.\n"
             "biome-preview.png is for looking at: water blue, grassland light olive,\n"
             "forest dark green, wetland grey-green, rock grey-brown, snow white, tundra pale "
-            "grey-khaki.\n\n"
+            "grey-khaki, desert sand.\n\n"
             f"Season: {meta['season']}, a northern-hemisphere name. A season changes only snow."
         )
     return f"""# {kind}
