@@ -10,8 +10,8 @@ owner.
 Owner sees: the Earth 42 and Earth 7 world maps before and after, in spring, summer and winter, and a
 1 m region on the tundra edge.
 
-- [ ] 1.1 Add the band offset from `world.biomes.bands` on spheres; verify its bound, a varying edge latitude, seam and pole continuity, stream isolation and repeat hashes.
-- [ ] 1.2 Add tundra (ID 7) with precedence, colour, preview smoothing, metadata and guide text; verify snow over tundra in every season, anchor agreement, unchanged flat and wrapped rasters, and report time and memory.
+- [x] 1.1 Add the band offset from `world.biomes.bands` on spheres; verify its bound, a varying edge latitude, seam and pole continuity, stream isolation and repeat hashes.
+- [x] 1.2 Add tundra (ID 7) with precedence, colour, preview smoothing, metadata and guide text; verify snow over tundra in every season, anchor agreement, unchanged flat and wrapped rasters, and report time and memory.
 
 ## 2. Desert and the latitude bands of moisture
 

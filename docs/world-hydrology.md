@@ -171,6 +171,7 @@ climate simulation, and depends on the world and the position only.
 | 4 | rock | natural slope of 15 degrees or more |
 | 5 | snow | spheres only: absolute latitude of at least the season's snow line plus the offset |
 | 3 | wetland | moisture 0.6 or more, within the wetland width of lake or river water, natural slope 10 or less |
+| 7 | tundra | spheres only: absolute latitude plus the band offset of at least 56 degrees |
 | 2 | forest | moisture 0.6 or more |
 | 1 | grassland | everything else |
 
@@ -180,6 +181,10 @@ climate simulation, and depends on the world and the position only.
   are a quarter apart in height and lattice spacing, the spacing being 1.8 times the height as
   an arc, down to 7 m; together they stay within 10 degrees. Noise is evaluated only that close to the
   line.
+- The band offset is noise of the same make from its own stream `world.biomes.bands`, within 8
+  degrees. Tundra starts where `abs(latitude) + offset` reaches 56 degrees, so its edge lies between
+  48 and 64 degrees. It has no height in it and no season: snow moves over it, and the land a season
+  uncovers beyond the line is tundra unless it is rock or wetland. ID 6 is not used.
 - The snow lines are 66.5 degrees north and south in spring and autumn, 76.5 north and 56.5 south in
   summer, 56.5 north and 76.5 south in winter (`--season`, northern names, spring by default). The
   offset is read where the edge lies in spring, so a season moves the same edge. A season changes
@@ -210,8 +215,8 @@ categories of the overview's own heights, so no water is sampled twice for the d
   they lie east and north, not along a region's projected grid.
 - `biome.png` holds every sample. `biome-preview.png` is presentation only: it draws the symbols of
   major water, shades relief per pixel and, where samples are more than 128 m apart, replaces grass,
-  forest and wetland by the 3 x 3 majority of grass against the other two, and lone water samples by
-  the land around them.
+  forest, wetland and tundra by the 3 x 3 majority among grass, forest with wetland, and tundra,
+  and lone water samples by the land around them.
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
 there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land of bounded flat
