@@ -358,7 +358,12 @@ def test_the_mask_leaves_out_ground_too_steep_for_the_kind(towns, monkeypatch, n
     natural = np.tile(np.cumsum(rise) / world.height_range_m, (32, 1))
     flat = np.zeros((30, 40))
     _, mask, _ = settlements.region_settlements(
-        world, region, flat.astype(np.uint16), flat.astype(np.uint8), natural
+        world,
+        region,
+        flat.astype(np.uint16),
+        flat.astype(np.uint8),
+        natural,
+        settlements.Sites(geo),
     )
     assert (mask[:, :19] == settlements.LEGEND[name]).all() and not mask[:, 21:].any()
 
