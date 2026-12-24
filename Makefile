@@ -23,7 +23,7 @@ interactive: ## Configure, generate and preview a world in the terminal
 	uv run python -m pixel_world interactive
 
 test: ## Run tests (scope: make test ARGS="tests/test_x.py -k name")
-	uv run pytest $(ARGS)
+	uv run pytest $(if $(CI),-n auto --dist worksteal) $(ARGS)
 
 lint: ## Lint and check formatting
 	uv run ruff check .
