@@ -184,7 +184,10 @@ water of its own patch, and a curve, unlike a line along a patch border, passes 
 which cost about a quarter of the new lakes. So a lake with an outlet below the river threshold may
 drain through the patch outlet instead, to the water known downstream, if it is at least 3 m deep.
 Rejected: the same without a depth, which made up to three times as many lakes as before the curves,
-and a minimum catchment, which fitted worlds of 256 km or of 4,000 km but not both. Curves also cross grandchildren at places where no
+and a minimum catchment, which fitted worlds of 256 km or of 4,000 km but not both. A new lake is left
+out if the ground around it, where its bank ends, is by its median more than 3.5 m below it: it would
+stand on a visible mound. Rejected: lowering such lakes. All those more than 2 m above the ground in
+the measured windows stood at the level of their outlet, so a lower lake would drain uphill. Curves also cross grandchildren at places where no
 tree keeps every carrier a little more often. Constraints stop at the prescribed outgoing interface; boundary-only curves carry
 transport only when an imported port matches their profile. Sea/lake polygons take surface
 precedence over covered curve segments. Ordinary child interfaces crossing an active inherited

@@ -90,11 +90,11 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   3 m of a line is 310 to 470 m long in half of the 2 km windows sampled in 256 km, 4,000 km and
   Earth-sized worlds, and 670 m at most (360 to 515 m and 920 m in 0.25.0). Rivers under 4 m wide turn
   by more than 70 degrees once in 30 to 100 km, where no curve fitted (once in 4 to 9 km in 0.25.0).
-- There are about as many new lakes as before rivers became curves in 0.37.0: 166, 355 and 299 in 72
+- There are about as many new lakes as before rivers became curves in 0.37.0: 153, 345 and 295 in 72
   random windows of 2 km on flat worlds of 64, 256 and 4,000 km (seeds 1 to 6), against 157, 368 and 269
   in 0.36.0. The 3 m rule for lakes without a stream holds the number there (see
-  [refinement](#canonical-refinement-and-shared-geometry)). Without it seeds 1 to 3 would have 110, 314 and
-  412 lakes instead of 90, 192 and 163. Earth-sized worlds still have fewer: 132 in 36 windows (seeds
+  [refinement](#canonical-refinement-and-shared-geometry)). Without it seeds 1 to 3 had 110, 314 and
+  412 lakes instead of 90, 192 and 163 in 0.39.0. Earth-sized worlds still have fewer: 132 in 36 windows (seeds
   42, 7 and 1), against 190 in 0.36.0 and 127 in 0.37.0.
 - New small lakes are fairly round, and some have a long, almost straight side.
 - A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
@@ -114,10 +114,13 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   in 0.15.0). In 57 regions around rivers that 0.15.0 added it is 38% (58%), and the worst is
   still 6.1 m: there, inherited water sets the level for 81% of these samples, and for 99% of those
   above 3 m. The rest is relief between the sampled points.
-- New lakes in large worlds still stand on low mounds. At 128 to 160 m from the shore the median ground
-  is 0.8 m below the lake, at worst 2.4 m (18 lakes; 0.9 m and 2.8 m in 0.15.0). Where backbone water
-  stands well above the ground nearby, lakes beside it look like cones, up to 7 m high in the worst
-  place seen (seed 7, 4,000 km, x 1979483, y 3180539).
+- New lakes in large worlds still stand on low mounds. The median ground 128 m from the shore is 0.5 to
+  0.8 m below the lake in half of them. Where backbone water stands well above the ground nearby, the
+  lakes beside it look like cones. They are left out where that ground is more than 3.5 m below them:
+  13 of 166 lakes in the windows above on worlds of 64 km, 10 of 355 at 256 km, 4 of 299 at 4,000 km and
+  none of 480 on Earth-sized worlds (72 windows, seeds 42, 7 and 1). Such lakes stand together, so a
+  place can lose most of its lakes: 29 of 33 near the worst place seen (seed 7, 4,000 km, x 1979483,
+  y 3180539), where the highest stood 8 m above the ground.
 - Regional erosion from a strength of about 0.1 on small worlds (16 km) still prints the overview
   anchors as a dot pattern, faint at first and clear at 0.2. Without erosion, or at its default
   strength of 0.02, none shows. The same holds for worlds without hydrology.
@@ -765,7 +768,10 @@ a shallower basin without a stream is taken as dry. The depth is that of the low
 below the lake level. The receiver is the water the patch's outlet leads to: every cell records the
 drawn water at its own outlet, or else what the next cell downstream records. A finer river in between
 can be unknown to it, so the receiver may lie further down the same way than the first river met.
-Coarse lakes gain explicit outlet descriptors
+A lake level is that of the water it
+drains to, or of the lowest ground above that, so a lake that stands high cannot be lowered. A new lake
+is left out if the median natural ground 128 m outside its shore, where its raised bank ends, is more
+than 3.5 m below its level. Coarse lakes gain explicit outlet descriptors
 without changing their original records. New lake outlines reserve a dry bank of 1/16 of a
 child span along their outer boundary, avoiding unrelated transport ports; their thresholds use the
 area of the final outline. A patch that already touches a lake gets no new one, because only slivers

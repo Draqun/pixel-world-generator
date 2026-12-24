@@ -445,13 +445,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "c7504c5048f5f07348541bedd58e8a8abe4db339f400bea5e0a84b1f48d1f896"
+        "40733014e86f8a953eeaeb31e8478068d81cce196f61e5f6c945e5d5162297b0"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "6a36ba62e5f8211a71e139e6097bd26f79fd7543101182a43cb0c2f8f801e57e"
+    assert digest.hexdigest() == "0e4fdf6bc965fe4ab693a5b15c8ccf6d2a1d9f816e2863f4891d78de7e2b5b33"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])
