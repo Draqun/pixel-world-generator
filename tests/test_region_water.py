@@ -37,7 +37,7 @@ DRY = (1212, 1492)  # a window of the flat world below without any water
 # Each holds dry land, sea, lake and river pixels.
 MIXED = {
     "flat": (make("flat", seed=4), Region(2432, 1424, 200, 200)),
-    "wrap": (make("wrap", seed=8), Region(2704, 3616, 200, 200)),
+    "wrap": (make("wrap", seed=58), Region(2420, 2420, 200, 200)),
     "sphere": (make("sphere", seed=1), Region(-100, -100, 200, 200, -53.0, -29.6)),
 }
 # What one feature says the same way in every region that lists it.
@@ -412,7 +412,7 @@ def test_backbone_tributaries_are_named_beyond_the_region(tmp_path):
 
 
 def test_dry_lake_connection_is_recorded_but_not_drawn(tmp_path):
-    world, region = make("wrap", seed=4), Region(2200, 2200, 200, 200)
+    world, region = make("wrap", seed=1), Region(951, 1778, 200, 200)
     # With the shared settings every new lake drains enough for a visible river.
     world = replace(world, hydrology=replace(world.hydrology, min_river_area_m2=200_000.0))
     category, features = layers(export(tmp_path / "world", world, region))

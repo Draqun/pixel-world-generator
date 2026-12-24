@@ -177,13 +177,34 @@ def test_retained_small_lake_is_owned_once_by_its_parent_patch():
         assert lake.area_m2 >= base.settings.min_lake_area_m2
 
 
-def test_a_deep_lake_with_a_dry_outlet_drains_past_its_patch():
+def _deep_ground():
+    """A patch whose only new lake is 3 m deep, level with the outlet, which is dry."""
     base = backbone(min_river_area_m2=1e12)
     root = fine.root_cells(base)[0]
     outlet = replace(root.outlet, area_m2=root.local_area_m2)
     parent = replace(root, outlet=outlet, incoming=(), inherited=(), footprints=(), anchor=None)
     ground = np.full(16, outlet.surface_m + 30)
     ground[[5, 6]] = outlet.surface_m - fine.DEEP_LAKE_M
+    return base, parent, ground
+
+
+def _ground_around(monkeypatch, level):
+    monkeypatch.setattr(fine, "_natural_ground", lambda _, points: np.full(len(points), level))
+
+
+def test_a_new_lake_does_not_stand_high_above_the_ground_around_it(monkeypatch):
+    base, parent, ground = _deep_ground()
+    level = parent.outlet.surface_m
+    _ground_around(monkeypatch, level - fine.HIGH_LAKE_M + 0.1)
+    assert fine.refine_patch(base, parent, ground).footprints
+    _ground_around(monkeypatch, level - fine.HIGH_LAKE_M - 0.1)
+    assert not fine.refine_patch(base, parent, ground).features
+
+
+def test_a_deep_lake_with_a_dry_outlet_drains_past_its_patch(monkeypatch):
+    base, parent, ground = _deep_ground()
+    outlet = parent.outlet
+    _ground_around(monkeypatch, outlet.surface_m)
     (lake,) = fine.refine_patch(base, parent, ground).features
     assert lake.kind == "lake" and lake.downstream_ids == (parent.destination_id,)
     assert lake.outlet_geometry[-1] == fine._world_position(base, outlet.position)
@@ -1033,8 +1054,8 @@ def test_new_lake_is_excluded_by_an_anchor_in_its_interior():
     [
         ("flat", "bounded", 32, [("flat", 1.0, 1.0, 1.3, 1.3)]),
         ("flat", "wrap_x", 32, [("flat", 3.7, 1.0, 4.0, 1.5), ("flat", 0.0, 1.0, 0.3, 1.5)]),
-        ("sphere", None, 16, [("+x", 3.8, 1.0, 4.0, 1.2), ("+y", 0.0, 1.0, 0.2, 1.2)]),
-        ("sphere", None, 32, [("+z", 0.0, 0.0, 0.2, 0.2), ("+x", 1.9, 1.9, 2.1, 2.1)]),
+        ("sphere", None, 16, [("+y", 3.8, 2.8, 4.0, 3.0), ("-x", 0.0, 2.8, 0.2, 3.0)]),
+        ("sphere", None, 32, [("+z", 0.0, 0.0, 0.2, 0.2), ("+y", 3.0, 1.0, 3.2, 1.2)]),
     ],
 )
 @pytest.mark.usefixtures("undisplaced")

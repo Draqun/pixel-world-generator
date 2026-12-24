@@ -659,6 +659,7 @@ def _channel_preserves_inlets(
     return True
 
 
+HIGH_LAKE_M = 3.5  # a new lake this far above the ground around it would stand on a visible mound
 DEEP_LAKE_M = 3.0  # a basin this deep holds its water without a stream in its patch
 MIN_HALF_M = 0.75  # in the world; above half a pixel diagonal, so a course wets an unbroken line
 _REACH_STRETCH = 8.0  # carrier metres per real metre around an anchor, at most
@@ -1238,6 +1239,17 @@ def _new_lake_geometry(
     return shape, area, start, tuple(outline)
 
 
+def _stands_high(base: WorldBackbone, lake: WaterFootprint) -> bool:
+    """Whether the ground where the bank of a new lake ends lies far below it, by its median."""
+    rim = np.asarray(lake.vertices)
+    centre = rim.mean(axis=0)
+    away = rim - centre
+    away /= np.linalg.norm(away, axis=1)[:, None]
+    bank = base.settings.to_dict()["max_bank_span_m"]
+    around = rim + away * (bank / (base.world.radius_m or 1))
+    return lake.surface_m - np.median(_natural_ground(base, around)) > HIGH_LAKE_M
+
+
 def _local_features(
     base: WorldBackbone, patch: "RefinementPatch", wet: NDArray, groups: tuple
 ) -> tuple[tuple, tuple]:
@@ -1272,7 +1284,8 @@ def _local_features(
                     spill_start=shore,
                     beyond=parent.destination_id if dry and deep else None,
                 )
-            if connection is not None:
+            # Its level is that of the water it drains to, so it cannot be lowered.
+            if connection is not None and not _stands_high(base, shape):
                 footprints.append(shape)
                 positions = []
                 for j in group:
@@ -2019,8 +2032,6 @@ def _patch_ground(base: WorldBackbone, parents: list[CellAddress]) -> tuple[NDAr
 
     Rows are cells. A batch of any size gives the same values.
     """
-    from pixel_world.regional import anchor_span_m, terrain_samples
-
     points = []
     for parent in parents:
         for address in _child_addresses(parent):
@@ -2029,14 +2040,22 @@ def _patch_ground(base: WorldBackbone, parents: list[CellAddress]) -> tuple[NDAr
         x0, y0, x1, y1 = parent.bounds
         for u, v in _COURSE_POINTS:
             points.append(_point(base, parent.face, x0 + u * (x1 - x0), y0 + v * (y1 - y0))[1])
-    points = np.asarray(points)
+    ground = _natural_ground(base, np.asarray(points)).reshape(len(parents), -1)
+    courses = ground[:, 16:].reshape(len(parents), len(_PAIRS), -1).min(axis=2)
+    return ground[:, :16], courses
+
+
+def _natural_ground(base: WorldBackbone, points: NDArray) -> NDArray:
+    """Terrain in metres before water shapes it, at positions of the carrier."""
+    from pixel_world.regional import anchor_span_m, terrain_samples
+
+    moved = base.displacement
     if base.world.geometry == "sphere":
         x, y, z = points.T
         first = np.rad2deg(np.arctan2(y, x))
         second = np.rad2deg(np.arctan2(z, np.hypot(x, y)))
     else:
-        first, second = points[:, 0], points[:, 1]
-    moved = base.displacement
+        first, second = moved.positions(points[:, :2])  # inside a bounded world
     detail = moved.detail(moved.points(first, second))
     # Detail is fixed at the overview anchors, so route on the ground where regions show it. A
     # closer inverse costs time and changes that ground by centimetres on average.
@@ -2044,10 +2063,7 @@ def _patch_ground(base: WorldBackbone, parents: list[CellAddress]) -> tuple[NDAr
     ground = terrain_samples(
         base.world, *moved.positions(shown), (first, second), moved.positions(detail)
     )
-    ground = base.world.height_min_m + ground * (base.world.height_range_m / 65535)
-    ground = ground.reshape(len(parents), -1)
-    courses = ground[:, 16:].reshape(len(parents), len(_PAIRS), -1).min(axis=2)
-    return ground[:, :16], courses
+    return base.world.height_min_m + ground * (base.world.height_range_m / 65535)
 
 
 def refine_cell(base: WorldBackbone, parent: CellState) -> RefinementPatch:
