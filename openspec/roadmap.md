@@ -47,7 +47,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
 | climate-bands | ✅ 4/4 tasks; 0 slices remaining | Owner acceptance, then synchronize and archive |
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |
-| settlement-generation | 🚧 3/7 tasks; 2 slices remaining | Deliver villages and fortresses |
+| settlement-generation | 🚧 5/7 tasks; 1 slice remaining | Deliver major towns on the overview |
 | roads-and-bridges | ⏸️ 0/6 tasks; 3 slices remaining | Await settlements and a cross-region network contract |
 | border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
 

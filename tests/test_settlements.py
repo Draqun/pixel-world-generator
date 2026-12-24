@@ -1,4 +1,4 @@
-"""region-export --settlements: towns on the world lattice, the same in every region."""
+"""region-export --settlements: places on the world lattice, the same in every region."""
 
 import json
 import math
@@ -14,12 +14,15 @@ from pixel_world.conditioning import WaterConditioner
 from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.settlements import (
-    TOWN_RADIUS_M,
+    FORTRESS,
+    KINDS,
+    TOWN,
     UNSETTLED_BIOMES,
+    VILLAGE,
+    Sites,
     _geography,
     major_tile,
     town_lattice,
-    town_of,
 )
 from pixel_world.water_refinement import WaterWindow, query_water
 from pixel_world.world import HydrologyDefinition, WorldDefinition
@@ -57,6 +60,12 @@ TOWNS = {
 }
 
 
+def site_of(geo, kind, tile, lucky=True):
+    """The site of a tile before any is dropped, by default whatever its chance."""
+    centre = settlements._box_centre(geo, kind, tile, lucky)
+    return None if centre is None else settlements._best_site(geo, kind, tile, lucky, centre)
+
+
 @pytest.fixture(scope="module")
 def towns():
     """A world's geography, tile and town for every kind of world."""
@@ -64,7 +73,7 @@ def towns():
     for kind, world in TOWNS.items():
         geo = _geography(world)
         for face in range(len(geo.lattice.faces)):
-            town = town_of(geo, (face, 0, 0), True)
+            town = site_of(geo, TOWN, (face, 0, 0))
             if town is not None:
                 found[kind] = geo, (face, 0, 0), town
                 break
@@ -90,8 +99,9 @@ def export(path, world, region, **options):
     return write_region(path, world, region, settlements=True, **options)
 
 
-def records(directory):
-    return json.loads((directory / "settlements.json").read_bytes())["settlements"]
+def records(directory, kind="town"):
+    listed = json.loads((directory / "settlements.json").read_bytes())["settlements"]
+    return [record for record in listed if record["kind"] == kind]
 
 
 @pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
@@ -178,21 +188,21 @@ def test_every_tile_of_a_block_names_the_same_settled_major_tile(kind):
 def test_streams_are_isolated_and_order_does_not_matter(towns, monkeypatch):
     geo, tile, town = towns["sphere"]
     tiles = [(face, 0, 0) for face in range(6)]
-    forward = {t: repr(town_of(geo, t)) for t in tiles}
+    forward = {t: repr(site_of(geo, TOWN, t, False)) for t in tiles}
     monkeypatch.setattr(settlements, "MAJORS_STREAM", "other")
     settlements._geography.cache_clear()
     again = _geography(TOWNS["sphere"])
-    assert {t: repr(town_of(again, t)) for t in tiles[::-1]} == forward
+    assert {t: repr(site_of(again, TOWN, t, False)) for t in tiles[::-1]} == forward
     # The chance alone keeps some tiles empty; a major tile skips it and moves nothing.
     assert "None" in forward.values() and len(set(forward.values())) > 1
-    assert repr(town_of(again, tile, True)) == repr(town)
+    assert repr(site_of(again, TOWN, tile)) == repr(town)
 
 
 @pytest.mark.parametrize("kind", TOWNS)
 def test_centres_are_dry_level_land_inside_their_tile(towns, kind):
     geo, tile, town = towns[kind]
     world, base = geo.base.world, geo.base
-    assert geo.lattice.margin_m(tile, town.point[None])[0] >= TOWN_RADIUS_M
+    assert geo.lattice.margin_m(tile, town.point[None])[0] >= TOWN.radius_m
     assert 24 < town.fresh_water_m <= 128
     height, land, carrier = settlements._ground(geo, town.point[None])
     assert land[0] and height[0] > world.sea_level_m
@@ -203,7 +213,7 @@ def test_centres_are_dry_level_land_inside_their_tile(towns, kind):
         for step in np.array(((32.0, 0.0), (-32.0, 0.0), (0.0, 32.0), (0.0, -32.0)))
     ]
     slope = math.hypot(sides[0] - sides[1], sides[2] - sides[3]) / 64
-    assert math.degrees(math.atan(slope)) <= settlements.TOWN_SLOPE_DEG
+    assert math.degrees(math.atan(slope)) <= TOWN.slope_deg
 
 
 @pytest.mark.parametrize("kind", TOWNS)
@@ -217,27 +227,19 @@ def test_a_wider_water_query_changes_nothing(towns, kind, monkeypatch):
     monkeypatch.setattr(
         settlements, "query_water", lambda base, _, cells: query_water(base, whole, cells)
     )
-    assert repr(town_of(geo, tile, True)) == repr(town)
+    assert repr(site_of(geo, TOWN, tile)) == repr(town)
 
 
 def test_the_first_grid_point_wins_a_tie(towns, monkeypatch):
     geo, tile, _ = towns["flat"]
-    monkeypatch.setattr(settlements, "WEIGHTS", dict.fromkeys(settlements.WEIGHTS, 0.0))
-    centre = {}
-    monkeypatch.setattr(settlements, "TOWN_BUILDABLE", 0.0)
+    weights = dict.fromkeys(TOWN.weights, 0.0)
+    kind = replace(TOWN, weights=weights, buildable=0.0, unsettled_biomes=())
     monkeypatch.setattr(settlements, "WATER_CLEARANCE_M", -1.0)
-    monkeypatch.setattr(settlements, "UNSETTLED_BIOMES", ())
-    box = settlements._box_centre
-
-    def seen(*args):
-        centre["at"] = box(*args)
-        return centre["at"]
-
-    monkeypatch.setattr(settlements, "_box_centre", seen)
     monkeypatch.setattr(settlements, "_ground", dry_level(settlements._ground))
-    town = town_of(geo, tile, True)
+    centre = settlements._box_centre(geo, kind, tile, True)
+    town = settlements._best_site(geo, kind, tile, True, centre)
     # The first point whose disc of 6 grid steps fits in the box of 32 x 32 points.
-    assert town.point == pytest.approx(centre["at"] - (15.5 - 6) * 32)
+    assert town.point == pytest.approx(centre - (15.5 - 6) * 32)
 
 
 def dry_level(ground):
@@ -250,15 +252,13 @@ def dry_level(ground):
 
 def test_tiles_without_a_fitting_site_stay_empty(towns, monkeypatch):
     geo, tile, _ = towns["flat"]
-    with monkeypatch.context() as patch:
-        patch.setattr(settlements, "TOWN_SLOPE_DEG", 1e-9)
-        assert town_of(geo, tile, True) is None
+    assert site_of(geo, replace(TOWN, slope_deg=1e-9), tile) is None
     monkeypatch.setattr(settlements, "WATER_CLEARANCE_M", 128.0)  # nothing is further off
-    assert town_of(geo, tile, True) is None
+    assert site_of(geo, TOWN, tile) is None
 
 
 @pytest.mark.parametrize("biome", UNSETTLED_BIOMES)
-def test_no_town_stands_on_desert_or_tundra(towns, monkeypatch, biome):
+def test_only_fortresses_stand_on_desert_or_tundra(towns, monkeypatch, biome):
     assert set(UNSETTLED_BIOMES) == {DESERT, TUNDRA}
     geo, tile, _ = towns["sphere"]
 
@@ -267,9 +267,198 @@ def test_no_town_stands_on_desert_or_tundra(towns, monkeypatch, biome):
         return np.full(len(points), -2.0), cold, ~cold
 
     monkeypatch.setattr(settlements, "bands_at", bands)
-    assert town_of(geo, tile, True) is None
-    monkeypatch.setattr(settlements, "UNSETTLED_BIOMES", (ROCK,))
-    assert town_of(geo, tile, True) is not None
+    settled = replace(TOWN, unsettled_biomes=(ROCK,)), FORTRESS
+    assert site_of(geo, TOWN, tile) is None and site_of(geo, VILLAGE, tile) is None
+    assert all(site_of(geo, kind, tile) is not None for kind in settled)
+
+
+def only(*kinds):
+    """All kinds, of which just these ever try to hold a settlement."""
+    chosen = {kind.name: kind for kind in kinds}
+    return {name: chosen.get(name, replace(kind, chance=0.0)) for name, kind in KINDS.items()}
+
+
+@pytest.fixture
+def crowded(monkeypatch):
+    """Every tile tries to hold a settlement of each kind."""
+    lucky = {name: replace(kind, chance=1.0) for name, kind in KINDS.items()}
+    monkeypatch.setattr(settlements, "KINDS", lucky)
+    return lucky
+
+
+@pytest.mark.parametrize("kind", ["flat", "wrap", "sphere"])
+def test_village_tiles_nest_in_town_tiles(kind):
+    geo = _geography(sized(kind, 100_000.0))
+    fine = geo.tilings[VILLAGE.split].lattice
+    assert (fine.columns, fine.rows) == (4 * geo.lattice.columns, 4 * geo.lattice.rows)
+    rng = np.random.default_rng(1)
+    for face in range(len(fine.faces)):
+        points = fine.points(face, rng.uniform(0, fine.columns, 99), rng.uniform(0, fine.rows, 99))
+        assert np.array_equal(fine.tiles(points) // (1, 4, 4), geo.lattice.tiles(points))
+
+
+@pytest.mark.parametrize("kind", TOWNS)
+def test_crowded_tiles_hold_fitting_places_that_never_overlap(towns, crowded, kind):
+    geo, (face, _, _), _ = towns[kind]
+    world, sites = geo.base.world, Sites(geo)
+    placed = []
+    for own in crowded.values():
+        lattice = geo.tilings[own.split].lattice
+        for i in range(own.split):
+            for j in range(own.split):
+                site = sites.at(own, (face, i, j))
+                if site is None:
+                    continue
+                placed.append(site)
+                height, land, _ = settlements._ground(geo, site.point[None])
+                assert land[0] and height[0] > world.sea_level_m
+                assert 24 < site.fresh_water_m <= 128
+                assert lattice.margin_m((face, i, j), site.point[None])[0] >= own.radius_m
+                assert site.settlement_id == f"{own.name}:{lattice.faces[face]}:{i}:{j}"
+    assert sum(site.kind.name == "village" for site in placed) >= 3
+    for k, one in enumerate(placed):
+        for other in placed[:k]:
+            gap = settlements._gap_m(geo.base, one.point[None], other.point)[0]
+            assert gap >= one.kind.radius_m + other.kind.radius_m
+            pair = one.kind.clear_of_m.get(other.kind.name, 0), one.kind.name, other.kind.name
+            assert gap >= pair[0], pair
+
+
+@pytest.mark.parametrize(
+    ("fortress", "village", "left"),
+    [
+        (599.0, 5000.0, {"town", "village"}),
+        (600.0, 5000.0, {"town", "fortress", "village"}),
+        (5000.0, 499.0, {"town", "fortress"}),
+        (5000.0, 500.0, {"town", "fortress", "village"}),
+        (5000.0, 4501.0, {"town", "fortress"}),
+        (-599.0, -1000.0, {"town", "village"}),  # a dropped fortress drops no village
+        (-600.0, -1000.0, {"town", "fortress"}),
+    ],
+)
+def test_places_too_near_the_town_or_fortress_are_dropped(monkeypatch, fortress, village, left):
+    geo = _geography(sized("flat", 64_000.0))
+    # Sites stand off the middle of their boxes, so a box is no proof that a site is near.
+    at = {"town": 0.0, "fortress": fortress, "village": village}
+    points = {name: np.array([12_000.0 + x, 12_000.0]) for name, x in at.items()}
+    monkeypatch.setattr(
+        settlements, "_box_centre", lambda geo, kind, *_: points[kind.name] + (300.0, 0.0)
+    )
+    monkeypatch.setattr(
+        settlements,
+        "_best_site",
+        lambda geo, kind, tile, major, *_: settlements.Settlement(
+            kind, "", major, points[kind.name], 0.0, 0.0, False, 128.0
+        ),
+    )
+    sites = Sites(geo)
+    tiles = {"town": (0, 1, 1), "fortress": (0, 1, 1), "village": (0, 6, 6)}
+    assert {name for name, tile in tiles.items() if sites.at(KINDS[name], tile)} == left
+
+
+def test_fortresses_seek_high_ground(towns):
+    level = replace(FORTRESS, weights={**FORTRESS.weights, "prominence": 0.0})
+    gain = []
+    for geo, tile, _ in towns.values():
+        high, low = (site_of(geo, kind, tile).point[None] for kind in (FORTRESS, level))
+        above = [
+            settlements._ground(geo, p)[0][0] - settlements._surroundings(geo, p).mean()
+            for p in (high, low)
+        ]
+        gain.append(above[0] - above[1])
+    assert min(gain) >= 0 and max(gain) > 0
+
+
+@pytest.mark.parametrize("kind", TOWNS)
+def test_a_region_lists_what_its_pixels_touch(tmp_path, towns, crowded, kind):
+    geo, (face, _, _), _ = towns[kind]
+    world = geo.base.world
+    sites, own_face = Sites(geo), geo.lattice.faces[face]
+    every = [
+        site
+        for own in crowded.values()
+        for i in range(own.split)
+        for j in range(own.split)
+        if (site := sites.at(own, (face, i, j)))
+    ]
+    village = next(site for site in every if site.kind.name == "village")
+    # A village with its box inside or cut by the region, and one of which only a rim shows.
+    regions = [
+        around(world, village, *size, dx=dx)
+        for size, dx in (((330, 300), 0), ((60, 50), 128), ((40, 30), 145))
+    ]
+    listed, same = [], {}
+    for region in regions:
+        directory = export(tmp_path / "w", world, region)
+        points = np.concatenate(
+            [part for _, part in settlements._region_points(world, geo.base, region)]
+        )
+        touching = {
+            site.settlement_id
+            for site in every
+            if (settlements._gap_m(geo.base, points, site.point) <= site.kind.radius_m).any()
+        }
+        text = (directory / "settlements.json").read_bytes()
+        found = [r for r in json.loads(text)["settlements"] if f":{own_face}:" in r["id"]]
+        assert [record["id"] for record in found] == sorted(touching)
+        for record in found:  # the same in every region, apart from what is read off its pixels
+            own = {k: v for k, v in record.items() if k not in ("x", "y", "ground_m")}
+            assert same.setdefault(record["id"], own) == own
+        listed.append(touching)
+        mask = read_png(directory / "settlements.png")[0]
+        assert set(np.unique(mask)) <= {0} | {
+            settlements.LEGEND[name.split(":")[0]] for name in touching
+        }
+    assert village.settlement_id in listed[0] and listed[0] != listed[2]
+
+
+def test_the_water_of_the_region_is_reused_and_changes_nothing(towns, monkeypatch):
+    geo, tile, _ = towns["flat"]
+    columns, rows = geo.base.mesh.layout.columns, geo.base.mesh.layout.rows
+    whole = WaterWindow("flat", 0.0, 0.0, float(columns), float(rows))
+    known = query_water(geo.base, (whole,), geo.cells)
+    apart = {name: repr(site_of(geo, kind, tile)) for name, kind in KINDS.items()}
+    part = query_water(geo.base, (replace(whole, x_max=0.5, y_max=0.5),), geo.cells)
+    queries = []
+    monkeypatch.setattr(
+        settlements,
+        "query_water",
+        lambda *args: queries.append(args) or query_water(*args),
+    )
+    for water, asked in ((known, 0), (part, 3)):
+        queries.clear()
+        for name, kind in KINDS.items():
+            centre = settlements._box_centre(geo, kind, tile, True)
+            site = settlements._best_site(geo, kind, tile, True, centre, water)
+            assert repr(site) == apart[name]
+        assert len(queries) == asked
+
+
+@pytest.mark.parametrize("kind", TOWNS)
+def test_villages_and_fortresses_change_no_town(tmp_path, towns, crowded, kind, monkeypatch):
+    world, town = TOWNS[kind], towns[kind][2]
+    region = around(world, town, width=340, height=330)
+    names = ("settlements.png", "settlements-preview.png")
+
+    def shown(path, kinds):
+        monkeypatch.setattr(settlements, "KINDS", kinds)
+        directory = export(tmp_path / path, world, region)
+        return records(directory), *(read_png(directory / name)[0] for name in names)
+
+    (listed, mask, preview), *others = (
+        shown("alone", only(TOWN)),
+        shown("both", only(TOWN, crowded["fortress"])),
+        shown("all", crowded),
+    )
+    assert len(listed) == 1 and (mask == 2).any()
+    for other in others:
+        assert other[0] == listed and np.array_equal(other[1] == 2, mask == 2)
+        assert np.array_equal(other[2][mask == 2], preview[mask == 2])
+
+
+def test_the_three_kinds_look_different():
+    for name in ("colour", "outline", "radius_m"):
+        assert len({getattr(kind, name) for kind in KINDS.values()}) == 3
 
 
 def test_no_box_is_searched_in_the_middle_of_a_lake():
@@ -279,7 +468,7 @@ def test_no_box_is_searched_in_the_middle_of_a_lake():
     points = np.stack((x, y), axis=1)
     carrier = geo.base.displacement.carrier(x, y)
     lake = geo.fresh._lakes.contain(carrier)
-    fits, _, _ = settlements._coarse(geo, points, np.zeros(len(points), dtype=bool), 512.0)
+    fits, _, _ = settlements._coarse(geo, TOWN, points, np.zeros(len(points), dtype=bool), 512.0)
     assert lake.any() and fits.any() and not (fits & lake).any()
 
 
@@ -317,7 +506,7 @@ def test_overlapping_regions_agree_in_either_order(tmp_path, towns, kind):
     for name in set(whole) - {"x", "y", "ground_m"}:
         assert whole[name] == part[name], name
     masks = [read_png(d / "settlements.png")[0] for d in first]
-    assert masks[1].any() and np.array_equal(masks[0][dy:, dx:], masks[1][:-dy, :-dx])
+    assert (masks[1] == 2).any() and np.array_equal(masks[0][dy:, dx:], masks[1][:-dy, :-dx])
     if kind == "sphere":  # a grid of another anchor shows the same town
         turned = Region(-40, -30, 80, 60, town.first + 3, town.second - 2)
         (other,) = records(export(tmp_path / "a", world, turned))
@@ -328,7 +517,10 @@ def test_a_town_beside_the_wrap_join_shows_on_both_sides(tmp_path, towns, monkey
     geo, tile, town = towns["wrap"]
     world = geo.base.world
     moved = replace(town, first=50.0, point=np.array([50.0, town.second]))
-    monkeypatch.setattr(settlements, "town_of", lambda geo, tile, major: moved)
+    monkeypatch.setattr(
+        settlements, "_box_centre", lambda geo, kind, *_: moved.point if kind is TOWN else None
+    )
+    monkeypatch.setattr(settlements, "_best_site", lambda *args: moved)
     y = min(max(math.floor(town.second) - 64, 0), int(world.height_m) - 128)
     (east,) = records(export(tmp_path / "w", world, Region(4004 - 100, y, 200, 128)))
     (west,) = records(export(tmp_path / "w", world, Region(0, y, 100, 128)))
@@ -378,13 +570,12 @@ def test_records_and_mask_describe_the_exported_ground(tmp_path, towns, kind):
     x, y = record["x"], record["y"]
     assert record["ground_m"] == pytest.approx(height[y, x] / 65535 * world.height_range_m)
     mask, water = (read_png(directory / name)[0] for name in ("settlements.png", "water.png"))
-    assert water[y, x] == 0 and set(np.unique(mask)) == {0, 2}
-    assert not mask[water != 0].any()
+    assert water[y, x] == 0 and not mask[water != 0].any()
     rows, columns = np.indices(mask.shape)
     distance = np.hypot(rows - y, columns - x)
-    assert distance.max() > TOWN_RADIUS_M - 25  # the corners reach the edge of the disc
-    assert not mask[distance > TOWN_RADIUS_M + 2].any()
-    assert (mask[distance < TOWN_RADIUS_M - 2] == 2).mean() > 0.5
+    assert distance.max() > TOWN.radius_m - 25  # the corners reach the edge of the disc
+    assert not (mask[distance > TOWN.radius_m + 2] == 2).any()
+    assert (mask[distance < TOWN.radius_m - 2] == 2).mean() > 0.5
     nearest = distance[water > 1].min()  # to the middle of a wet pixel
     assert nearest > settlements.WATER_CLEARANCE_M
     assert record["fresh_water_m"] == pytest.approx(nearest, abs=2.5)
