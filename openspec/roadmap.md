@@ -1,10 +1,10 @@
 # World generation roadmap and recovered decisions
 
 This is a planning index, not evidence that pending features are implemented. Current main specs
-cover seeded terrain, standalone surface water, world geography, regional materialization,
-interactive CLI, generated output documentation and release management. Every named pending change has proposal, specs, design
-and tasks; implementation requires a separate apply request. Globally consistent water now has
-all implementation tasks complete: the definition, global backbone, canonical refinement, terrain conditioning, believable relief, natural water shapes, the major-water overview and the regional water export. It awaits owner acceptance. Each tasks section is one PR.
+cover seeded terrain, standalone surface water, world geography, regional materialization, biomes,
+settlements, the globe preview, interactive CLI, generated output documentation and release management.
+All tasks of the three open changes are complete; each awaits owner acceptance of its maps, then spec
+synchronization and archive. Each tasks section is one PR.
 
 ## Sources and confidence
 
@@ -44,13 +44,8 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | Change | Status | Next action |
 | --- | --- | --- |
 | [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 30/30 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
-| biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
-| climate-bands | ✅ 4/4 tasks; 0 slices remaining | Owner acceptance, then synchronize and archive |
-| globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |
-| settlement-generation | ✅ 7/7 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
 | roads-and-bridges | ✅ 7/7 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
 | border-generation | ✅ 5/5 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
-| grassland-kinds | ✅ 2/2 tasks; 0 slices remaining | Owner accepts the plan and the maps; then synchronize the spec and archive after climate-bands |
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived
 as completed work. Geography selection and terrain contract changes have one owner. Island
@@ -72,10 +67,8 @@ remains the legacy command default for compatibility, not the mandatory shape of
 Each numbered tasks section remains one implementation PR. Do not start the next section before
 its PR is open. This planning revision does not mark any implementation task complete.
 
-Next deliver biome-generation slice by slice, and accept, synchronize and archive
-globally-consistent-water. Then reconcile settlements, roads/bridges and borders in the binding
-stage order. Existing downstream plans remain useful for the single-map pipeline; they
-are not contracts for cross-region continuity and need reconciliation before world-linked use.
+Next accept, synchronize and archive globally-consistent-water, roads-and-bridges and
+border-generation, in this order.
 Do not run edge-seeded local water on arbitrary exported regions as if their edges were oceans.
 
 Unsigned samples remain heights above the encoded minimum. With the saved sea datum,
