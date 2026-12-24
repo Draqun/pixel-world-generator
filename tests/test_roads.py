@@ -563,6 +563,9 @@ def test_what_is_led_over_a_wrap_join_lies_inside_the_world():
     width = WORLDS["wrap"].width_m
     placed = net._water._placed(np.array([[-5.0, 1], [30, 2]]), np.array([width - 10, 7000]))
     assert np.allclose(placed, [[width - 15, 7001], [20, 7002]])
+    # And its water is asked for near the join, not all round the world.
+    (window,) = net._water._windows(placed)
+    assert (window.x_max - window.x_min) / net._base.mesh.layout.columns < 0.05
 
 
 def test_a_bridge_takes_a_narrow_place_near_by(monkeypatch):

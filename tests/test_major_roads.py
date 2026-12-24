@@ -13,7 +13,12 @@ from pixel_world.major_roads import _links, _moves, _pixels_of, _spread, major_l
 from pixel_world.png import read_png
 from pixel_world.settlements import TOWN, Sites, _geography, major_tiles
 from pixel_world.world import HydrologyDefinition, WorldDefinition
-from pixel_world.writer import _water_overview, load_project, project_major_roads
+from pixel_world.writer import (
+    _water_overview,
+    load_project,
+    project_major_roads,
+    write_coverage,
+)
 from test_settlements import sized
 
 
@@ -172,6 +177,8 @@ def test_overview_export(tmp_path, box_nodes) -> None:
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(ValueError, match="stored major roads .* delete major-roads/ and its entry"):
         project_major_roads(project, world)
+    with pytest.raises(ValueError, match="delete major-roads/ and its entry"):  # any other export
+        write_coverage(project, load_project(project))
     # What the message says repairs it.
     path.unlink()
     path.parent.rmdir()
