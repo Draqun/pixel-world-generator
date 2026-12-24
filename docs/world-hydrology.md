@@ -90,9 +90,12 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   3 m of a line is 310 to 470 m long in half of the 2 km windows sampled in 256 km, 4,000 km and
   Earth-sized worlds, and 670 m at most (360 to 515 m and 920 m in 0.25.0). Rivers under 4 m wide turn
   by more than 70 degrees once in 30 to 100 km, where no curve fitted (once in 4 to 9 km in 0.25.0).
-- Curved rivers cost about a quarter of the new lakes: 546 instead of 715 in 108 such windows (seeds 42,
-  7 and 1). A new lake needs a river inside its own patch to drain into. A straight river ran along the
-  border of two patches and served both; a curve lies in one of them.
+- There are about as many new lakes as before rivers became curves in 0.37.0: 166, 355 and 299 in 72
+  random windows of 2 km on flat worlds of 64, 256 and 4,000 km (seeds 1 to 6), against 157, 368 and 269
+  in 0.36.0. The 3 m rule for lakes without a stream holds the number there (see
+  [refinement](#canonical-refinement-and-shared-geometry)). Without it seeds 1 to 3 would have 110, 314 and
+  412 lakes instead of 90, 192 and 163. Earth-sized worlds still have fewer: 132 in 36 windows (seeds
+  42, 7 and 1), against 190 in 0.36.0 and 127 in 0.37.0.
 - New small lakes are fairly round, and some have a long, almost straight side.
 - A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
   a backbone lake is a pit about 1 m in radius.
@@ -602,7 +605,9 @@ It lists the features whose footprint, channel or dry connection meets the regio
   overview: for a lake the area of its saved outline, not of the drawn, displaced one).
   Lakes add `outlet_id` and `drainage_area_m2`, which is null for a fine lake whose outlet is
   below the river threshold;
-- `dry_connection`: a lake outlet below `min_river_area_m2`. It is not water;
+- `dry_connection`: a lake outlet below `min_river_area_m2`. It is not water. It ends at the water it
+  meets, or at the edge of the lake's patch if it meets none there. `downstream_ids` then names water
+  further down, which the `line` does not touch;
 - `clipped`: the line or a listed ring leaves the region, or some of its polygons lie outside;
 - `upstream_ids`, `downstream_ids` and `outside_region_ids`, the referenced IDs not listed here.
   Backbone tributaries are always named. Finer ones are named where they are listed, because
@@ -711,7 +716,8 @@ acyclic graph to the prescribed parent outlet. No upstream fine patch is evaluat
 Parent-keyed routing uses the existing coordinate terrain as a suitability field. Published
 river geometry, widths and profiles remain immutable. A new channel follows child centres and
 transport ports, then becomes a curve through the same ports: an arc at every turn, a random swing
-where it would run straight through a child. It stops at the first physical receiver. If no curve
+where it would run straight through a child, drawn from the
+`world.water.courses:<channel-id>` stream. It stops at the first physical receiver. If no curve
 passes the checks below, the straight line is used. Finer patches inherit the curve, so their rivers
 join it and their lakes avoid it. A candidate is excluded
 if that contact would create a lower sink than the containing child's prescribed outlet; it
@@ -730,7 +736,9 @@ priority growth over the child grid: carriers still choose the exit of their own
 would cut a child off, and each surface lies between the one downstream and the lowest inlet or
 carrier level upstream. That tree exists for every parent whose ports lie on it and whose areas add
 up, so water never rises and an inlet at or above the parent outlet never ends below its child's
-outlet. The price is that the child budgets may cross a drawn river at a level below it; the river's
+outlet. It is rare, and more frequent the more rivers there are: 9, 21 and 35 of
+1,610 patches in 36 windows of 1 km on flat worlds of 256 km (seeds 1 to 3) with a `min_river_area_m2` of
+1, 0.1 and 0.01 km². The price is that the child budgets may cross a drawn river at a level below it; the river's
 geometry, width and profile do not change.
 
 New channel geometry records the prescribed datum at every transport point it crosses,
@@ -750,7 +758,14 @@ the same port, so patches still agree without knowing each other.
 
 New tributaries use the same physical-area thresholds and width rule as the backbone. New
 lakes belong to a common canonical parent, share one surface and retain a physical spill path,
-even when its river symbol is below threshold. Coarse lakes gain explicit outlet descriptors
+even when its river symbol is below threshold. That path must end at drawn water in the lake's patch,
+with one exception. A lake whose outlet is below `min_river_area_m2` and which is at least 3 m deep
+may drain past its patch: the path then ends at the patch outlet. Such a lake lives on groundwater, and
+a shallower basin without a stream is taken as dry. The depth is that of the lowest sampled ground
+below the lake level. The receiver is the water the patch's outlet leads to: every cell records the
+drawn water at its own outlet, or else what the next cell downstream records. A finer river in between
+can be unknown to it, so the receiver may lie further down the same way than the first river met.
+Coarse lakes gain explicit outlet descriptors
 without changing their original records. New lake outlines reserve a dry bank of 1/16 of a
 child span along their outer boundary, avoiding unrelated transport ports; their thresholds use the
 area of the final outline. A patch that already touches a lake gets no new one, because only slivers
@@ -832,7 +847,8 @@ The coarse heights use the `world.geography` stream for landform envelopes and t
 `world.water.smoothing`, one vector per lattice vertex; topology consumes no random numbers.
 Drawing from the independent `world.water.refinement` or `world.water.basins`
 namespaces cannot change the backbone. Refinement uses
-`world.water.refinement:<canonical-parent-id>` rather than query order. No global
+`world.water.refinement:<canonical-parent-id>` rather than query order, and the curve of a new channel
+`world.water.courses:<channel-id>`. No global
 random state or unordered traversal decides results.
 
 Preflight arithmetic caps backbone cells and supporting geometry vertices at 1,048,576 each before mesh allocation.

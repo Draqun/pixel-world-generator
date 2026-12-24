@@ -177,6 +177,32 @@ def test_retained_small_lake_is_owned_once_by_its_parent_patch():
         assert lake.area_m2 >= base.settings.min_lake_area_m2
 
 
+def test_a_deep_lake_with_a_dry_outlet_drains_past_its_patch():
+    base = backbone(min_river_area_m2=1e12)
+    root = fine.root_cells(base)[0]
+    outlet = replace(root.outlet, area_m2=root.local_area_m2)
+    parent = replace(root, outlet=outlet, incoming=(), inherited=(), footprints=(), anchor=None)
+    ground = np.full(16, outlet.surface_m + 30)
+    ground[[5, 6]] = outlet.surface_m - fine.DEEP_LAKE_M
+    (lake,) = fine.refine_patch(base, parent, ground).features
+    assert lake.kind == "lake" and lake.downstream_ids == (parent.destination_id,)
+    assert lake.outlet_geometry[-1] == fine._world_position(base, outlet.position)
+    ground[[5, 6]] += 0.1
+    assert not fine.refine_patch(base, parent, ground).features
+
+
+def test_a_cell_names_the_water_of_the_cell_downstream():
+    base = backbone(min_river_area_m2=2.5e6, **NO_LAKES)
+    parent = next(p for p in fine.root_cells(base) if p.anchor is not None)
+    patch = fine.refine_patch(base, parent, np.full(16, parent.surface_m + 20))
+    above = [
+        (child.destination_id, patch.children[j].anchor.feature_id)
+        for child, j in zip(patch.children, patch.targets, strict=True)
+        if j >= 0 and child.anchor is None and patch.children[j].anchor is not None
+    ]
+    assert above and all(named == river for named, river in above)
+
+
 NO_LAKES = {"min_lake_area_m2": 1e9, "major_lake_area_m2": 1e9}
 
 

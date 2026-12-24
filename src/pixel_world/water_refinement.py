@@ -659,6 +659,7 @@ def _channel_preserves_inlets(
     return True
 
 
+DEEP_LAKE_M = 3.0  # a basin this deep holds its water without a stream in its patch
 MIN_HALF_M = 0.75  # in the world; above half a pixel diagonal, so a course wets an unbroken line
 _REACH_STRETCH = 8.0  # carrier metres per real metre around an anchor, at most
 # The stretch is measured at the anchor itself and changes close to it: by 1.118 at most in tests.
@@ -984,12 +985,16 @@ def _route_channel(
     receivers: tuple,
     shapes: tuple,
     spill_start: FlowPort | None = None,
+    beyond: str | None = None,
 ) -> RefinedFeature | None:
     """Trace one new channel as a curve, or straight if no curve fits, or not at all.
 
-    A straight line turns around an overview anchor on its way.
+    A straight line turns around an overview anchor on its way. `beyond` is the water that receives
+    a channel which leaves the patch without a meeting; without it there is no such channel.
     """
-    trace = partial(_trace_channel, base, patch, source, feature_id, receivers, shapes, spill_start)
+    trace = partial(
+        _trace_channel, base, patch, source, feature_id, receivers, shapes, spill_start, beyond
+    )
     straight = trace() or trace(detour=True)
     if straight is None:
         return None
@@ -1004,6 +1009,7 @@ def _trace_channel(
     receivers: tuple,
     shapes: tuple,
     spill_start: FlowPort | None,
+    beyond: str | None,
     *,
     detour: bool = False,
     swing: int | None = None,
@@ -1144,14 +1150,14 @@ def _trace_channel(
         )
         return finished(feature, selected)
     # A terminal basin can be a point rather than a positive-depth lake.
-    terminal = next((f for f in parent.inherited if f.kind == "terminal-basin"), None)
+    terminal = next((f.feature_id for f in parent.inherited if f.kind == "terminal-basin"), beyond)
     if terminal is not None and ports[-1].port_id == parent.outlet.port_id:
         feature = RefinedFeature(
             feature_id,
             "river",
             tuple("port:" + p.port_id for p in ports),
             tuple(_world_position(base, p.position) for p in ports),
-            (terminal.feature_id,),
+            (terminal,),
             tuple(levels),
             area,
             width,
@@ -1254,6 +1260,8 @@ def _local_features(
             connection = None
             if lake is not None:
                 shape, area, shore, outline = lake
+                dry = patch.accumulation_m2[source] < base.settings.min_river_area_m2
+                deep = shape.surface_m - patch.ground_m[list(group)].min() >= DEEP_LAKE_M
                 connection = _route_channel(
                     base,
                     patch,
@@ -1262,6 +1270,7 @@ def _local_features(
                     receivers,
                     (*parent.footprints, *footprints),
                     spill_start=shore,
+                    beyond=parent.destination_id if dry and deep else None,
                 )
             if connection is not None:
                 footprints.append(shape)
@@ -1955,13 +1964,43 @@ def refine_patch(
                 anchor=own,
                 inherited=inherited,
                 footprints=shapes,
-                destination_id=own.feature_id if own is not None else parent.destination_id,
             )
         )
+    # What a cell's water reaches: the water at its outlet, else what the next cell's reaches.
+    for i in order:
+        j = targets[i]
+        own = children[i].anchor
+        reached = own.feature_id if own is not None else _water_at_outlet(base, children[i])
+        if reached is None:
+            reached = children[j].destination_id if j >= 0 else parent.destination_id
+        children[i] = replace(children[i], destination_id=reached)
     count = sum(_vertex_count(f) for f in features) + sum(len(p.vertices) for p in footprints)
     if count > LIMITS["geometry_vertices"]:
         raise ValueError("refinement geometry exceeds vertex budget")
     return replace(patch, children=tuple(children), features=features, footprints=footprints)
+
+
+def _water_at_outlet(base: WorldBackbone, cell: CellState) -> str | None:
+    """The drawn water that a cell's outlet lies in, the largest river if several meet there."""
+    x0, y0, x1, y1 = cell.address.bounds
+    u, v = _native(base, cell.address, cell.outlet)
+    point = ((u - x0) / (x1 - x0), (v - y0) / (y1 - y0))
+    rivers = []
+    for feature in cell.inherited:
+        if feature.kind in ("river", "world-outlet"):
+            path = _feature_native(base, cell.address, feature)
+            if any(
+                a and b and _intersection(a, b, point, point)
+                for a, b in zip(path[:-1], path[1:], strict=True)
+            ):
+                rivers.append((feature.area_m2, feature.feature_id))
+    if rivers:
+        return max(rivers)[1]
+    for shape in cell.footprints:
+        ring = _project(base, cell.address, shape.vertices, directions=True)
+        if ring and _contains(ring, point, convex=not shape.parts):
+            return shape.feature_id
+    return None
 
 
 def _child_addresses(parent: CellAddress) -> tuple[CellAddress, ...]:
