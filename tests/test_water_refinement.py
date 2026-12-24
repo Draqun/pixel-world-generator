@@ -99,6 +99,23 @@ def test_refinement_does_not_change_parent_geometry_or_depend_on_query_order():
     assert canonical_json(base.to_dict()) == before
 
 
+@pytest.mark.parametrize("options", [{}, {"boundary": "wrap_x"}, {"geometry": "sphere"}])
+def test_terrain_of_patches_is_the_same_in_any_batch(options, monkeypatch):
+    base = backbone(world(**options), min_river_area_m2=1)
+    cells = [cell.address for cell in fine.root_cells(base)[::7]]
+    cells += fine._child_addresses(cells[0])[:4]  # another level in the same batch
+    together = fine._patch_ground(base, cells)
+    assert [part.shape for part in together] == [(len(cells), 16), (len(cells), len(fine._PAIRS))]
+    alone = zip(*(fine._patch_ground(base, [cell]) for cell in cells), strict=True)
+    for part, rows in zip(together, alone, strict=True):
+        assert np.array_equal(part, np.concatenate(rows))
+    face = cells[0].face
+    window = (fine.WaterWindow(face, 0.9, 0.9, 1.1, 1.1),)
+    whole = fine.query_water(base, window)
+    monkeypatch.setattr(fine, "GROUND_BATCH", 3)
+    assert fine.query_water(base, window) == whole
+
+
 def test_children_reach_saved_finest_scale_without_evaluating_upstream_patches():
     base = backbone()
     parent = fine.root_cells(base)[5]
@@ -318,7 +335,8 @@ def test_query_work_limits_fail_before_refinement_and_do_not_expand_upstream(mon
     def forbidden(*args, **kwargs):
         pytest.fail("patch evaluated before work preflight")
 
-    monkeypatch.setattr(fine, "refine_cell", forbidden)
+    monkeypatch.setattr(fine, "refine_patch", forbidden)
+    monkeypatch.setattr(fine, "_patch_ground", forbidden)
     monkeypatch.setitem(water.LIMITS, "refinement_patches", 1)
     with pytest.raises(ValueError, match="patch.*budget"):
         fine.query_water(base, (fine.WaterWindow("flat", 0.0, 0.0, 4.0, 4.0),))
@@ -375,6 +393,7 @@ def test_invalid_depth_model_and_geometry_fail_before_sampling(monkeypatch):
         pytest.fail("terrain sampled before validation")
 
     monkeypatch.setattr(fine, "_children_geometry", forbidden)
+    monkeypatch.setattr(fine, "_patch_ground", forbidden)
     for invalid in (
         replace(parent, address=fine.CellAddress("flat", base.mesh.layout.depth, 0, 0)),
         replace(parent, model_id="other-model"),

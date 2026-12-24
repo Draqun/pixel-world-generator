@@ -7,6 +7,7 @@ reads a season.
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
@@ -36,7 +37,7 @@ from pixel_world.biomes import (
 )
 from pixel_world.conditioning import _directions, _unit, water_model
 from pixel_world.displacement import _FRAMES
-from pixel_world.overview import ROW_BATCH
+from pixel_world.overview import ROW_BATCH, world_to_overview
 from pixel_world.region_water import _segments, region_water_preview
 from pixel_world.regional import Region, _positions, _terrain_field, carrier_windows
 from pixel_world.seeds import step_rng
@@ -153,6 +154,9 @@ VILLAGE = Kind(
     outline=(140, 90, 0),
 )
 KINDS = {kind.name: kind for kind in (TOWN, FORTRESS, VILLAGE)}
+# Of the overview's preview, in its pixels: radius and colour, from the rim inwards.
+# The dot comes last, so towns that crowd can still be counted.
+MARKER = ((4.0, (40, 0, 0)), (3.2, (255, 255, 255)), (2.3, (214, 30, 30)), (0.0, (255, 255, 255)))
 
 
 def check_region_settlements(world: WorldDefinition, settlements: bool) -> None:
@@ -752,42 +756,136 @@ def region_settlements(
             continue
         x, y = _pixel(world, region, site)
         inside = 0 <= x < region.width and 0 <= y < region.height
-        names = ("lon", "lat") if world.geometry == "sphere" else ("x_m", "y_m")
         ground = None
         if inside:
             ground = world.height_min_m + float(pixels[y, x]) / 65535 * world.height_range_m
-        records.append(
-            {
-                "id": site.settlement_id,
-                "kind": site.kind.name,
-                "major": site.major,
-                "world": dict(zip(names, (site.first, site.second), strict=True)),
-                "x": x,
-                "y": y,
-                "radius_m": site.kind.radius_m,
-                "ground_m": ground,
-                "coast": site.coast,
-                "fresh_water_m": site.fresh_water_m,
-            }
-        )
+        records.append(_record(world, site, x, y, ground))
     return records, mask, preview
+
+
+def major_towns(
+    world: WorldDefinition, progress: Callable[[int, int], None] | None = None
+) -> list[Settlement]:
+    """The town of every major tile that has a fitting site, sorted by ID.
+
+    `progress` is told how many of the major tiles are done, first none of them.
+    """
+    geo = _geography(world)
+    lattice, size = geo.lattice, geo.lattice.block
+    blocks = [
+        (face, column, row)
+        for face in range(len(lattice.faces))
+        for column in range(0, lattice.columns, size)
+        for row in range(0, lattice.rows, size)
+    ]
+    tiles = [tile for block in blocks if (tile := major_tile(geo, block)) is not None]
+    sites, towns = Sites(geo), []
+    for done, tile in enumerate(tiles):
+        if progress:
+            progress(done, len(tiles))
+        towns.append(sites.at(TOWN, tile))
+    if progress:
+        progress(len(tiles), len(tiles))
+    return sorted((town for town in towns if town), key=lambda town: town.settlement_id)
+
+
+def _overview_pixel(world: WorldDefinition, town: Settlement, shape: tuple) -> tuple[int, int]:
+    x, y = world_to_overview(world, town.first, town.second)
+    return min(int(x), shape[1] - 1), min(int(y), shape[0] - 1)
+
+
+def overview_settlement_preview(
+    world: WorldDefinition, image: NDArray[np.uint8], towns: list[Settlement]
+) -> NDArray[np.uint8]:
+    """A map with a marker on every town; where markers meet, each keeps its dot."""
+    image = image.copy()
+    places = [_overview_pixel(world, town, image.shape) for town in towns]
+    wraps = world.geometry == "sphere" or world.boundary == "wrap_x"
+    down, right = np.mgrid[-4:5, -4:5]
+    for reach, colour in MARKER:
+        disc = np.hypot(down, right) <= reach
+        for x, y in places:
+            rows, columns = y + down[disc], x + right[disc]
+            if wraps:
+                columns = columns % image.shape[1]
+            shown = (rows >= 0) & (rows < image.shape[0])
+            shown &= (columns >= 0) & (columns < image.shape[1])
+            image[rows[shown], columns[shown]] = colour
+    return image
+
+
+def _record(
+    world: WorldDefinition, site: Settlement, x: int, y: int, ground_m: float | None
+) -> dict:
+    names = ("lon", "lat") if world.geometry == "sphere" else ("x_m", "y_m")
+    return {
+        "id": site.settlement_id,
+        "kind": site.kind.name,
+        "major": site.major,
+        "world": dict(zip(names, (site.first, site.second), strict=True)),
+        "x": x,
+        "y": y,
+        "radius_m": site.kind.radius_m,
+        "ground_m": ground_m,
+        "coast": site.coast,
+        "fresh_water_m": site.fresh_water_m,
+    }
+
+
+def _document(world: WorldDefinition, name: str, grid: dict, records: list[dict]) -> dict:
+    return {
+        "format": name,
+        "world_id": world.world_id,
+        "seed": world.seed,
+        "generator_version": world.generator_version,
+        "grid": grid,
+        "settlements": records,
+    }
+
+
+def overview_settlement_document(
+    world: WorldDefinition, shape: tuple[int, int], towns: list[Settlement]
+) -> dict:
+    """The settlements.json payload of the overview; a sample there is not a town's ground."""
+    records = [_record(world, town, *_overview_pixel(world, town, shape), None) for town in towns]
+    grid = {"rows": shape[0], "columns": shape[1]}
+    return _document(world, "overview-settlements-v1", grid, records)
+
+
+def overview_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
+    """Add the major towns and the constants behind them to the metadata of an overview export."""
+    return _with_settlements(
+        world,
+        metadata,
+        (TOWN,),
+        {"records": RECORDS_LAYER, "listed": "the towns of major tiles only"},
+    )
 
 
 def region_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
     """Add the settlements and the constants behind them to the metadata of a region export."""
+    layer = {
+        "layer": MASK_LAYER,
+        "records": RECORDS_LAYER,
+        "legend": LEGEND,
+        "mask": (
+            "uint8; pixels within radius_m of a centre that are dry and whose natural slope "
+            "over one metre is within the limit of the kind"
+        ),
+    }
+    return _with_settlements(world, metadata, tuple(KINDS.values()), layer)
+
+
+def _with_settlements(
+    world: WorldDefinition, metadata: dict, kinds: tuple[Kind, ...], outputs: dict
+) -> dict:
     lattice = town_lattice(world)
     omitted = [layer for layer in metadata["omitted_layers"] if layer != "settlements"]
     return metadata | {
         "omitted_layers": omitted,
-        "settlements": {
-            "layer": MASK_LAYER,
-            "records": RECORDS_LAYER,
-            "legend": LEGEND,
-            "kinds_placed": list(KINDS),
-            "mask": (
-                "uint8; pixels within radius_m of a centre that are dry and whose natural slope "
-                "over one metre is within the limit of the kind"
-            ),
+        "settlements": outputs
+        | {
+            "kinds_placed": [kind.name for kind in kinds],
             "unsettled_biome_ids": list(UNSETTLED_BIOMES),
             "lattice": {
                 "tile_m": TILE_M,
@@ -807,7 +905,7 @@ def region_settlement_metadata(world: WorldDefinition, metadata: dict) -> dict:
                 "coast_m": MAJOR_COAST_M,
                 "tie_break": MAJOR_TIE_BREAK,
             },
-            **{name: _kind_metadata(kind) for name, kind in KINDS.items()},
+            **{kind.name: _kind_metadata(kind) for kind in kinds},
         },
     }
 
@@ -844,12 +942,5 @@ def _kind_metadata(kind: Kind) -> dict:
 
 
 def region_settlement_document(world: WorldDefinition, region: Region, records: list[dict]) -> dict:
-    """The settlements.json payload."""
-    return {
-        "format": "regional-settlements-v1",
-        "world_id": world.world_id,
-        "seed": world.seed,
-        "generator_version": world.generator_version,
-        "grid": asdict(region),
-        "settlements": records,
-    }
+    """The settlements.json payload of a region."""
+    return _document(world, "regional-settlements-v1", asdict(region), records)

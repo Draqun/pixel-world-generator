@@ -252,6 +252,24 @@ def _shares(world: WorldDefinition, directory: Path) -> dict[str, float]:
     }
 
 
+def _major_towns(project: Path, world: WorldDefinition) -> tuple[Path, dict]:
+    """The settlement overview, and a region export that must hold its first town unchanged."""
+    result, measured = _command(project, "world-overview", "--settlements")
+    listed = json.loads((Path(result["directory"]) / "settlements.json").read_text())["settlements"]
+    names = ("lon", "lat") if world.geometry == "sphere" else ("x_m", "y_m")
+    region = _region(world, tuple(listed[0]["world"][name] for name in names))
+    args = ["--x", region.x_m, "--y", region.y_m, "--width", SIZE, "--height", SIZE]
+    if region.anchor_lon is not None:
+        args += ["--anchor-lon", repr(region.anchor_lon), "--anchor-lat", repr(region.anchor_lat)]
+    result, _ = _command(project, "region-export", *args, "--settlements")
+    directory = Path(result["directory"])
+    shown = json.loads((directory / "settlements.json").read_text())["settlements"]
+    own = ("x", "y", "ground_m")  # these belong to the export, not to the town
+    town = {key: value for key, value in listed[0].items() if key not in own}
+    assert town in [{k: v for k, v in record.items() if k not in own} for record in shown]
+    return directory, measured | {"towns": len(listed)}
+
+
 def main(out: Path) -> None:
     """Write three new reference projects with overviews, detailed crops, guide and timings."""
     out.mkdir(parents=True)
@@ -309,8 +327,22 @@ def main(out: Path) -> None:
                 same += ["biome.png", "biome-preview.png"]
             for raster in same:
                 assert (made / raster).read_bytes() == (directory / raster).read_bytes()
+        towns, measured = _major_towns(project, world)
+        measurements.append({"project": name, "view": "overview-settlements"} | measured)
+        print(f"{name} overview-settlements: {measured}", flush=True)
+        path = f"{name}/overview-settlements"
+        rows.append(
+            f"| overview-settlements | [settlements-preview.png]({path}/settlements-preview.png) | "
+            f"[README]({path}/README.md) |"
+        )
+        path = towns.relative_to(out).as_posix()
+        rows.append(
+            f"| one of its {measured['towns']} towns | "
+            f"[settlements-preview.png]({path}/settlements-preview.png) | "
+            f"[README]({path}/README.md) |"
+        )
         plain = read_png(project / "overview/heightmap.png")[0]
-        for other in ("overview-major", "overview-biomes-spring"):
+        for other in ("overview-major", "overview-biomes-spring", "overview-settlements"):
             assert np.array_equal(plain, read_png(project / other / "heightmap.png")[0])
         for kind, (region, work) in crops.items():
             directory, measured = _export(project, world, region)
@@ -333,7 +365,7 @@ def main(out: Path) -> None:
                 f"| {kind} biomes | [biome-preview.png]({path}/biome-preview.png) | "
                 f"[README]({path}/README.md) |"
             )
-        assert len(load_project(project).coverage) == 3 + 2 * len(crops) + len(seasons)
+        assert len(load_project(project).coverage) == 5 + 2 * len(crops) + len(seasons)
         rows += ["", "Biomes, percent of the land of each view:", ""]
         names = list(BIOMES.values())[1:]  # without water
         rows += [f"| View | {' | '.join(names)} |", f"|{' --- |' * len(BIOMES)}"]
@@ -347,22 +379,24 @@ def main(out: Path) -> None:
         f"""# World water reference suite
 
 Bounded and wrapped flat worlds of 4000 x 4000 km and an Earth-sized sphere. Each has a
-terrain-only, a major-water and a biome overview (the sphere one per season) and {SIZE} x {SIZE} m
-detailed crops of a major river, a river mouth, a confluence and a small lake; the wrapped world
-adds the wrapped join, the sphere a cube-face seam and the river port closest to a pole. Crop
-previews shade each crop by its own relief. Each crop is also exported with --biomes.
+terrain-only, a major-water, a biome (the sphere one per season) and a settlement overview, a
+region around one of its major towns, and {SIZE} x {SIZE} m detailed crops of a major river, a
+river mouth, a confluence and a small lake; the wrapped world adds the wrapped join, the sphere
+a cube-face seam and the river port closest to a pole. Crop previews shade each crop by its own
+relief. Each crop is also exported with --biomes.
 
 {(chr(10) * 2).join(sections)}
 
 ## Checks and measurements
 
-The script asserts that all three overviews share their height samples, that every crop's terrain is
+The script asserts that all overviews share their height samples, that a region holds the same major
+town as the settlement overview, that every crop's terrain is
 the same with and without water, that its water equals two independently generated halves and
 that its water.json outlines match its water.png within the tolerance water.json states.
 [measurements.json](measurements.json) holds wall time, peak RSS of each export process, artifact
-bytes, evaluated refinement patches and geometry vertices. Times and memory depend on the machine
-and are not part of the deterministic outputs. The crops show what the model holds; whether it
-looks convincing needs visual judgment.
+bytes, evaluated refinement patches, geometry vertices and the number of major towns. Times and
+memory depend on the machine and are not part of the deterministic outputs. The crops show what the
+model holds; whether it looks convincing needs visual judgment.
 """,
         encoding="utf-8",
     )

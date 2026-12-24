@@ -333,6 +333,25 @@ Cost: nearly all of it is refining water for the boxes. A box too far from the r
 not searched, and one that lies in the region reuses the region's own water. What remains are the boxes
 across the edge of the region, at most a few whatever its size.
 
+## Settlement overview
+
+`make world-overview PROJECT=path ARGS="--settlements"`, or `write_settlement_overview(...)`,
+publishes `overview-settlements/` (coverage ID `overview-settlements`) with the town of every major
+tile that has a fitting site. It rewrites no other export.
+
+- A town is found by the code that regions use, from its own tile. A region around a listed position
+  therefore gives the same ID, position, `coast` and `fresh_water_m`, in either export order.
+- `x` and `y` are the overview pixel that holds the centre. `ground_m` is null: a sample may lie
+  kilometres from the town, even in the sea.
+- There is no mask, because a footprint is far smaller than a pixel. `settlements-preview.png` has the
+  size of `heightmap.png` and draws a marker of about 9 pixels on every town over the spring biome
+  preview. The white dot in its middle is the listed pixel. Dots are drawn last, so towns whose
+  markers overlap can still be counted. Markers go round the join of wrapped worlds and spheres.
+- At most one town per block bounds the list: 256 on a flat world, 96 on a sphere.
+
+Cost: one water query of a 1024 m box per town, one after another in one process. The command says how
+many tiles it will search before the first and reports about every tenth of them on standard error.
+
 ## Globe picture
 
 `make world-globe PROJECT=path ARGS="--biomes"` draws a saved overview of a spherical world as four

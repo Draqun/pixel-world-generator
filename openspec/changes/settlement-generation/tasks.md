@@ -23,8 +23,8 @@ Owner sees: a preview of a 4 km area with all three kinds.
 
 Owner sees: overview maps of a 256 km, a 4000 km and an Earth-sized world.
 
-- [ ] 3.1 Add `world-overview --settlements`; verify that every listed town equals the one in a region of the same place, both export orders and untouched existing files.
-- [ ] 3.2 Extend the reference target with settlement maps; report counts and times, tune constants only with the owner.
+- [x] 3.1 Add `world-overview --settlements`; verify that every listed town equals the one in a region of the same place, both export orders and untouched existing files.
+- [x] 3.2 Extend the reference target with settlement maps; report counts and times, tune constants only with the owner.
 
 ## Workflow follow-up
 

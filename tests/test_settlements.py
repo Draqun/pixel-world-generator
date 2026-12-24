@@ -1,4 +1,4 @@
-"""region-export --settlements: places on the world lattice, the same in every region."""
+"""--settlements: places on the world lattice, the same in every region and on the overview."""
 
 import json
 import math
@@ -7,10 +7,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from pixel_world import settlements
+from pixel_world import regional, settlements
 from pixel_world.biomes import DESERT, ROCK, TUNDRA
 from pixel_world.cli import main
 from pixel_world.conditioning import WaterConditioner
+from pixel_world.overview import generate_overview, world_to_overview
 from pixel_world.png import read_png
 from pixel_world.regional import Region
 from pixel_world.settlements import (
@@ -19,6 +20,7 @@ from pixel_world.settlements import (
     TOWN,
     UNSETTLED_BIOMES,
     VILLAGE,
+    Settlement,
     Sites,
     _geography,
     major_tile,
@@ -27,7 +29,7 @@ from pixel_world.settlements import (
 from pixel_world.water_refinement import WaterWindow, query_water
 from pixel_world.world import HydrologyDefinition, WorldDefinition
 from pixel_world.world_water import FACE_ORDER
-from pixel_world.writer import create_project, write_region
+from pixel_world.writer import create_project, write_region, write_settlement_overview
 from test_output_readmes import assert_file_table
 from test_regional import hashes
 from test_world_terrain_water import disabled, make
@@ -66,8 +68,25 @@ def site_of(geo, kind, tile, lucky=True):
     return None if centre is None else settlements._best_site(geo, kind, tile, lucky, centre)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def water_once():
+    """Refine the water of each place once: a query is pure, which its own tests prove."""
+    known = {}
+
+    def query(base, windows, cells=None):
+        key = base.world, windows
+        if key not in known:
+            known[key] = query_water(base, windows, cells)
+        return known[key]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settlements, "query_water", query)
+        patch.setattr(regional, "query_water", query)
+        yield known
+
+
 @pytest.fixture(scope="module")
-def towns():
+def towns(water_once):
     """A world's geography, tile and town for every kind of world."""
     found = {}
     for kind, world in TOWNS.items():
@@ -81,7 +100,15 @@ def towns():
     return found
 
 
-def around(world, town, width=280, height=260, dx=0, dy=0):
+def whole_water(geo):
+    """The refined water of the whole world, of which every box is a part."""
+    layout = geo.base.mesh.layout
+    size = float(layout.columns), float(layout.rows)
+    windows = tuple(WaterWindow(face, 0.0, 0.0, *size) for face in geo.lattice.faces)
+    return settlements.query_water(geo.base, windows, geo.cells)
+
+
+def around(world, town, width=160, height=140, dx=0, dy=0):
     """A region whose middle lies dx, dy metres from the town's centre."""
     x, y = dx - width // 2, dy - height // 2
     if world.geometry == "sphere":
@@ -219,14 +246,8 @@ def test_centres_are_dry_level_land_inside_their_tile(towns, kind):
 @pytest.mark.parametrize("kind", TOWNS)
 def test_a_wider_water_query_changes_nothing(towns, kind, monkeypatch):
     geo, tile, town = towns[kind]
-    layout = geo.base.mesh.layout
-    faces = FACE_ORDER if kind == "sphere" else ("flat",)
-    whole = tuple(
-        WaterWindow(face, 0.0, 0.0, float(layout.columns), float(layout.rows)) for face in faces
-    )
-    monkeypatch.setattr(
-        settlements, "query_water", lambda base, _, cells: query_water(base, whole, cells)
-    )
+    whole = whole_water(geo)
+    monkeypatch.setattr(settlements, "query_water", lambda *_: whole)
     assert repr(site_of(geo, TOWN, tile)) == repr(town)
 
 
@@ -300,7 +321,7 @@ def test_village_tiles_nest_in_town_tiles(kind):
 @pytest.mark.parametrize("kind", TOWNS)
 def test_crowded_tiles_hold_fitting_places_that_never_overlap(towns, crowded, kind):
     geo, (face, _, _), _ = towns[kind]
-    world, sites = geo.base.world, Sites(geo)
+    world, sites = geo.base.world, Sites(geo, whole_water(geo))
     placed = []
     for own in crowded.values():
         lattice = geo.tilings[own.split].lattice
@@ -347,7 +368,7 @@ def test_places_too_near_the_town_or_fortress_are_dropped(monkeypatch, fortress,
     monkeypatch.setattr(
         settlements,
         "_best_site",
-        lambda geo, kind, tile, major, *_: settlements.Settlement(
+        lambda geo, kind, tile, major, *_: Settlement(
             kind, "", major, points[kind.name], 0.0, 0.0, False, 128.0
         ),
     )
@@ -373,7 +394,7 @@ def test_fortresses_seek_high_ground(towns):
 def test_a_region_lists_what_its_pixels_touch(tmp_path, towns, crowded, kind):
     geo, (face, _, _), _ = towns[kind]
     world = geo.base.world
-    sites, own_face = Sites(geo), geo.lattice.faces[face]
+    sites, own_face = Sites(geo, whole_water(geo)), geo.lattice.faces[face]
     every = [
         site
         for own in crowded.values()
@@ -382,10 +403,10 @@ def test_a_region_lists_what_its_pixels_touch(tmp_path, towns, crowded, kind):
         if (site := sites.at(own, (face, i, j)))
     ]
     village = next(site for site in every if site.kind.name == "village")
-    # A village with its box inside or cut by the region, and one of which only a rim shows.
+    # All of a village, a part of it, and a rim.
     regions = [
         around(world, village, *size, dx=dx)
-        for size, dx in (((330, 300), 0), ((60, 50), 128), ((40, 30), 145))
+        for size, dx in (((220, 210), 0), ((60, 50), 128), ((40, 30), 145))
     ]
     listed, same = [], {}
     for region in regions:
@@ -414,16 +435,15 @@ def test_a_region_lists_what_its_pixels_touch(tmp_path, towns, crowded, kind):
 
 def test_the_water_of_the_region_is_reused_and_changes_nothing(towns, monkeypatch):
     geo, tile, _ = towns["flat"]
-    columns, rows = geo.base.mesh.layout.columns, geo.base.mesh.layout.rows
-    whole = WaterWindow("flat", 0.0, 0.0, float(columns), float(rows))
-    known = query_water(geo.base, (whole,), geo.cells)
+    known = whole_water(geo)
     apart = {name: repr(site_of(geo, kind, tile)) for name, kind in KINDS.items()}
-    part = query_water(geo.base, (replace(whole, x_max=0.5, y_max=0.5),), geo.cells)
+    part = replace(known, windows=(replace(known.windows[0], x_max=0.5, y_max=0.5),))
+    once = settlements.query_water
     queries = []
     monkeypatch.setattr(
         settlements,
         "query_water",
-        lambda *args: queries.append(args) or query_water(*args),
+        lambda *args: queries.append(args) or once(*args),
     )
     for water, asked in ((known, 0), (part, 3)):
         queries.clear()
@@ -437,7 +457,7 @@ def test_the_water_of_the_region_is_reused_and_changes_nothing(towns, monkeypatc
 @pytest.mark.parametrize("kind", TOWNS)
 def test_villages_and_fortresses_change_no_town(tmp_path, towns, crowded, kind, monkeypatch):
     world, town = TOWNS[kind], towns[kind][2]
-    region = around(world, town, width=340, height=330)
+    region = around(world, town)
     names = ("settlements.png", "settlements-preview.png")
 
     def shown(path, kinds):
@@ -493,11 +513,13 @@ def test_joins_are_confluences_and_not_bends():
 
 
 @pytest.mark.parametrize("kind", TOWNS)
-def test_overlapping_regions_agree_in_either_order(tmp_path, towns, kind):
+def test_overlapping_regions_agree_in_either_order(tmp_path, towns, kind, water_once):
     world, town = TOWNS[kind], towns[kind][2]
     middle, aside = around(world, town), around(world, town, dx=40, dy=30)
     first = [export(tmp_path / "a", world, region) for region in (middle, aside)]
     settlements._geography.cache_clear()
+    if kind == "flat":  # nothing at all is kept from the first order
+        water_once.clear()
     second = [export(tmp_path / "b", world, region) for region in (aside, middle)][::-1]
     assert [hashes(d) for d in first] == [hashes(d) for d in second]
     (whole,), (part,) = map(records, first)
@@ -552,6 +574,112 @@ def test_the_switch_adds_layers_and_changes_no_other(tmp_path, towns, kind, opti
     omitted = [name for name in original.pop("omitted_layers") if name != "settlements"]
     assert meta.pop("omitted_layers") == omitted and meta == original
     assert "No" in assert_file_table(added) and "settlements.png" not in assert_file_table(plain)
+
+
+def test_each_block_places_its_major_town_whatever_its_chance(monkeypatch):
+    world = sized("flat", 136_000.0)
+    geo = _geography(world)
+    asked = []
+
+    def site(geo, kind, tile, major, centre, known):
+        asked.append((kind.name, tile, major))
+        if len(asked) % 3 == 0:  # some have no fitting site
+            return None
+        name = settlements._tile_id(geo.lattice, tile)
+        return Settlement(kind, name, major, centre, *centre, False, 128.0)
+
+    monkeypatch.setattr(settlements, "_best_site", site)
+    seen = []
+    towns = settlements.major_towns(world, lambda *step: seen.append(step))
+    size = geo.lattice.block
+    assert size == 2 and len(asked) > 10
+    assert {(kind, major) for kind, _, major in asked} == {("town", True)}
+    blocks = [(face, i // size, j // size) for _, (face, i, j), _ in asked]
+    assert len(set(blocks)) == len(blocks) <= 16 * 8
+    assert all(major_tile(geo, tile) == tile for _, tile, _ in asked)
+    assert seen == [(done, len(asked)) for done in range(len(asked) + 1)]
+    names = [town.settlement_id for town in towns]
+    assert names == sorted(names) and len(names) == len(asked) - len(asked) // 3
+
+
+@pytest.mark.parametrize("kind", TOWNS)
+def test_the_overview_lists_the_towns_that_regions_show(tmp_path, towns, kind):
+    world = TOWNS[kind]
+    own = {"x", "y", "ground_m"}  # these belong to the export
+    names = ("lon", "lat") if kind == "sphere" else ("x_m", "y_m")
+    before = tmp_path / "region-first"
+    # Only the pixels around one centre: a region of any size holds the same record.
+    region = around(world, towns[kind][2], width=16, height=12)
+    first = export(before, world, region)
+    kept = hashes(before / "regions")
+    overview = write_settlement_overview(before, world)
+    assert hashes(before / "regions") == kept
+    listed = records(overview)
+    assert listed and all(town["major"] and town["ground_m"] is None for town in listed)
+    assert [town["id"] for town in listed] == sorted(town["id"] for town in listed)
+    # The sphere lists a town per face at most: a small region around each holds the same one.
+    for town in listed:
+        place = [town["world"][name] for name in names]
+        x, y = world_to_overview(world, *place)
+        assert (town["x"], town["y"]) == (int(x), int(y))
+        site = Settlement(TOWN, "", True, None, *place, False, 0.0)
+        shown = records(export(before, world, around(world, site, width=4, height=4)))
+        same = [{k: v for k, v in record.items() if k not in own} for record in (town, *shown)]
+        assert len(shown) == 1 and same[0] == same[1]
+    after = tmp_path / "overview-first"
+    create_project(after, world)
+    assert hashes(write_settlement_overview(after, world)) == hashes(overview)
+    assert hashes(export(after, world, region)) == hashes(first)
+    height = read_png(overview / "heightmap.png")[0]
+    assert np.array_equal(height, generate_overview(world))
+    assert read_png(overview / "settlements-preview.png")[0].shape == (*height.shape, 3)
+    assert "Major towns" in assert_file_table(overview)
+    meta = json.loads((overview / "metadata.json").read_bytes())
+    assert meta["settlements"]["kinds_placed"] == ["town"] and "biomes" in meta["omitted_layers"]
+    with pytest.raises(FileExistsError, match="never replaced"):
+        write_settlement_overview(after, world)
+
+
+def test_markers_keep_their_dots_apart_and_go_round_the_join():
+    world = sized("wrap", 512_000.0)
+
+    def draw(*places):
+        towns = [
+            Settlement(TOWN, "", True, None, x * 1000.0, y * 1000.0, False, 0.0) for x, y in places
+        ]
+        return settlements.overview_settlement_preview(world, blank, towns)
+
+    blank = np.zeros((256, 512, 3), dtype=np.uint8)
+    dot, colour = settlements.MARKER[-1][1], settlements.MARKER[-2][1]
+    crowd = [(100 + 2 * i, 50 + i % 2) for i in range(5)]  # as close as a real world had them
+    image = draw(*[(x + 0.5, y + 0.5) for x, y in crowd])
+    assert not blank.any()
+    assert all(tuple(image[y, x]) == dot for x, y in crowd)
+    assert all(tuple(image[y, x + 1]) == colour for x, y in crowd)  # each dot stands alone
+    edge = draw((0.5, 0.5), (511.5, 255.5))
+    assert edge[0, -3:].any(axis=1).all() and edge[-1, :3].any(axis=1).all()
+    assert tuple(edge[0, 0]) == tuple(edge[-1, -1]) == dot and not edge[128].any()
+
+
+def test_command_publishes_the_major_towns(capsys, tmp_path):
+    path = tmp_path / "world"
+    create_project(path, TOWNS["flat"])
+    args = ["world-overview", "--project", str(path), "--settlements"]
+    for more in (["--biomes"], ["--water", "major"], ["--season", "winter"]):
+        with pytest.raises(SystemExit):
+            main([*args, *more])
+    assert not list(path.glob("overview*"))
+    capsys.readouterr()
+    assert main(args) == 0
+    output = capsys.readouterr()
+    directory = json.loads(output.out)["directory"]
+    assert directory == str(path / "overview-settlements")
+    assert "0 of 1 tiles" in output.err and "1 of 1 tiles" in output.err
+    dry = tmp_path / "dry"
+    create_project(dry, disabled(make("flat", seed=7)))
+    with pytest.raises(SystemExit):
+        main(["world-overview", "--project", str(dry), "--settlements"])
+    assert "without hydrology" in capsys.readouterr().err and not list(dry.glob("overview*"))
 
 
 @pytest.mark.parametrize("kind", TOWNS)
