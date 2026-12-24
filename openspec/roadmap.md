@@ -49,7 +49,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |
 | settlement-generation | 📝 0/7 tasks; 3 slices remaining | Deliver the first slice after the climate and globe slices |
 | roads-and-bridges | ⏸️ 0/7 tasks; 4 slices remaining | Await the first settlement slice, then deliver town roads |
-| border-generation | ⏸️ 0/4 tasks; 2 slices remaining | Await transport and a cross-region territory contract |
+| border-generation | 📝 0/5 tasks; 3 slices remaining | Owner review of the plan, then deliver countries on the overview |
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived
 as completed work. Geography selection and terrain contract changes have one owner. Island
@@ -113,7 +113,7 @@ inadequate hardware performance must not be hidden as successful complete genera
 | Biomes | slope.png, moisture.png, biome.png |
 | Settlements | settlements.json |
 | Transport | roads.png, roads.json (roads, bridges and fords) |
-| Territories | territories.png, borders.png, borders.json |
+| Territories | borders.png (country numbers), borders.json |
 
 Within each detailed export, rasters share size, one-metre pixels and top-left x-right/y-down
 coordinates. World overviews use their separately recorded scale and projection. Metadata records

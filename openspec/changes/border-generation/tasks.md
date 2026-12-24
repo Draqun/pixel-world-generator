@@ -1,19 +1,30 @@
 # Tasks
 
-Prerequisite: roads-and-bridges merged. Each numbered section is one PR; open it before the next.
-Run make check and add a changelog fragment for each section.
+Prerequisite: settlement-generation slice 1 (major towns). Roads are not needed. Section 3 also needs
+settlement slices 2 and 3. Each numbered section is one PR; open it before the next. For every section
+include tests and docs, run make check, add a changelog fragment and update both roadmaps. Show the
+listed images to the owner.
 
-## 1. Capitals and geographic partition
+## 1. Countries on the world overview
 
-- [ ] 1.1 Add stable capital selection and multi-source growth on dry land plus valid bridges; verify capital references, territory connectivity, slope costs, tie ordering, river barriers and capital-free components.
-- [ ] 1.2 Add validated count/cost controls, document unclaimed land and count shortfalls in README.md and bump both versions; verify zero towns/count, insufficient capitals, maximum IDs and upstream hash preservation.
+Owner sees: whole-world country maps of a 256 km and an Earth-sized world, seeds 42 and 7.
 
-## 2. Territory and boundary exports
+- [ ] 1.1 Add capitals, growth, corner weights and river stretches in `borders.py`; verify the count rule with 0, 1 and many major towns, each capital in its own country, one connected piece per country on the mesh, islands, the wrap join, cube-face edges and repeat results.
+- [ ] 1.2 Add `world-overview --borders` with `borders.png`, `borders.json` and a preview; verify sea is 0, values match the JSON, neighbours, unchanged bytes without the switch and repeat hashes; report time and memory.
 
-- [ ] 2.1 Export territories.png, borders.png and borders.json through the writer; verify uint16 labels, stable territory IDs, four-neighbour border detection, no coastline borders, boundary pair ordering and exact JSON/raster correspondence.
-- [ ] 2.2 Extend all-output hash/golden tests and document Make examples with an inspected reference partition; verify border-only control changes preserve every upstream file, repeat hashes match and make check passes.
+## 2. Natural lines and regions
+
+Owner sees: close-ups along a river and across open land, beside the overview of the same place.
+
+- [ ] 2.1 Add the wiggle; verify two different countries 2 m to each side of every river stretch, capitals unchanged, no detached piece larger than a few pixels, and continuity at wrap and cube seams.
+- [ ] 2.2 Store the countries in the project on first need and add `region-export --borders`; verify identical bytes with and without the stored file, identical overlapping and adjoining regions, agreement with overview pixels, unchanged bytes without the switch and repeat hashes; report time and memory for a 1 km region, the largest one.
+
+## 3. Countries of settlements
+
+Owner sees: a preview of a region crossed by a border, with its settlements coloured by country.
+
+- [ ] 3.1 Add the `settlements` list to `borders.json` when both switches are given; verify every record of `settlements.json` appears once, the centre rule next to the line, and that `settlements.json` is unchanged.
 
 ## Workflow follow-up
 
-- After the final PR and owner visual confirmation, synchronize territory-borders and archive.
-- The baseline terrain-to-borders island pipeline is then complete; terrain-layouts is an extension.
+- After the last PR and owner visual confirmation, synchronize territory-borders and archive.

@@ -2,21 +2,27 @@
 
 ## Why
 
-The owner asked to create geographic borders as part of the generated world. This final agreed
-stage assigns land to territories while accounting for settlement centres and natural barriers.
+The owner asked for geographic borders as part of the generated world. The earlier draft assumed one
+small map and territory that crosses water only on exported bridges. A saved world can be Earth-sized
+and is exported piece by piece, so countries must belong to the world and regions must draw the same
+line as the overview.
 
 ## What Changes
 
-- Select territory capitals from generated towns using a recorded territory-count parameter.
-- Allocate land with terrain/water-aware growth, keeping sea and inland water unclaimed.
-- Export territory IDs, an aligned boundary PNG and JSON territory/capital references.
-- Keep terrain, water, biomes, settlements and transport unchanged when border settings change.
+- Add an opt-in `--borders` switch to region and overview exports.
+- Divide the land of a saved world into countries, once, from bounded backbone data. Capitals are
+  major towns. The number of countries follows the land area.
+- Draw the line along rivers and drainage divides, with an irregular course elsewhere. Any position
+  gets its country from one function, so a 1 m region and the overview agree.
+- Export `borders.png` (country number per pixel), `borders.json` (countries, capitals, neighbours,
+  settlement countries) and a preview.
+- Keep every existing file byte-identical.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `territory-borders`: deterministic territories, capitals and geographic boundaries.
+- `territory-borders`: countries, capitals and borders of a saved world.
 
 ### Modified Capabilities
 
@@ -24,7 +30,6 @@ None.
 
 ## Impact
 
-Implementation follows roads-and-bridges, as required by AGENTS.md. Uses settlement and geography
-outputs and bridge traversability; adds pure partitioning functions, layer exports and tests.
-No faction lore, diplomacy, changing borders over time or ownership gameplay. The capital rule
-and partition cost are proposed technical choices; see ../../roadmap.md.
+Needs settlement-generation slice 1 (major towns). Does not need roads. Adds pure functions in
+`borders.py`, a switch, three files and tests. Country names, lore, diplomacy, borders that change
+over time and ownership gameplay are out of scope.
