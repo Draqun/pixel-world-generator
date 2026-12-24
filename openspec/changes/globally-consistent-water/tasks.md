@@ -59,6 +59,7 @@ section before that PR is open. Do not expose incomplete enabled-world generatio
 ## 10. Terrain without an anchor pattern
 
 - [x] 10.1 Replace the gate that fades terrain detail at overview anchors, in hydrology-enabled worlds only, by subtracting an interpolation of the detail at the anchors; verify exact agreement with the overview at anchors, split-equals-whole, no spectral peak at the anchor spacing on small worlds, normal detail strength at anchors, poles and seams, and unchanged bytes without hydrology.
+- [x] 10.2 Do the same in worlds without hydrology, after the owner accepted that their terrain changes; verify the same properties and unchanged bytes with hydrology.
 
 ## 11. Natural small lakes
 

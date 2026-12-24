@@ -43,7 +43,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 
 | Change | Status | Next action |
 | --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 27/27 listed tasks; one refinement being prototyped, tasks still needed | Water levels that fit the ground, then owner acceptance of the maps, spec sync and archive |
+| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | 🚧 28/28 listed tasks; one refinement being prototyped, tasks still needed | Water levels that fit the ground, then owner acceptance of the maps, spec sync and archive |
 | biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
 | climate-bands | 📝 0/4 tasks; 2 slices remaining | Deliver tundra, the first slice |
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |

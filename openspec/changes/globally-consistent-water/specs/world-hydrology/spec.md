@@ -44,7 +44,7 @@ bounded worlds sea SHALL reach a real world edge.
 ### Requirement: Relief supports converging drainage
 Hydrology-enabled worlds SHALL use a coarse relief with variation at backbone scale, generated from
 an independent named stream and keyed by world coordinates. Large rivers SHALL follow that relief.
-Worlds without hydrology and standalone maps SHALL keep their terrain bytes.
+Worlds without hydrology and standalone maps SHALL NOT use this relief.
 
 #### Scenario: Large river network
 - **WHEN** an Earth-sized or continental world is created with hydrology
@@ -53,7 +53,7 @@ Worlds without hydrology and standalone maps SHALL keep their terrain bytes.
 
 #### Scenario: Hydrology disabled
 - **WHEN** the same seed and geography are used without hydrology
-- **THEN** terrain is byte-identical to the terrain generated before this requirement existed
+- **THEN** the overview heights are identical to those generated before this requirement existed
 
 ### Requirement: Water has natural outlines
 Shorelines and river courses SHALL NOT expose the axis-aligned generation grid as rectangular lakes
