@@ -238,8 +238,8 @@ def solve_backbone(
     lower neighbours in proportion to their drop times the square root of the area each has gathered
     so far, from cells that flooded later. The drop makes a path follow a slope that runs at an
     angle to the grid; the area makes it join a river beside it, or even slopes would carry parallel
-    rivers one cell apart. A cell gets a third river only from cells that drain nowhere else. Equal
-    levels flood in no preferred direction.
+    rivers one cell apart. A cell gets a third river only from a cell with no other way down, or
+    with two rivers in each of them already. Equal levels flood in no preferred direction.
     """
     finite(sea_level_m, "sea_level_m")
     ground = np.asarray(ground_m)
@@ -302,8 +302,9 @@ def solve_backbone(
             [j for j in mesh.neighbours[i] if rank[j] < rank[i] and surface[j] < surface[i]]
             for i in range(size)
         ]
-        # The four arms of a cell with three inflows look like two crossing roads, so a river with
-        # a choice is never the third into a cell. Cells without a choice are counted beforehand.
+        # The four arms of a cell with three inflows look like two crossing roads, so a river is
+        # the third into a cell only if each of its ways down has two. Cells with a single way down
+        # are counted beforehand.
         fixed = np.array([len(lower) < 2 for lower in below]) & (targets >= 0)
         only = [below[i][0] if below[i] else targets[i] for i in np.flatnonzero(fixed)]
         inflows = np.bincount(np.array(only, dtype=np.int64), minlength=size)

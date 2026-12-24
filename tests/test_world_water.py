@@ -531,7 +531,7 @@ def test_rivers_on_an_even_slope_join_the_larger_one_beside_them():
     assert np.mean(stepped[False]) < 0.14
 
 
-def test_a_river_with_a_choice_is_never_the_third_into_a_cell():
+def test_a_river_is_the_third_into_a_cell_only_if_every_way_down_has_two():
     # Without lakes, whose outlets are chosen afterwards.
     settings = replace(
         enabled(), backbone_resolution=64, min_river_area_m2=1.0, min_backbone_lake_depth_m=100

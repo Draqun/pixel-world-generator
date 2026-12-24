@@ -71,6 +71,11 @@ within 0.75 m of its course, however narrow it is, so it stays connected on the 
 - **WHEN** a curved river or shoreline crosses the border between two regional exports
 - **THEN** both exports agree on it at every shared or adjacent sample
 
+#### Scenario: Small river seen at one metre per pixel
+- **WHEN** a region shows rivers that only refinement adds
+- **THEN** they turn in curves instead of right angles, apart from the few that no curve fits
+- **AND** they do not cross another river, or a lake they neither feed nor drain
+
 #### Scenario: Lake with an outlet river
 - **WHEN** a lake drains into a visible river
 - **THEN** the river starts at the lake shore without a dry gap
