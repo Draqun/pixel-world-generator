@@ -61,8 +61,9 @@ gap that is listed in `roads.json`.
 
 ### Requirement: Rivers are crossed by bridges and fords
 A road SHALL cross a river at a right angle to its course. Water up to 2 m wide SHALL be a ford. Wider
-water SHALL have a straight bridge with both ends on dry ground, at most 80 m long. No bridge SHALL
-stand within 20 m of a river join. Roads that cross at one place SHALL share one bridge or ford.
+water SHALL have a straight bridge with both ends on dry ground, at most 100 m long. No bridge SHALL
+stand within 20 m of a river join. Roads that cross at one place SHALL share one bridge or ford. A road
+that meets a river near its source SHALL prefer a crossing to a longer way round the source.
 
 #### Scenario: River crossing
 - **WHEN** a road meets a river 8 m wide
