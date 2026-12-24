@@ -15,7 +15,9 @@ from pixel_world.biomes import (
     FOREST,
     GRASSLAND,
     ROCK,
+    SAVANNA,
     SNOW,
+    STEPPE,
     TUNDRA,
     WATER,
     WATER_REACH_M,
@@ -540,9 +542,18 @@ def test_climate_has_its_own_stream(tmp_path, monkeypatch):
 
 
 def test_every_sample_has_one_biome_in_the_recorded_order():
-    def one(water=0, natural=0.0, snow=False, shore=False, moisture=0.0, tundra=False, warm=False):
-        values = (np.array([v]) for v in (water, natural, snow, shore, moisture, tundra, warm))
-        return int(classify(*values)[0])
+    def one(
+        water=0,
+        natural=0.0,
+        snow=False,
+        shore=False,
+        moisture=0.5,
+        tundra=False,
+        warm=False,
+        hot=False,
+    ):
+        values = (water, natural, snow, shore, moisture, tundra, warm, hot)
+        return int(classify(*(np.array([v]) for v in values))[0])
 
     everything = {"natural": 40.0, "snow": True, "shore": True, "moisture": 1.0}
     assert [one(water=code, **everything) for code in (1, 2, 3)] == [WATER] * 3
@@ -563,10 +574,14 @@ def test_every_sample_has_one_biome_in_the_recorded_order():
     assert one(**wet | cold) == WETLAND  # bog
     assert one(moisture=1.0, **cold) == TUNDRA
     assert one(**cold) == TUNDRA
-    dry = {"warm": True}
-    assert one(moisture=0.2999, **dry) == DESERT
-    assert one(moisture=0.3, **dry) == GRASSLAND
-    assert one(moisture=0.0) == GRASSLAND  # not warm enough
+    dry = {"warm": True, "hot": True, "moisture": 0.0}
+    assert one(**dry | {"moisture": 0.2999}) == DESERT
+    assert one(**dry | {"moisture": 0.3}) == SAVANNA
+    assert one(**dry | {"moisture": 0.5999}) == SAVANNA
+    assert one(**dry | {"moisture": 0.6}) == FOREST
+    assert one(moisture=0.3, warm=True) == STEPPE
+    assert one(moisture=0.0) == STEPPE  # not warm enough for desert
+    assert [one(moisture=m) for m in (0.4199, 0.42)] == [STEPPE, GRASSLAND]
     assert one(water=1, **dry) == WATER
     assert one(natural=15.0, **dry) == ROCK
     assert one(snow=True, **dry) == SNOW
@@ -581,7 +596,8 @@ def test_a_surface_exactly_at_the_limit_over_16_metres_is_rock():
         height = np.tile(np.linspace(0, rise, 2 * step + 1), (2 * step + 1, 1))
         natural = slope_degrees(height, step)
         dry, no = np.zeros((1, 1), np.uint8), np.zeros((1, 1), bool)
-        assert classify(dry, natural, no, no, np.zeros((1, 1)), no, no)[0, 0] == expected
+        damp = np.full((1, 1), 0.5)
+        assert classify(dry, natural, no, no, damp, no, no, no)[0, 0] == expected
 
 
 def test_fine_noise_alone_is_not_rock():
@@ -628,6 +644,20 @@ def test_preview_shades_land_alike_in_every_row_batch():
     image = biomes.biome_preview(biome, height)
     assert (image[:, 0] == biomes.COLOURS[WATER]).all()
     assert (image == image[:1]).all() and (image[0, 1] != biomes.COLOURS[GRASSLAND]).any()
+
+
+def test_savanna_steppe_grassland_and_desert_have_their_own_colours():
+    ids = np.array([[SAVANNA, STEPPE, GRASSLAND, DESERT]], dtype=np.uint8)
+    level = np.full((3, 6), 10.0)
+    expected = [[186, 168, 66], [206, 206, 150], [182, 196, 118], [222, 198, 140]]
+    assert biomes.biome_preview(ids, level)[0].tolist() == expected
+
+
+def test_a_tie_in_the_coarse_preview_goes_to_the_kind_listed_first():
+    ids = np.full((5, 7), WATER, dtype=np.uint8)
+    ids[2, 2:5] = SAVANNA, STEPPE, STEPPE
+    ids[1, 2:5] = SAVANNA, SAVANNA, STEPPE  # three of each around the middle
+    assert biomes._calm(ids, False)[2, 3] == SAVANNA
 
 
 def test_wetland_widens_with_the_climate_within_the_water_reach():
@@ -757,8 +787,11 @@ def test_water_layers_change_no_biome_byte(tmp_path):
     meta = json.loads((first / "metadata.json").read_bytes())["biome"]
     assert meta["legend"]["5"] == "snow" and meta["thresholds"]["rock_slope_degrees"] == 7
     assert meta["legend"]["6"] == "desert" and meta["legend"]["7"] == "tundra"
-    assert "6 = desert, 7 = tundra" in guide
-    assert meta["precedence"][2:] == ["snow", "wetland", "tundra", "forest", "desert", "grassland"]
+    assert meta["legend"]["8"] == "savanna" and meta["legend"]["9"] == "steppe"
+    assert "6 = desert, 7 = tundra, 8 = savanna, 9 = steppe" in guide
+    assert meta["precedence"][2:6] == ["snow", "wetland", "tundra", "forest"]
+    assert meta["precedence"][6:] == ["desert", "savanna", "steppe", "grassland"]
+    assert meta["savanna"]["max_degrees"] == 30 and meta["steppe"]["max_moisture"] == 0.42
     assert meta["desert"]["max_moisture"] == 0.3 and meta["desert"]["max_degrees"] == 45
     assert meta["tundra"]["min_degrees"] == 56 and meta["tundra"]["offset_bound_degrees"] == 8
 
@@ -929,14 +962,15 @@ def test_latitude_adds_the_tabled_moisture(monkeypatch):
     assert moisture[0] > 0.5 > moisture[2]
 
 
-def test_desert_ends_below_45_and_tundra_starts_at_56_degrees(monkeypatch):
+def test_savanna_ends_below_30_desert_below_45_and_tundra_starts_at_56_degrees(monkeypatch):
     base, _ = water_model(make("sphere", seed=4))
     no_offset(monkeypatch)
-    latitude = np.array([44.999, 45.0, -45.0, 55.999, 56.0])
+    latitude = np.array([-29.999, 30.0, 44.999, 45.0, -45.0, 55.999, 56.0])
     points = base.displacement.carrier(np.zeros(latitude.size), latitude)
-    _, tundra, warm = bands_at(base, latitude, points)
-    assert warm.tolist() == [True, False, False, False, False]
-    assert tundra.tolist() == [False, False, False, False, True]
+    _, tundra, warm, hot = bands_at(base, latitude, points)
+    assert np.flatnonzero(hot).tolist() == [0]
+    assert np.flatnonzero(warm).tolist() == [0, 1, 2]
+    assert np.flatnonzero(tundra).tolist() == [6]
 
 
 def test_the_band_lines_read_every_octave():
@@ -945,13 +979,13 @@ def test_the_band_lines_read_every_octave():
     base = SimpleNamespace(world=world, displacement=moved)
     rng = np.random.default_rng(2)
     longitude = rng.uniform(-180, 180, 40_000)
-    for line, index in ((45.0, 2), (56.0, 1)):
+    for line, index in ((30.0, 3), (45.0, 2), (56.0, 1)):
         latitude = line + rng.uniform(-8, 8, 40_000)
         near = line - band_offset(base, longitude, np.full(40_000, line))  # about on the line
         latitude[::2] = near[::2] + rng.uniform(-0.05, 0.05, 20_000)
         t = latitude + band_offset(base, longitude, latitude)
         found = bands_at(base, latitude, base.displacement.carrier(longitude, latitude))
-        reached = ~found[index] if index == 2 else found[index]
+        reached = found[index] if index == 1 else ~found[index]
         assert np.array_equal(reached, t >= line)
 
 
@@ -960,11 +994,25 @@ def test_wrapped_and_flat_worlds_have_no_bands(monkeypatch):
     monkeypatch.setattr(biomes, "BAND_MOISTURE", ((0, 90), (0.5, 0.5)))
     monkeypatch.setattr(biomes, "DESERT_MOISTURE", 2.0)
     monkeypatch.setattr(biomes, "DESERT_DEG", 200.0)
+    monkeypatch.setattr(biomes, "SAVANNA_DEG", 200.0)
     monkeypatch.setattr(biomes, "TUNDRA_DEG", -90.0)
     for name, expected in before.items():
         found = layers(*WORLDS[name])
         for layer in expected:
             assert np.array_equal(found[layer], expected[layer]), (name, layer)
+
+
+@pytest.mark.parametrize("kind, seed, found", [("flat", 3, STEPPE), ("sphere", 5, SAVANNA)])
+def test_savanna_and_steppe_take_grassland_only(monkeypatch, kind, seed, found):
+    world = make(kind, seed=seed)
+    after = overview_arrays(world)[1]
+    monkeypatch.setattr(biomes, "SAVANNA_DEG", -200.0)
+    monkeypatch.setattr(biomes, "STEPPE_MOISTURE", -1.0)
+    before = overview_arrays(world)[1]
+    assert np.array_equal(before["moisture.png"], after["moisture.png"])
+    moved = before["biome.png"] != after["biome.png"]
+    assert set(before["biome.png"][moved].tolist()) == {GRASSLAND}
+    assert set(after["biome.png"][moved].tolist()) == {found}
 
 
 def test_bands_leave_the_wetland_width_alone(monkeypatch):
@@ -1113,6 +1161,10 @@ def test_the_coarse_preview_has_no_lone_pixels():
     sand[sand == DESERT] = TUNDRA
     sand[3, 3] = DESERT
     assert set(biomes._calm(sand, False).ravel().tolist()) == {TUNDRA}
+    for kind in (SAVANNA, STEPPE):
+        sand[:] = kind
+        sand[3, 3], sand[1, 5], sand[5, 1] = GRASSLAND, FOREST, DESERT
+        assert set(biomes._calm(sand, False).ravel().tolist()) == {kind}
     lake = np.full((7, 8), SNOW, dtype=np.uint8)
     lake[3, 4:6] = WATER  # two samples of water stay; a lone one in snow does not
     lake[1, 1] = WATER

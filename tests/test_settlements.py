@@ -285,7 +285,7 @@ def test_only_fortresses_stand_on_desert_or_tundra(towns, monkeypatch, biome):
 
     def bands(base, latitude, points):  # dry everywhere, and cold or warm everywhere
         cold = np.full(len(points), biome == TUNDRA)
-        return np.full(len(points), -2.0), cold, ~cold
+        return np.full(len(points), -2.0), cold, ~cold, ~cold
 
     monkeypatch.setattr(settlements, "bands_at", bands)
     settled = replace(TOWN, unsettled_biomes=(ROCK,)), FORTRESS

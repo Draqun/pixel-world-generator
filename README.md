@@ -491,19 +491,20 @@ spheres latitude counts too: wetter near the equator, drier near 25 degrees and 
 50, with irregular edges ([table](docs/world-hydrology.md#regional-biome-layers)).
 
 It also adds `biome.png` (0 water, 1 grassland, 2 forest, 3 wetland, 4 rock, 5 snow, 6 desert,
-7 tundra) and
+7 tundra, 8 savanna, 9 steppe) and
 `biome-preview.png`, coloured for looking at. The first matching rule wins: water; rock where the
 land before water carving is 7 degrees or steeper over 16 m (heights 8 m to each side, unlike
 `slope.png`); snow, on spheres only, poleward of an irregular line near 66.5 degrees; wetland on wet
 ground beside lake or river water, about 32 m wide, wider in damp zones, broken or absent in dry
 ones and never past 128 m; tundra, on spheres only, poleward of an irregular line near 56 degrees;
-forest where moisture is 0.6 or more; grassland otherwise. The terrain is gentle today, so rock is
+forest where moisture is 0.6 or more; open land otherwise. The terrain is gentle today, so rock is
 rare and large worlds have none.
 `--season` changes where the snow lies, see [seasons](#seasons). Tundra does not move.
 
-On spheres, dry ground that would be grassland is desert (sand) where moisture is below 0.3, nearer
-the equator than an irregular line near 45 degrees. A river through it keeps a narrow strip of
-forest and grass. Desert does not move with the season either.
+Open land has four kinds. On spheres it is desert (sand) where moisture is below 0.3, nearer the
+equator than an irregular line near 45 degrees, and otherwise savanna up to an irregular line near 30
+degrees. On all worlds the rest is steppe where moisture is below 0.42, else grassland. A river
+through a desert keeps a narrow strip of forest and open land. None of them moves with the season.
 
 ```sh
 make region-export PROJECT=out/water-flat ARGS="--x 4000 --y 4000 --width 512 --height 512 --biomes"

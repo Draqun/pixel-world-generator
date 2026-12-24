@@ -12,7 +12,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | ✅ 7/7 tasks complete; 0 slices remaining; awaiting owner acceptance and archive |
 | 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | 🚧 In progress; 2/7 tasks; 3 slices remaining: bridges, village lanes, major roads |
 | 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | 📝 0/5 tasks; 3 slices; plan revised for saved worlds; needs the first settlement slice, not roads |
-| 8 | [grassland-kinds](../openspec/changes/grassland-kinds/tasks.md) | Savanna and steppe instead of one kind of open land | 📝 Proposed; 0/2 tasks; 1 slice; awaits the owner's decision on the plan |
+| 8 | [grassland-kinds](../openspec/changes/grassland-kinds/tasks.md) | Savanna and steppe instead of one kind of open land | ✅ 2/2 tasks complete; awaiting the owner's decision on the plan and the maps |
 
 ## Status legend
 

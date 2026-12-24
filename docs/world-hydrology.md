@@ -207,6 +207,8 @@ climate simulation, and depends on the world and the position only.
 | 7 | tundra | spheres only: absolute latitude plus the band offset of at least 56 degrees |
 | 2 | forest | moisture 0.6 or more |
 | 6 | desert | spheres only: moisture below 0.3 and band value below 45 degrees |
+| 8 | savanna | spheres only: band value below 30 degrees |
+| 9 | steppe | moisture below 0.42 |
 | 1 | grassland | everything else |
 
 - Natural slope is that of relief and detail before erosion and water carving, so carved banks are
@@ -220,9 +222,13 @@ climate simulation, and depends on the world and the position only.
 - Tundra starts where the band value `t` (above, here with all octaves) reaches 56 degrees, so its
   edge lies between 48 and 64 degrees. It has no season: snow moves over it, and the land a season
   uncovers beyond the line is tundra unless it is rock or wetland.
-- Desert ends where `t` reaches 45 degrees, so a belt of grassland lies between desert and tundra.
+- Desert ends where `t` reaches 45 degrees, so a belt of steppe or grassland lies between desert and
+  tundra.
   Dry interiors below that line are desert at any latitude, not only near 25 degrees, and on some
   worlds they are most of it. Desert does not move with the season.
+- Savanna, steppe and grassland are the land that no other rule takes. Savanna lies between desert and
+  forest and ends where `t` reaches 30 degrees. Flat and wrapped worlds have no latitude, so their dry
+  open land is steppe. None of the three moves with the season.
 - The snow lines are 66.5 degrees north and south in spring and autumn, 76.5 north and 56.5 south in
   summer, 56.5 north and 76.5 south in winter (`--season`, northern names, spring by default). The
   offset is read where the edge lies in spring, so a season moves the same edge. A season changes
@@ -254,14 +260,14 @@ categories of the overview's own heights, so no water is sampled twice for the d
   a sphere they lie east and north, as in a region anchored at the sample. A region anchored elsewhere
   measures along its own grid, which can decide a sample close to 7 degrees differently.
 - `biome.png` holds every sample. `biome-preview.png` is presentation only: it draws the symbols of
-  major water, shades relief per pixel and, where samples are more than 128 m apart, replaces grass,
-  forest, wetland, desert and tundra by the 3 x 3 majority among grass, forest with wetland, desert
-  and tundra, and lone water samples by the land around them.
+  major water, shades relief per pixel and, where samples are more than 128 m apart, replaces open
+  land, forest, wetland and tundra by the 3 x 3 majority among forest with wetland and each other
+  kind, and lone water samples by the land around them.
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
 there. On overviews of seeds 42 and 7 forest covers 25 to 33 percent of the land of bounded flat
 and Earth-sized worlds, and 35 to 53 percent of wrapped ones; on flat worlds the rest is mostly
-grassland. Rock shows on overviews of 16 km worlds only. Dryness is visible from about a thousand
+grassland and steppe. Rock shows on overviews of 16 km worlds only. Dryness is visible from about a thousand
 kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
 fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
 the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within

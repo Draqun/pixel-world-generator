@@ -468,7 +468,7 @@ def _land_biome(
     near = proximity_at(base, sources, first, second, carrier)
     dampness = climate(base, carrier)
     noise = shore_noise(base, carrier, near)
-    band, tundra, warm = bands_at(base, second, carrier)
+    band, *lines = bands_at(base, second, carrier)
     none = np.zeros(len(points), dtype=np.uint8)
     return classify(
         none,
@@ -476,8 +476,7 @@ def _land_biome(
         none.astype(bool),
         wetland_shore(near, dampness, noise),
         _moisture(dampness, near, noise, _drying(base, carrier), band),
-        tundra,
-        warm,
+        *lines,
     )
 
 

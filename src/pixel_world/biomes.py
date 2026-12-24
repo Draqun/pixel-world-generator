@@ -35,8 +35,8 @@ BIOME_LAYER = "biome.png"
 PREVIEW_LAYER = "biome-preview.png"
 
 # IDs of biome.png; the first matching rule wins: water, rock, snow, wetland, tundra, forest,
-# desert, grassland.
-WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW, DESERT, TUNDRA = range(8)
+# desert, savanna, steppe, grassland.
+WATER, GRASSLAND, FOREST, WETLAND, ROCK, SNOW, DESERT, TUNDRA, SAVANNA, STEPPE = range(10)
 BIOMES = {
     WATER: "water",
     GRASSLAND: "grassland",
@@ -46,6 +46,8 @@ BIOMES = {
     SNOW: "snow",
     DESERT: "desert",
     TUNDRA: "tundra",
+    SAVANNA: "savanna",
+    STEPPE: "steppe",
 }
 COLOURS = (  # of biome-preview.png, by ID
     (38, 108, 214),
@@ -56,6 +58,8 @@ COLOURS = (  # of biome-preview.png, by ID
     (242, 245, 248),
     (222, 198, 140),
     (166, 164, 148),
+    (186, 168, 66),
+    (206, 206, 150),
 )
 # Rock: natural slope of at least this, from samples ROCK_STEP_M to each side (16 m apart). Over a
 # metre the fine detail alone decides, and rock comes out as scattered dashes.
@@ -102,9 +106,13 @@ BAND_MOISTURE = ((0, 10, 25, 40, 50, 65), (0.22, 0.15, -0.20, 0.0, 0.08, 0.0))
 _BAND_OCTAVES = 4
 _BAND_FINE_DEG = BAND_OFFSET_DEG / 4**_BAND_OCTAVES  # bound of the octaves left out
 TUNDRA_DEG = 56.0
-# poleward of this, a belt of grassland keeps sand away from the tundra
+# poleward of this, a belt of steppe or grassland keeps sand away from the tundra
 DESERT_DEG = 45.0
 DESERT_MOISTURE = 0.30  # desert below this
+# What no other rule takes is open land: savanna where t is below SAVANNA_DEG, else steppe where
+# moisture is below STEPPE_MOISTURE, on flat worlds too, else grassland.
+SAVANNA_DEG = 30.0
+STEPPE_MOISTURE = 0.42
 
 CLIMATE_STREAM = "world.biomes.moisture"
 # Lattice spacing of each climate octave: the world's long axis (or cube-face edge) divided by a
@@ -665,16 +673,17 @@ def snow_at(
 
 def bands_at(
     base: WorldBackbone, latitude: NDArray[np.float64], points: NDArray[np.float64]
-) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
     """What latitude does at N positions: the moisture it adds, which are cold enough for tundra
-    (t reaches TUNDRA_DEG) and which warm enough for desert (t below DESERT_DEG).
+    (t reaches TUNDRA_DEG), which warm enough for desert (t below DESERT_DEG) and which for
+    savanna (t below SAVANNA_DEG).
 
-    Nothing, and neither, off a sphere.
+    Nothing, and none of them, off a sphere.
     """
     world = base.world
     if world.geometry != "sphere":
-        neither = np.zeros(len(points), dtype=bool)
-        return np.zeros(len(points)), neither, neither
+        none = np.zeros(len(points), dtype=bool)
+        return np.zeros(len(points)), none, none, none
 
     def offset(where: NDArray, finest: int | None = None) -> NDArray:
         return _edge_noise(world, BAND_STREAM, BAND_OFFSET_DEG, where, finest)
@@ -687,7 +696,8 @@ def bands_at(
             t - line, _BAND_FINE_DEG, lambda part: coarse[part] - offset(points[part])
         )
 
-    return np.interp(t, *BAND_MOISTURE), reaches(TUNDRA_DEG), ~reaches(DESERT_DEG)
+    lines = reaches(TUNDRA_DEG), ~reaches(DESERT_DEG), ~reaches(SAVANNA_DEG)
+    return np.interp(t, *BAND_MOISTURE), *lines
 
 
 def classify(
@@ -698,15 +708,19 @@ def classify(
     moisture: NDArray[np.float64],
     tundra: NDArray[np.bool_],
     warm: NDArray[np.bool_],
+    hot: NDArray[np.bool_],
 ) -> NDArray[np.uint8]:
     """Biome IDs from the water category, natural slope, snow, `wetland_shore`, moisture and the
-    cold and warm positions of `bands_at`."""
+    positions of `bands_at` for tundra, desert and savanna."""
     wet = moisture >= WET_MOISTURE
     wetland = wet & shore & (natural_deg <= WETLAND_SLOPE_DEG)
+    desert = warm & (moisture < DESERT_MOISTURE)
+    steppe = moisture < STEPPE_MOISTURE
+    rock = natural_deg >= ROCK_SLOPE_DEG
     return np.select(
-        (water != 0, natural_deg >= ROCK_SLOPE_DEG, snow, wetland, tundra, wet),
-        (WATER, ROCK, SNOW, WETLAND, TUNDRA, FOREST),
-        np.where(warm & (moisture < DESERT_MOISTURE), DESERT, GRASSLAND),
+        (water != 0, rock, snow, wetland, tundra, wet, desert, hot, steppe),
+        (WATER, ROCK, SNOW, WETLAND, TUNDRA, FOREST, DESERT, SAVANNA, STEPPE),
+        GRASSLAND,
     ).astype(np.uint8)
 
 
@@ -761,13 +775,11 @@ def region_layers(
         near = proximity_at(base, sources, first.ravel(), second.ravel(), points)
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
-        band, tundra, warm = bands_at(base, second.ravel(), points)
+        band, *lines = bands_at(base, second.ravel(), points)
         value = _moisture(dampness, near, noise, _drying(base, points), band)
         snow = snow_at(base, first.ravel(), second.ravel(), points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        ids = classify(
-            category[rows].ravel(), natural[rows].ravel(), snow, shore, value, tundra, warm
-        )
+        ids = classify(category[rows].ravel(), natural[rows].ravel(), snow, shore, value, *lines)
         moisture[rows] = np.rint(value * 255).reshape(len(y), region.width)
         biome[rows] = ids.reshape(len(y), region.width)
     return {
@@ -830,9 +842,9 @@ def _ringed(array: NDArray, wraps: bool) -> NDArray:
 def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
     """Preview colours for samples too far apart to draw the edges between them: no lone pixels.
 
-    Grass, forest, wetland, desert and tundra take the 3 x 3 majority among grass, the wooded two
-    (a wetland being narrower than such a pixel), desert and tundra. A lone water sample reads as
-    the land around it.
+    Open land, forest, wetland, desert and tundra take the 3 x 3 majority among grass, the wooded
+    two (a wetland being narrower than such a pixel) and each other kind. A lone water sample
+    reads as the land around it.
     """
 
     def around(mask: NDArray[np.bool_]) -> NDArray[np.uint8]:
@@ -843,11 +855,12 @@ def _calm(ids: NDArray[np.uint8], wraps: bool) -> NDArray[np.uint8]:
     lone = (ids == WATER) & (around(ids == WATER) == 1)
     wooded = (ids == FOREST) | (ids == WETLAND)
     grass = ids == GRASSLAND
-    changed = wooded | grass | (ids == DESERT) | (ids == TUNDRA) | lone
+    others = (DESERT, TUNDRA, SAVANNA, STEPPE)
+    changed = wooded | grass | np.isin(ids, others) | lone
     forests, grasses = around(wooded), around(grass)
     majority = np.where(forests > grasses, FOREST, GRASSLAND)  # a tie goes to the kind listed first
     most = np.maximum(forests, grasses)
-    for code in (DESERT, TUNDRA):
+    for code in others:
         count = around(ids == code)
         majority[count > most] = code
         most = np.maximum(most, count)
@@ -886,11 +899,11 @@ def overview_layers(
         near = proximity_at(base, sources, first, second, points)
         dampness = climate(base, points)
         noise = shore_noise(base, points, near)
-        band, tundra, warm = bands_at(base, second, points)
+        band, *lines = bands_at(base, second, points)
         value = _moisture(dampness, near, noise, _drying(base, points), band)
         snow = snow_at(base, first, second, points, *snow_lines(season))
         shore = wetland_shore(near, dampness, noise)
-        ids = classify(category[rows].ravel(), natural, snow, shore, value, tundra, warm)
+        ids = classify(category[rows].ravel(), natural, snow, shore, value, *lines)
         moisture[rows] = np.rint(value * 255).reshape(category[rows].shape)
         biome[rows] = ids.reshape(category[rows].shape)
     sphere = world.geometry == "sphere"
@@ -929,8 +942,8 @@ def overview_biome_metadata(metadata: dict, season: str = "spring") -> dict:
         "preview_water_symbols": "major overview water, drawn on the preview only",
         "preview_smoothing": (
             f"where samples are more than {WATER_REACH_M} m apart, the preview shows the 3 x 3 "
-            "majority among grass, forest with wetland, desert and tundra, and hides lone water "
-            "samples"
+            "majority among grass, forest with wetland, desert, tundra, savanna and steppe, and "
+            "hides lone water samples"
         ),
     }
     return result
@@ -955,6 +968,8 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "tundra",
                 "forest",
                 "desert",
+                "savanna",
+                "steppe",
                 "grassland",
             ],
             "natural_slope": (
@@ -1007,6 +1022,13 @@ def _biome_metadata(metadata: dict, season: str) -> dict:
                 "max_degrees": DESERT_DEG,
                 "offset": "the offset of biome.tundra",
             },
+            "savanna": {
+                "geometry": "spherical worlds only",
+                "rule": "abs(latitude) + offset < max_degrees",
+                "max_degrees": SAVANNA_DEG,
+                "offset": "the offset of biome.tundra",
+            },
+            "steppe": {"rule": "moisture < max_moisture", "max_moisture": STEPPE_MOISTURE},
         },
         "moisture": {
             "layer": MOISTURE_LAYER,
