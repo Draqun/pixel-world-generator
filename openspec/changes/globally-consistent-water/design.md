@@ -170,8 +170,19 @@ procedural drainage budgets, not recomputed fine-terrain catchments. Width is a 
 function of that model budget,
 `min(64, max(1, sqrt(area_m2 / 1_000_000)))` metres. No later query changes a parent width.
 
-The internal implementation uses rectilinear carrier paths with exact rational/cube-vector port
-identities. Constraints stop at the prescribed outgoing interface; boundary-only curves carry
+The internal implementation uses carrier paths with exact rational/cube-vector port identities. A
+new channel is routed along centres and edge midpoints of children, which has right angles, and is
+then curved before it is accepted: it keeps every port it passes and crosses each edge at a right
+angle, turns as an arc in between, and swings to a random side where it would run straight through a
+child. The curve is cut at the first water it touches and passes the same checks as the straight
+line (receiver level, low inlets, overview anchors); if none of three curves passes, the straight
+line stays. Finer patches inherit the curve itself, so their rivers end on it and their lakes keep
+clear of it. Rejected: routing on straight lines and bending the finished rivers of a query. Finer
+water then knew only the straight line: bent rivers crossed each other, ran through lakes and over
+anchors, and a brook could reach its moved receiver through tiles that did not list it. The price is about a
+quarter of the new lakes: they drain into a river of their own patch, and a curve, unlike a line along
+a patch border, passes through one patch only. Curves also cross grandchildren at places where no
+tree keeps every carrier a little more often. Constraints stop at the prescribed outgoing interface; boundary-only curves carry
 transport only when an imported port matches their profile. Sea/lake polygons take surface
 precedence over covered curve segments. Ordinary child interfaces crossing an active inherited
 carrier use that curve's surface; upstream potentials accommodate the shared datum without
@@ -332,7 +343,8 @@ not hide the grid. Two further steps do, to a large degree:
   drawn from the `world.water.routing` stream in proportion to the drop times the square root of the
   area that neighbour has gathered so far, highest-flooded cells first. Paths stay acyclic and surfaces, lakes and
   sills do not depend on the draw. Equal levels flood in random order. A river with a choice avoids
-  being the third into a cell, where the four arms would form a cross; cells with one way down are
+  being the third into a cell, where the four arms would form a cross; if every
+  way down has two already, it draws among them all. Cells with one way down are
   counted first, or half of the crosses would stay. It moves 1 to 3% of the
   cells, and because the displacement follows the channels, everything drawn from them shifts too: by a
   median of 34 m on 4,000 km and Earth-sized worlds, and by up to a cell beside a moved river. Ending the smaller

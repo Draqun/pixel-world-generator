@@ -16,8 +16,9 @@ from numpy.typing import NDArray
 from pixel_world.noise import value_noise, value_noise_channels
 from pixel_world.overview import geography_field, world_to_overview
 from pixel_world.region_water import region_water_preview
+from pixel_world.roads import ROAD_COLOURS, ROAD_LEGEND
 from pixel_world.seeds import step_rng
-from pixel_world.settlements import TOWN, Settlement, Sites, _geography, major_tiles
+from pixel_world.settlements import KINDS, TOWN, Settlement, Sites, _geography, major_tiles
 from pixel_world.world import WorldDefinition
 from pixel_world.world_overview_water import overview_water_preview
 from pixel_world.world_water import WorldBackbone
@@ -629,6 +630,21 @@ def border_document(world: WorldDefinition, countries: Countries) -> dict:
     }
 
 
+def settlement_countries(base: WorldBackbone, countries: Countries, records: list[dict]) -> list:
+    """The `settlements` list of borders.json: per settlements.json record, sorted by ID.
+
+    The country at the centre alone decides, though a footprint may reach across the line.
+    """
+    names = ("lon", "lat") if base.world.geometry == "sphere" else ("x_m", "y_m")
+    records = sorted(records, key=lambda record: record["id"])
+    first, second = (np.array([record["world"][name] for record in records]) for name in names)
+    values = country_at(base, countries, base.displacement.carrier(first, second))
+    return [
+        {"id": record["id"], "country": countries.ids[value - 1] if value else None}
+        for record, value in zip(records, values.tolist(), strict=True)
+    ]
+
+
 def border_metadata(metadata: dict) -> dict:
     """Add the borders and the constants behind them to the metadata of an overview."""
     omitted = [layer for layer in metadata["omitted_layers"] if layer != "borders"]
@@ -671,10 +687,8 @@ _PALETTE = (
 _LINE, _MARKER = (90, 20, 20), ((4, (255, 255, 255)), (2.5, (30, 30, 30)))
 
 
-def _tint(
-    countries: Countries, image: NDArray, values: NDArray, water: NDArray, wraps: bool
-) -> NDArray[np.bool_]:
-    """Tint the dry land of `image` by country, in place; returns the border pixels."""
+def _country_colours(countries: Countries) -> NDArray[np.float64]:
+    """An RGB per value; countries that share a land border differ."""
     colours = []
     for near in countries.neighbours:
         taken = {
@@ -685,6 +699,14 @@ def _tint(
     tint = np.zeros((len(countries.ids) + 1, 3))
     for value, colour in enumerate(colours, 1):
         tint[value] = _PALETTE[colour]
+    return tint
+
+
+def _tint(
+    countries: Countries, image: NDArray, values: NDArray, water: NDArray, wraps: bool
+) -> NDArray[np.bool_]:
+    """Tint the dry land of `image` by country, in place; returns the border pixels."""
+    tint = _country_colours(countries)
     land = (values > 0) & (water == 0)
     # Lifted grays keep low land bright; relief still shows.
     image[land] = np.rint(0.7 * tint[values[land]] + 0.3 * (96 + 0.6 * image[land]))
@@ -725,10 +747,33 @@ def region_border_preview(
     pixels: NDArray[np.uint16],
     values: NDArray[np.uint8],
     category: NDArray[np.uint8],
+    roads: NDArray[np.uint8] | None = None,
+    settlements: tuple[list[dict], list[dict]] = ((), ()),
 ) -> NDArray[np.uint8]:
-    """Countries tinted over the region's relief and water, their borders dark and 3 m wide."""
+    """Countries tinted over the region's relief and water, their borders dark and 3 m wide.
+
+    `roads` is the mask of roads.png. `settlements` are the records of settlements.json and of the
+    `settlements` list of borders.json: the dry land of each disc takes the darkened colour of
+    its country, with a ring in the colour of its kind and a white centre.
+    """
     image = region_water_preview(pixels, category)
     line = _tint(countries, image, values, category, False)
+    if roads is not None:
+        for name, colour in ROAD_COLOURS.items():
+            image[roads == ROAD_LEGEND[name]] = colour
+    records, listed = settlements
+    country = {entry["id"]: entry["country"] for entry in listed}
+    colours = _country_colours(countries)
+    rows, columns = np.ogrid[: values.shape[0], : values.shape[1]]
+    for record in records:
+        name = country[record["id"]]
+        value = countries.ids.index(name) + 1 if name else 0
+        gap = np.hypot(rows - record["y"], columns - record["x"])
+        radius = record["radius_m"]
+        image[(gap <= radius) & (category == 0)] = np.rint(0.65 * colours[value])  # water shows
+        image[(gap <= radius) & (gap > radius - 8)] = KINDS[record["kind"]].colour
+        image[gap <= 12] = (20, 20, 20)
+        image[gap <= 8] = (255, 255, 255)
     wide = np.pad(line, 1)
     line = wide[1:-1, 1:-1] | wide[:-2, 1:-1] | wide[1:-1, 2:]
     image[line & (values > 0)] = _LINE

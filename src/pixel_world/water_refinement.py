@@ -3,6 +3,7 @@
 import heapq
 import math
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache, partial
 
 import numpy as np
 from numpy.typing import NDArray
@@ -20,6 +21,8 @@ from pixel_world.world_water import (
     WorldBackbone,
     shore_height,
 )
+
+_SWING = 6, 14  # how far a straight crossing swings aside, in 64ths of the child's width
 
 
 @dataclass(frozen=True, order=True)
@@ -312,7 +315,7 @@ def _feature_native(base: WorldBackbone, address: CellAddress, feature: WaterFea
             return _project(base, address, feature.geometry)
         if base.world.geometry == "sphere":
             axis, sign = _FACE_AXES[address.face][0]
-            if sign * int(identity.split(":")[1 + axis]) <= 0:
+            if sign * _numbers(identity)[axis] <= 0:
                 points.append(None)
                 continue
         u, v = _native(base, address, FlowPort(identity, (0.0, 0.0, 0.0), 0.0, 0.0))
@@ -926,6 +929,53 @@ def _detour(
     return None
 
 
+def _curved(
+    base: WorldBackbone,
+    address: CellAddress,
+    key: str,
+    side: int,
+    ports: list,
+    levels: list,
+    fixed: set,
+) -> tuple[list, list]:
+    """The routed line as a curve through the same `fixed` ports, square to the edges they lie on.
+
+    Every turn between them becomes an arc and every straight crossing swings to a side of its
+    own, so the curve stays in the children of the routed line. All steps are binary fractions:
+    the new points keep exact and short identities.
+    """
+    x0, y0, x1, y1 = address.bounds
+    points = [
+        np.array(((u - x0) / (x1 - x0), (v - y0) / (y1 - y0)))
+        for u, v in (_native(base, address, port) for port in ports)
+    ]
+    last = len(points) - 1
+    inside = [0 < i < last and port.port_id not in fixed for i, port in enumerate(ports)]
+    rng = step_rng(base.world.seed, "world.water.courses:" + key)
+    curve, heights = [ports[0]], [levels[0]]
+    for i in range(1, last + 1):
+        if not inside[i]:
+            curve.append(ports[i])
+            heights.append(levels[i])
+            continue
+        (a, high), (b, low) = (
+            ((points[i] + points[j]) / 2, (levels[i] + levels[j]) / 2)
+            if inside[j]
+            else (points[j], levels[j])
+            for j in (i - 1, i + 1)
+        )
+        across = side * np.array((a[1] - b[1], b[0] - a[0]))
+        room = 2 * float(np.minimum(points[i] * 4 % 1, -points[i] * 4 % 1).min())  # 1 at a centre
+        swing, sway = np.floor(room * rng.integers(*_SWING, endpoint=True, size=2)) / 64
+        swing, sway = (math.copysign(s, rng.random() - 0.5) for s in (swing, sway))
+        t = np.arange(1, 17 if inside[i + 1] else 16) / 16
+        path = np.outer((1 - t) ** 2, a) + np.outer(2 * t * (1 - t), points[i]) + np.outer(t * t, b)
+        path += np.outer(16 * (t * (1 - t)) ** 2 * (swing + sway * (1 - 2 * t)), across)
+        curve += [flow_port(base, address, u, v, 0.0, 0.0) for u, v in path.tolist()]
+        heights += np.interp(t, (0.0, 0.5, 1.0), (high, levels[i], low)).tolist()
+    return curve, heights
+
+
 def _route_channel(
     base: WorldBackbone,
     patch: "RefinementPatch",
@@ -933,31 +983,38 @@ def _route_channel(
     feature_id: str,
     receivers: tuple,
     shapes: tuple,
-    *,
-    spill: bool = False,
     spill_start: FlowPort | None = None,
-    detour: bool = False,
 ) -> RefinedFeature | None:
-    """Trace one new channel; reroute around overview anchors, or omit it if none fits."""
+    """Trace one new channel as a curve, or straight if no curve fits, or not at all.
+
+    A straight line turns around an overview anchor on its way.
+    """
+    trace = partial(_trace_channel, base, patch, source, feature_id, receivers, shapes, spill_start)
+    straight = trace() or trace(detour=True)
+    if straight is None:
+        return None
+    return trace(swing=1) or trace(swing=-1) or trace(swing=0) or straight
+
+
+def _trace_channel(
+    base: WorldBackbone,
+    patch: "RefinementPatch",
+    source: int,
+    feature_id: str,
+    receivers: tuple,
+    shapes: tuple,
+    spill_start: FlowPort | None,
+    *,
+    detour: bool = False,
+    swing: int | None = None,
+) -> RefinedFeature | None:
     parent = patch.parent
     area = float(patch.accumulation_m2[source])
     width = min(base.settings.max_channel_width_m, max(1.0, math.sqrt(area / 1_000_000)))
 
     def finished(feature: RefinedFeature, path: list) -> RefinedFeature | None:
         if not _ports_clear(base, parent.address, path, width):
-            if detour:
-                return None
-            return _route_channel(
-                base,
-                patch,
-                source,
-                feature_id,
-                receivers,
-                shapes,
-                spill=spill,
-                spill_start=spill_start,
-                detour=True,
-            )
+            return None
         kept = _channel_preserves_inlets(base, patch, feature, receivers, shapes)
         return feature if kept else None
 
@@ -971,7 +1028,7 @@ def _route_channel(
     def centre(i: int) -> FlowPort:
         return flow_port(base, patch.children[i].address, 0.5, 0.5, 0.0, 0.0)
 
-    ports = [spill_start or patch.children[source].outlet] if spill else [centre(source)]
+    ports = [spill_start or centre(source)]
     levels = [float(patch.surfaces_m[source])]
     i = source
     entry = 0
@@ -1023,6 +1080,10 @@ def _route_channel(
         coupled_ports.append(b)
         coupled_levels.append(level)
     ports, levels = coupled_ports, coupled_levels
+    if swing is not None:
+        ports, levels = _curved(
+            base, parent.address, feature_id, swing, ports, levels, set(prescribed)
+        )
     points = []
     x0, y0, x1, y1 = parent.address.bounds
     for port in ports:
@@ -1200,7 +1261,6 @@ def _local_features(
                     "spill:" + identity,
                     receivers,
                     (*parent.footprints, *footprints),
-                    spill=True,
                     spill_start=shore,
                 )
             if connection is not None:
@@ -1299,8 +1359,14 @@ def _point(base: WorldBackbone, face: str, u: float, v: float) -> tuple[str, tup
     return "flat:" + ":".join(map(str, key)), point
 
 
+@lru_cache(maxsize=1 << 16)
+def _numbers(identity: str) -> tuple[int, ...]:
+    """The numbers of a port identity: every patch reads those of all channels it inherits."""
+    return tuple(map(int, identity.split(":")[1:]))
+
+
 def _native(base: WorldBackbone, address: CellAddress, port: FlowPort) -> tuple[float, float]:
-    values = tuple(map(int, port.port_id.split(":")[1:]))  # parsed millions of times
+    values = _numbers(port.port_id)
     if base.world.geometry == "sphere":
         (n, ns), (r, rs), (d, ds) = _FACE_AXES[address.face]
         denominator = values[n] * ns

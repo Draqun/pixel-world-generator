@@ -83,9 +83,16 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   39% in 0.10.0). About a quarter of the joins, measured one cell up each river, still meet at 75 to
   105 degrees, two side rivers entering
   one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
-  apart. Where three cells drain nowhere but into a fourth, mostly on valley floors, two rivers still
-  cross like roads: in 0.5% of the river cells on Earth-sized worlds and 0.4% on flat ones of 256 and
-  4,000 km (3.5% and 3.2% in 0.24.0; seeds 1 to 4, 7 and 42). Seen at 1 m, a course also has ruled stretches and some sharp corners.
+  apart. Two rivers still cross like roads where three enter one cell: because they have no other
+  way down, mostly on valley floors, or because every way down already has two rivers. That is 0.5% of the river cells on Earth-sized worlds and 0.4% on flat ones of 256 and
+  4,000 km (3.5% and 3.2% in 0.24.0; seeds 1 to 4, 7 and 42).
+- Seen at 1 m, a river can still run almost straight for some hundred metres. The longest piece within
+  3 m of a line is 310 to 470 m long in half of the 2 km windows sampled in 256 km, 4,000 km and
+  Earth-sized worlds, and 670 m at most (360 to 515 m and 920 m in 0.25.0). Rivers under 4 m wide turn
+  by more than 70 degrees once in 30 to 100 km, where no curve fitted (once in 4 to 9 km in 0.25.0).
+- Curved rivers cost about a quarter of the new lakes: 546 instead of 715 in 108 such windows (seeds 42,
+  7 and 1). A new lake needs a river inside its own patch to drain into. A straight river ran along the
+  border of two patches and served both; a curve lies in one of them.
 - New small lakes are fairly round, and some have a long, almost straight side.
 - A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
   a backbone lake is a pit about 1 m in radius.
@@ -490,6 +497,15 @@ are the same whichever export came first. A file that does not match its hash, o
 world, generator version or constants, stops the export. Older projects have no `countries/` and get
 it on their first export with borders.
 
+**Settlements.** A region export with `--settlements --borders` adds `settlements` to its
+`borders.json`, sorted by `id`: the `id` of every record of `settlements.json` and the `country` at
+its centre (`null` on a world with no countries). The centre alone decides, though a footprint may
+reach across the line, and it may lie outside the region. `settlements.json` does not change, and
+nothing about a settlement is stored with the countries. The preview fills the dry land of each
+footprint with the darkened colour of its country, rings it in the colour of its kind and marks the
+centre white; with `--roads` the roads are drawn too. The overview cannot do this yet:
+`world-overview` takes `--borders` or `--settlements`, not both.
+
 All constants are in `metadata.json`. Known limits: below about 200 m the line is smooth in a
 one-metre region; capitals chosen farthest apart often sit near coasts and world edges; the first
 export takes a fine-water search per capital (about 10 s each on an Earth-sized world on a busy
@@ -580,9 +596,10 @@ Every quadrilateral cell owns one routing site at its centre, its physical local
 and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. A cell drains
 to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop times
 the square root of the area that neighbour has gathered so far, from cells that flooded later. The drop makes a course follow a slope at
-an angle to the grid; the area makes it join a river beside it. A river with a choice does not pick a
-cell that two others already drain to, or have to: three inflows and the outflow would leave through
-the four edges and look like two crossing roads. The draw changes neither water levels nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
+an angle to the grid; the area makes it join a river beside it. A river does not pick a
+cell that two others already drain to, or have to, as long as another way down has room: three
+inflows and the outflow would leave through the four edges and look like two crossing roads. If all
+its ways down are taken twice, it draws among them all. The draw changes neither water levels nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
 representation is directly used as the parent of a 4 by 4 refinement patch; incoming flux crosses its
 shared ports.
 
@@ -646,8 +663,11 @@ the coarse allocation; it never adds that allocation again. All children drain t
 acyclic graph to the prescribed parent outlet. No upstream fine patch is evaluated.
 
 Parent-keyed routing uses the existing coordinate terrain as a suitability field. Published
-river geometry, widths and profiles remain immutable. Orthogonal child channel paths pass
-through their transport ports and stop at the first physical receiver. A candidate is excluded
+river geometry, widths and profiles remain immutable. A new channel follows child centres and
+transport ports, then becomes a curve through the same ports: an arc at every turn, a random swing
+where it would run straight through a child. It stops at the first physical receiver. If no curve
+passes the checks below, the straight line is used. Finer patches inherit the curve, so their rivers
+join it and their lakes avoid it. A candidate is excluded
 if that contact would create a lower sink than the containing child's prescribed outlet; it
 cannot divert the parent drainage budget into incidental water. Prescribed low inlets
 receive constrained routes around higher inherited carriers. Boundary-only channels constrain

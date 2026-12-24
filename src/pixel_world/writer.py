@@ -39,6 +39,7 @@ from pixel_world.borders import (
     check_borders,
     countries_record,
     region_border_preview,
+    settlement_countries,
     stored_countries,
     world_countries,
 )
@@ -256,7 +257,9 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
     if "borders" in meta:
         files[BORDER_RECORDS_LAYER] = "Countries of the world: value, capital and neighbours."
         files[BORDER_LAYER] = "Categorical uint8 countries, aligned with heightmap.png."
-        files[BORDER_PREVIEW_LAYER] = "Countries and their borders over relief; preview only."
+        files[BORDER_PREVIEW_LAYER] = (
+            "Countries, borders and any settlements over relief; preview only."
+        )
     projection = meta["projection"]
     if regional:
         grid = meta["grid"]
@@ -517,6 +520,15 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
             "along a river, the two banks belong to different countries.\n"
             f"{BORDER_PREVIEW_LAYER}: countries tinted over this region's relief, borders dark."
         )
+        if "settlements" in meta:
+            shading += (
+                f"\n\n{BORDER_RECORDS_LAYER} also lists `settlements`: the id of every record of\n"
+                f"{RECORDS_LAYER} and the country at its centre, also where the footprint reaches\n"
+                "across the line. In the preview the dry land of a footprint takes the darkened\n"
+                "colour of that country, with a ring in the colour of its kind and a white centre."
+            )
+            if "roads" in meta:
+                shading += " Roads are drawn too."
     return f"""# {kind}
 
 {_world_description(world)}{
@@ -1103,11 +1115,13 @@ def write_region(
     if biomes:
         arrays = region_layers(definition, region, ringed, category, found, kept, season)
         layers |= {name: encode_png(array) for name, array in arrays.items()}
+    settled, road_mask = [], None
     if settlements:
         sites = world_sites(definition, found)
         records, mask, preview = region_settlements(
             definition, region, pixels, category, kept["natural"], sites
         )
+        settled = records
         document = region_settlement_document(definition, region, records)
         layers |= {
             RECORDS_LAYER: canonical_json(document),
@@ -1116,6 +1130,7 @@ def write_region(
         }
     if roads:
         records, mask, preview = region_roads(definition, region, sites, pixels, category, preview)
+        road_mask = mask
         layers |= {
             ROAD_RECORDS_LAYER: _compact_json(region_road_document(definition, region, records)),
             ROADS_LAYER: encode_png(mask),
@@ -1126,10 +1141,20 @@ def write_region(
         project = load_project(out, expected=definition)  # the countries may be new to the index
         base = water_model(definition)[0]
         values = border_raster(base, countries, kept["carrier"], category)
-        preview = region_border_preview(countries, pixels, values, category)
+        document = border_document(definition, countries)
+        if settlements:
+            document["settlements"] = settlement_countries(base, countries, settled)
+        preview = region_border_preview(
+            countries,
+            pixels,
+            values,
+            category,
+            road_mask,
+            (settled, document.get("settlements", [])),
+        )
         layers |= {
             BORDER_LAYER: encode_png(values),
-            BORDER_RECORDS_LAYER: canonical_json(border_document(definition, countries)),
+            BORDER_RECORDS_LAYER: canonical_json(document),
             BORDER_PREVIEW_LAYER: encode_png(preview),
         }
     files = {
