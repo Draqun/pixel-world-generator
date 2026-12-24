@@ -43,7 +43,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 
 | Change | Status | Next action |
 | --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 29/29 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
+| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 30/30 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
 | biome-generation | ✅ 13/13 tasks; 0 slices remaining | Owner accepts the maps; then synchronize the spec and archive |
 | climate-bands | ✅ 4/4 tasks; 0 slices remaining | Owner acceptance, then synchronize and archive |
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |

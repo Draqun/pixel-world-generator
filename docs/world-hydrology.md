@@ -83,7 +83,9 @@ Known limits. The numbers were measured with default settings and seeds 42, 7, 1
   39% in 0.10.0). About a quarter of the joins, measured one cell up each river, still meet at 75 to
   105 degrees, two side rivers entering
   one cell from opposite sides still form a T, and even slopes can carry parallel rivers a few cells
-  apart. Seen at 1 m, a course also has ruled stretches and some sharp corners.
+  apart. Where three cells drain nowhere but into a fourth, mostly on valley floors, two rivers still
+  cross like roads: in 0.5% of the river cells on Earth-sized worlds and 0.4% on flat ones of 256 and
+  4,000 km (3.5% and 3.2% in 0.24.0; seeds 1 to 4, 7 and 42). Seen at 1 m, a course also has ruled stretches and some sharp corners.
 - New small lakes are fairly round, and some have a long, almost straight side.
 - A lake shore never rises at an overview anchor, so an anchor on a raised bank or near the shore of
   a backbone lake is a pit about 1 m in radius.
@@ -440,8 +442,9 @@ Every quadrilateral cell owns one routing site at its centre, its physical local
 and at most one downstream cell/outlet. Each has four canonical edge-midpoint ports. A cell drains
 to one of its lower neighbours that the flood reached earlier, drawn in proportion to the drop times
 the square root of the area that neighbour has gathered so far, from cells that flooded later. The drop makes a course follow a slope at
-an angle to the grid; the area makes it join a river beside it. The draw changes neither water levels
-nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
+an angle to the grid; the area makes it join a river beside it. A river with a choice does not pick a
+cell that two others already drain to, or have to: three inflows and the outflow would leave through
+the four edges and look like two crossing roads. The draw changes neither water levels nor lakes. Routing and local budgets are not assigned to shared geometry vertices. This
 representation is directly used as the parent of a 4 by 4 refinement patch; incoming flux crosses its
 shared ports.
 

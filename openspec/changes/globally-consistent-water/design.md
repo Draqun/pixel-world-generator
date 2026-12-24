@@ -331,7 +331,14 @@ not hide the grid. Two further steps do, to a large degree:
 - Receivers: a cell drains to one of its strictly lower neighbours that the flood reached earlier,
   drawn from the `world.water.routing` stream in proportion to the drop times the square root of the
   area that neighbour has gathered so far, highest-flooded cells first. Paths stay acyclic and surfaces, lakes and
-  sills do not depend on the draw. Equal levels flood in random order. Without the area, even slopes
+  sills do not depend on the draw. Equal levels flood in random order. A river with a choice avoids
+  being the third into a cell, where the four arms would form a cross; cells with one way down are
+  counted first, or half of the crosses would stay. It moves 1 to 3% of the
+  cells, and because the displacement follows the channels, everything drawn from them shifts too: by a
+  median of 34 m on 4,000 km and Earth-sized worlds, and by up to a cell beside a moved river. Ending the smaller
+  side river further down the outflow would remove every cross, but its slanted course cuts finer
+  cells at places their routing cannot follow: about one patch per join fell back to the last-resort
+  tree. Without the area, even slopes
   carried parallel rivers one cell apart; the full area instead of its root gave more T-shaped joins
   and more stretch.
 - Course smoothing: channels draining at least four cells are averaged along their path over

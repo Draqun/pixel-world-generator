@@ -1029,7 +1029,7 @@ def test_port_moved_off_a_child_boundary_by_roundoff_stays_on_it(seed, boundary,
 @pytest.mark.parametrize(
     "seed,resolution,address",
     [
-        (11, 8, ("+y", 0, 0, 0)),
+        (4, 8, ("+y", 0, 0, 0)),
         (15, 16, ("+x", 0, 1, 1)),
         (18, 8, ("-y", 0, 1, 1)),
         (22, 16, ("+x", 0, 0, 1)),

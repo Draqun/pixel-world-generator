@@ -238,7 +238,8 @@ def solve_backbone(
     lower neighbours in proportion to their drop times the square root of the area each has gathered
     so far, from cells that flooded later. The drop makes a path follow a slope that runs at an
     angle to the grid; the area makes it join a river beside it, or even slopes would carry parallel
-    rivers one cell apart. Equal levels flood in no preferred direction.
+    rivers one cell apart. A cell gets a third river only from cells that drain nowhere else. Equal
+    levels flood in no preferred direction.
     """
     finite(sea_level_m, "sea_level_m")
     ground = np.asarray(ground_m)
@@ -296,14 +297,26 @@ def solve_backbone(
     rank[order] = np.arange(size)
     if draws is not None:
         gathered = mesh.areas_m2.copy()
+        # Flooded earlier and strictly lower: no cycle, and no surface or sill changes.
+        below = [
+            [j for j in mesh.neighbours[i] if rank[j] < rank[i] and surface[j] < surface[i]]
+            for i in range(size)
+        ]
+        # The four arms of a cell with three inflows look like two crossing roads, so a river with
+        # a choice is never the third into a cell. Cells without a choice are counted beforehand.
+        fixed = np.array([len(lower) < 2 for lower in below]) & (targets >= 0)
+        only = [below[i][0] if below[i] else targets[i] for i in np.flatnonzero(fixed)]
+        inflows = np.bincount(np.array(only, dtype=np.int64), minlength=size)
         for i in reversed(order):  # every source comes before its receiver
-            # Flooded earlier and strictly lower: no cycle, and no surface or sill changes.
-            lower = [j for j in mesh.neighbours[i] if rank[j] < rank[i] and surface[j] < surface[i]]
+            lower, river = below[i], gathered[i] >= settings.min_river_area_m2
             if targets[i] >= 0 and lower:
+                if river:
+                    lower = [j for j in lower if sea[j] or inflows[j] < 2] or lower
                 pull = np.cumsum((surface[i] - surface[lower]) * np.sqrt(gathered[lower]))
                 targets[i] = lower[int(np.searchsorted(pull, draws[0][i] * pull[-1], side="right"))]
             if targets[i] >= 0:
                 gathered[targets[i]] += gathered[i]
+                inflows[targets[i]] += river and not fixed[i]
     lake = np.zeros(size, dtype=bool)
     lake_groups = []
     # Shallower depressions are crossed by rivers instead; fine lakes keep min_lake_depth_m.

@@ -531,6 +531,32 @@ def test_rivers_on_an_even_slope_join_the_larger_one_beside_them():
     assert np.mean(stepped[False]) < 0.14
 
 
+def test_a_river_with_a_choice_is_never_the_third_into_a_cell():
+    # Without lakes, whose outlets are chosen afterwards.
+    settings = replace(
+        enabled(), backbone_resolution=64, min_river_area_m2=1.0, min_backbone_lake_depth_m=100
+    )
+    mesh = water.backbone_mesh(replace(flat(), height_m=16000), settings)
+    size = len(mesh.cell_ids)
+    crowded = 0
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        ground = 1000 - mesh.positions[:, 1] / 25 + rng.uniform(0, 30, size)
+        drainage = water.solve_backbone(mesh, ground, 0.0, settings, draws=rng.random((2, size)))
+        targets, level = drainage.targets, drainage.surface_m
+        assert not drainage.lake_groups
+        inflows = np.bincount(targets[targets >= 0], minlength=size)
+        for cell in np.flatnonzero(inflows > 2):
+            crowded += 1
+            ways = [
+                [inflows[j] for j in mesh.neighbours[i] if level[j] < level[i]]
+                for i in np.flatnonzero(targets == cell)
+            ]
+            # Two may have come first; every other found all its ways down taken twice.
+            assert sum(len(way) > 1 and min(way) < 2 for way in ways) <= 2
+    assert crowded  # cells that drain nowhere else still meet
+
+
 @pytest.mark.parametrize("world", [flat(), flat(boundary="wrap_x"), sphere()])
 def test_receiver_draws_choose_the_way_down_and_nothing_else(world):
     settings = replace(enabled(), backbone_resolution=8)
