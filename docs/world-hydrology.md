@@ -181,7 +181,8 @@ climate simulation, and depends on the world and the position only.
   bilinearly at the carrier position, so wrap joins and cube edges are continuous. A world without
   sea has none. Lakes are not sea. It is not wind or rain: a mountain has no wet and no dry side.
 - Taking `dryness - mean` moves forest from the interiors to the coasts instead of removing it. The
-  share of forest changes by 2 to 6 percent of the land on the worlds checked. The wetland width still follows `climate` alone.
+  share of forest changes by 0.5 to 6 percent of the land on 4000 km and Earth-sized worlds. The wetland
+  width still follows `climate` alone.
 - `band` is 0 on flat and wrapped worlds. On spheres it depends on the band value
   `t = abs(latitude) + offset` in degrees, is linear between these points and constant beyond:
 
@@ -232,7 +233,7 @@ climate simulation, and depends on the world and the position only.
   0.6, 0.4 and 0.2) from the stream `world.biomes.wetland`; it widens the strip in places and breaks
   it off in others. The same value shapes what water adds to moisture.
 
-Known limit: today's terrain is gentle. On overviews of 16 km worlds rock covers 0.04 to 0.27
+Known limit: today's terrain is gentle. On overviews of 16 km worlds rock covers 0.05 to 0.34
 percent of the dry land (seeds 42, 7 and 1), up to 8 percent of a single 1 km region. It was not
 found on 256 km, 4000 km and Earth-sized worlds.
 
@@ -256,17 +257,18 @@ categories of the overview's own heights, so no water is sampled twice for the d
   and tundra, and lone water samples by the land around them.
 
 Known limits: wetland is narrower than a pixel on worlds above 128 m per pixel, so it barely shows
-there. On overviews of seeds 42 and 7 forest covers 27 to 47 percent of the land of bounded flat
-and Earth-sized worlds, and 23 to 66 percent of wrapped ones, the rest being mostly grassland. Rock shows on overviews of 16 km worlds only. Dryness is visible from about a thousand
+there. On overviews of seeds 42 and 7 forest covers 25 to 33 percent of the land of bounded flat
+and Earth-sized worlds, and 35 to 53 percent of wrapped ones; on flat worlds the rest is mostly
+grassland. Rock shows on overviews of 16 km worlds only. Dryness is visible from about a thousand
 kilometres: on 256 km and 16 km worlds it moves moisture by at most 5 of 255. Its shape is only as
 fine as the backbone (about 200 km on an Earth-sized world, 62 km on 4000 km), and ground 90 m above
 the sea of a 400 m height range is already fully dry, also near a coast. The snow edge stays within
 10 degrees of its season's line. Seasons are a fixed shift of 10 degrees: nothing melts gradually,
 water never freezes, the sea is never white and vegetation does not change.
 
-On Earth-sized worlds of seeds 42 and 7 desert covers 14 and 25 percent of the land and tundra 6 and
-5. The dry subtropical belt is weak where dry interiors dominate (seed 7), because dryness weighs as
-much as latitude there. The band constants were picked on these two worlds only.
+On Earth-sized worlds of seeds 42 and 7 desert covers 22.6 and 22.8 percent of the land and tundra 7.3
+and 6.2. Dryness weighs as much as latitude: about three quarters of that desert would be there without
+the moisture that latitude adds or takes. The band constants were picked on these two worlds only.
 
 ## Regional settlements
 
@@ -316,7 +318,7 @@ moves nothing. Only points whose disc lies inside the box count. If none fits, t
 other box is tried.
 
 - Prominence is the natural height above the mean of the ground 200 m to the four sides, over 5 m and
-  within -1 and 1. The land is smooth: 30 fortresses of a 256 km world stand 0.3 to 1.8 m
+  within -1 and 1. The land is smooth: 79 fortresses of two 256 km worlds stand 0.2 to 2.4 m
   above that mean.
 - The 24 m and `fresh_water_m` are metres on the ground, looked up in 64 directions. The score uses
   carrier metres, as moisture does. Water and joins count up to 128 m only: that much context every
@@ -329,9 +331,10 @@ other box is tried.
   one metre is within the limit of the kind. All constants are in `metadata.json`.
 - On a sphere the disc is measured on the ground, so it can be up to 1% off a circle in pixels.
 
-Cost: nearly all of it is refining water for the boxes. A box too far from the region to show there is
-not searched, and one that lies in the region reuses the region's own water. What remains are the boxes
-across the edge of the region, at most a few whatever its size.
+Cost: nearly all of it is refining water for the boxes. A box is searched when its footprint could show
+in the region. The box of a town or fortress is also searched when it could drop a settlement found that
+way, even if it cannot show itself. A box that lies in the region reuses the region's own water. What
+remains are boxes across or just beyond the edge of the region, at most a few whatever its size.
 
 ## Settlement overview
 

@@ -196,22 +196,23 @@ for a whole world. The finished code gives 4 towns, 11 to 23 villages and 0 to 2
   20: 1.2 to 1.5 times the CPU time of the region without the switch on 16 km and 256 km (six regions,
   1.3 to 3.3 s more), 1.5 and 1.7 times Earth-sized (14 and 30 s more). Peak memory grows by 30 to
   45 MiB. A 512 m box costs about 0.5 s of refining water, a 1024 m box 1.2 s, everything else about
-  0.1 s. So a box that cannot reach the region is not searched, and a box inside the region reuses the
-  region's query, which gives the same site. Boxes across the edge still take their own query.
-- [Empty tiles] 12 of 160 sampled land tiles had no fitting site (chance skipped): none of 16 at 16 km,
-  2 of 80 at 256 km, 5 of 40 at 4000 km, 5 of 24 Earth-sized. In 11 of them every candidate box was
-  ruled out from backbone data; those looked at were filled by a lake or were tundra.
-  On the same worlds 7 of 156 village tiles and 6 of 103 fortress tiles were empty.
+  0.1 s. So a box is searched only when its footprint could reach the region, or when it is the box of a
+  town or fortress that could drop a settlement found that way. A box inside the region reuses the
+  region's query, which gives the same site. Boxes across or beyond the edge take their own query.
+- [Empty tiles] 13 of 167 sampled land tiles had no fitting site for a town (generator 0.24.0, seeds 42
+  and 7, chance skipped): none of 3 at 16 km, 2 of 80 at 256 km, 3 of 60 at 4000 km, 8 of 24 Earth-sized.
+  In 11 of them every candidate box was ruled out from backbone data. On the same worlds 12 of 220
+  village tiles and 11 of 167 fortress tiles were empty.
 - [Villages often lie away from water] Within 128 m of fresh water stand 39% to 70% of the villages on
-  16 km and 256 km worlds, but only 15% of 27 on a 4000 km world and 1 of 7 Earth-sized. Few 2 km tiles
+  16 km and 256 km worlds, but only 14 of 57 on 4000 km worlds and 3 of 17 Earth-sized. Few 2 km tiles
   hold a backbone river there, and the first step sees no finer one. Left for the owner to judge; a
   water query of the whole village tile would mend it and cost more.
 - [Oases] Because 70% of the disc must be off the desert, only a green strip wide enough for that gets a
-  town. On an Earth-sized world (seed 42) 3 of 12 tiles with desert in the middle had a fitting site,
-  against 16 of 16 with grassland or forest there.
+  town. On an Earth-sized world (seed 42) 4 of 12 tiles with desert in the middle had a fitting site,
+  against 13 of 16 with grassland or forest there.
 - [Earth overview takes about 9 minutes under load] Opt-in, computed once per published variant.
-- [Fortresses have little high ground] On smooth terrain they stand 0.3 to 2.7 m above their
-  surroundings, 1.2 to 1.5 m in the median, on worlds of 256 km and more. Accepted;
+- [Fortresses have little high ground] On smooth terrain they stand -0.2 to 2.7 m above their
+  surroundings, 1.2 to 1.6 m in the median, on worlds of 256 km and more. Accepted;
   terrain is not changed here.
 - [Densities and weights are first guesses] Review them on the reference maps with the owner.
 - [Major towns are spread evenly] One per block gives a slightly regular pattern on open land.

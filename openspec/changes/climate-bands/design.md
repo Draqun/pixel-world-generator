@@ -64,7 +64,8 @@ IDs 6 desert and 7 tundra. First match wins:
 
 The 45 degree limit keeps a belt of grassland between desert and tundra. Without it, a 1 m region at
 60 degrees south showed sand against tundra. Deserts are not only subtropical: dry interiors at any
-latitude below 45 become desert, and on seed 7 they are most of the desert.
+latitude below 45 become desert. On seeds 42 and 7 about three quarters of the desert would be there
+without `band` in the moisture.
 
 Preview colours: desert (222, 198, 140), tundra (166, 164, 148). The overview preview above 128 m per
 pixel now takes the 3 x 3 majority among grassland, wooded (forest and wetland), desert and tundra;
@@ -114,10 +115,18 @@ Percent of dry land by area, today and with these rules:
 The prototype read all octaves for `band`, took the forest share from moisture as here, and smoothed
 the preview in its own code (0.02% of pixels differ from the real preview with today's rules).
 
+Generator 0.24.0, after the change to gradient noise (0.22.0), from the samples of the overview:
+
+| World | grassland | forest | desert | tundra | snow |
+| --- | --- | --- | --- | --- | --- |
+| Earth 42 | 32.8 | 30.2 | 22.6 | 7.3 | 7.0 |
+| Earth 7 | 31.0 | 33.1 | 22.8 | 6.2 | 6.8 |
+
 ## Risks / Trade-offs
 
-- [The belt is weak on some worlds] Dry interiors (dryness) weigh as much as latitude. On seed 7 the
-  map with bands hardly differs from a plain moisture threshold.
+- [The belt is weak] Dry interiors (dryness) weigh as much as latitude. Without `band` in the moisture
+  20% and 23% of the land (seeds 42 and 7) would have another biome, but three quarters of the desert
+  would stay.
 - [Band constants are first guesses] Picked on two Earth-sized worlds. Tune on the owner's pictures.
 - [Tundra edge is smooth at 1 m] It is as ragged as the snow edge, which is less than the edges of
   forest and desert.

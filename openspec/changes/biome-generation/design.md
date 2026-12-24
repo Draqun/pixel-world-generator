@@ -64,7 +64,7 @@ noise, dry land had an even strip of forest along every river.
 
 `dryness` arrives with its own slice and is zero before that. `mean` is its area-weighted mean over
 the world's land. Without it, dryness only removed forest (32% to 12% of the land on Earth, seed 42,
-already at weight 0.35). With it, the share of forest changes by 2 to 6 percent of the land, coasts get
+already at weight 0.35). With it, the share of forest changes by 0.5 to 6 percent of the land, coasts get
 wetter and interiors drier. At 0.35 the biome maps hardly changed; at 0.7 a regular ring appeared along coasts.
 The wetland width follows the climate alone.
 
@@ -188,7 +188,7 @@ with it, about 1%.
 
 The owner chose 7 degrees over 16 m: at the same area, a slope over 16 m gives connected patches
 where the 1 m slope gives scattered dashes. On overviews of 16 km worlds (seeds 42, 7 and 1) rock
-covers 0.04%, 0.27% and 0.07% of the dry land samples, and up to 8% of a single 1 km region. 256 km,
+covers 0.05%, 0.34% and 0.09% of the dry land samples, and up to 8% of a single 1 km region. 256 km,
 4000 km and Earth-sized worlds have none: their natural slopes over 16 m reach 4.8 to 5.7 degrees.
 
 The thresholds are versioned constants recorded in every biome metadata file. They are not part of
