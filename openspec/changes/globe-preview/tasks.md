@@ -15,7 +15,7 @@ Owner sees: `globe.png` of Earth 42 and Earth 7 with biomes.
 
 Owner sees: `globe.html` of Earth 42, turned with the mouse.
 
-- [ ] 2.1 Add `--html` with the self-contained viewer and its policy, and allow it in AGENTS.md; verify repeat bytes, the embedded image, no external address, and check drawing, mouse and keys in a browser by hand.
+- [x] 2.1 Add `--html` with the self-contained viewer and its policy, and allow it in AGENTS.md; verify repeat bytes, the embedded image, no external address, and check drawing, mouse and keys in a browser by hand.
 
 ## Workflow follow-up
 

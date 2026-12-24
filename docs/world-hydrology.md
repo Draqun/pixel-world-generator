@@ -225,9 +225,9 @@ water never freezes, the sea is never white and vegetation does not change.
 ## Globe picture
 
 `make world-globe PROJECT=path ARGS="--biomes"` draws a saved overview of a spherical world as four
-orthographic views: see [the README](../README.md#globe). It reads one saved file, so it is not part
-of the world's data and changes none of it. It is the way to judge coasts, rivers and lakes near the
-poles, which the equirectangular overview stretches.
+orthographic views; `--html` adds a viewer that turns it. See [the README](../README.md#globe). It
+reads one saved file, so it is not part of the world's data and changes none of it. It is the way to
+judge coasts, rivers and lakes near the poles, which the equirectangular overview stretches.
 
 ## Regional water
 

@@ -166,12 +166,22 @@ def world_globe(
     ),
     lon: float = typer.Option(0.0, "--lon", help="Longitude at the centre of the first view"),
     lat: float = typer.Option(0.0, "--lat", help="Latitude at the centre of the first view"),
+    html: bool = typer.Option(
+        False, "--html", help="Also write globe.html, which turns the globe in a browser"
+    ),
 ) -> None:
     """Draw a saved overview of a spherical world as a globe: four views in one picture."""
     try:
         world = load_project(project).definition
         directory = write_globe(
-            project, world, water=water, biomes=biomes, season=season, lon=lon, lat=lat
+            project,
+            world,
+            water=water,
+            biomes=biomes,
+            season=season,
+            lon=lon,
+            lat=lat,
+            html=html,
         )
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error

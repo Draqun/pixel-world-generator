@@ -57,6 +57,8 @@ Build them in this order; each depends on the previous one.
 - Other layers (water, biome, slope, roads, borders): separate PNGs, same size as the heightmap.
 - Entities (towns, villages, fortresses, bridges, borders): JSON.
 - Layout is x right, y down, pixel (0, 0) top left, so a layer overlays the heightmap 1:1.
+- A self-contained HTML viewer of a saved export (`world-globe --html`) is allowed as presentation;
+  the generator never reads it back.
 
 ## Code rules
 

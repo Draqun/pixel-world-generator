@@ -1,5 +1,6 @@
 """The globe shows the saved overview, at the right place, and is published like any export."""
 
+import base64
 import hashlib
 import json
 import re
@@ -193,6 +194,53 @@ def test_globe_is_drawn_from_the_saved_source_and_repeats(
     assert snapshots(paths[0]) == after
 
 
+@pytest.mark.parametrize(
+    "arguments,source",
+    [
+        ((), "overview/heightmap.png"),
+        (("--biomes",), "overview-biomes-spring/biome-preview.png"),
+    ],
+)
+def test_html_viewer_is_self_contained_and_changes_nothing_else(
+    capsys, tmp_path, saved, arguments, source
+):
+    paths = [tmp_path / name for name in ("first", "second")]
+    for path in paths:
+        shutil.copytree(saved, path)
+    centre_at = ("--lon", "100", "--lat", "-30")
+    plain = globe(capsys, paths[0], *arguments, *centre_at)
+    first, second = (globe(capsys, path, *arguments, *centre_at, "--html") for path in paths)
+
+    assert not (plain / "globe.html").exists()
+    assert "viewer" not in json.loads((plain / "metadata.json").read_bytes())
+    assert "globe.html" not in (plain / "README.md").read_text(encoding="utf-8")
+    assert first.name != plain.name and snapshots(first) == snapshots(second)
+    assert (first / "globe.png").read_bytes() == (plain / "globe.png").read_bytes()
+    assert json.loads((first / "metadata.json").read_bytes())["viewer"] == "globe.html"
+    assert_file_table(first)
+    record = next(r for r in load_project(paths[0]).coverage if r.area_id == first.name)
+    digests = {Path(name).name: digest for name, digest in record.artifacts}
+    assert digests["globe.html"] == hashlib.sha256((first / "globe.html").read_bytes()).hexdigest()
+
+    page = (first / "globe.html").read_text(encoding="utf-8")
+    [data] = re.findall(r'"data:image/png;base64,([A-Za-z0-9+/=]+)"', page)
+    (tmp_path / "embedded.png").write_bytes(base64.b64decode(data))
+    image = read_png(paths[0] / source)[0]
+    if image.ndim == 2:
+        grey = ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
+        image = np.repeat(grey[..., None], 3, 2)
+    np.testing.assert_array_equal(read_png(tmp_path / "embedded.png")[0], image)
+
+    code = page.replace(data, "")
+    assert not re.search(r"https?:|wss?:|[\"'(]//|fetch\(|XMLHttpRequest|@import|href=|src=", code)
+    assert (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"
+        in code
+    )
+    assert "__" not in code and "let lon = 100.0, lat = -30.0, zoom = 1;" in code
+    assert 'role="application"' in code and "aria-label=" in code and 'tabindex="0"' in code
+
+
 def test_missing_and_altered_sources_are_refused_before_writing(capsys, tmp_path):
     path = tmp_path / "world"
     world = sphere()
@@ -241,7 +289,7 @@ def test_bad_options_write_nothing(capsys, saved):
 def test_readme_globe_examples_run(tmp_path, saved):
     readme = Path("README.md").read_text(encoding="utf-8")
     variants = re.findall(r'make world-globe PROJECT=out/water-sphere ARGS="([^"]*)"', readme)
-    assert len(variants) == 2
+    assert len(variants) == 3
     path = tmp_path / "world"
     shutil.copytree(saved, path)
     for arguments in variants:
@@ -251,4 +299,4 @@ def test_readme_globe_examples_run(tmp_path, saved):
             check=True,
             capture_output=True,
         )
-    assert len(list((path / "globes").iterdir())) == 2
+    assert len(list((path / "globes").iterdir())) == 3

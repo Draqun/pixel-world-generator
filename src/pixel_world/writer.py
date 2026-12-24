@@ -1,5 +1,6 @@
 """Serialize generated map layers and metadata."""
 
+import base64
 import hashlib
 import json
 import os
@@ -627,12 +628,37 @@ def write_biome_overview(out: Path, definition: WorldDefinition, season: str = "
     return directory
 
 
+def _globe_viewer(image: NDArray[np.uint8], view: dict) -> bytes:
+    """`globe.html`: the packaged template with the picture and starting point filled in."""
+    page = Path(__file__).with_name("globe.html").read_text(encoding="utf-8")
+    values = {
+        "LON": str(view["lon"]),
+        "LAT": str(view["lat"]),
+        "RIM": str(RIM_DARKENING),
+        "BACKGROUND": ", ".join(map(str, BACKGROUND)),
+        "IMAGE": "data:image/png;base64," + base64.b64encode(encode_png(image)).decode("ascii"),
+    }
+    for name, value in values.items():
+        page = page.replace(f"__{name}__", value)
+    return page.encode("utf-8")
+
+
 def _globe_readme(world: WorldDefinition, meta: dict) -> str:
     files = {
         "README.md": "This generated, hash-indexed guide; edits invalidate the coverage hash.",
         "globe.png": "Four views of the sphere; a picture to look at, not data.",
         "metadata.json": "World identity, source file and its hash, and every drawing parameter.",
     }
+    viewer = ""
+    if "viewer" in meta:
+        files["globe.html"] = "Self-contained viewer: open it in a browser to turn the globe."
+        viewer = """
+## Turning the globe
+
+Open globe.html in a browser with WebGL 2. Drag or press the arrow keys to turn it; the mouse
+wheel, plus and minus zoom. It starts on the centre of the top left view and needs no network or
+other file. It shows the same source pixels, so zooming adds no detail. It is presentation only.
+"""
     source = meta["source"]
     lon, lat = (meta["views"][0][key] for key in ("lon", "lat"))
     look = (
@@ -658,7 +684,7 @@ Views are orthographic, as seen from very far away, two rows of two:
 {look}
 The rim is darkened to show the curve; there is no sun. Scale is true only at the centre of a
 view, and the picture holds no more detail than its source.
-"""
+{viewer}"""
 
 
 def write_globe(
@@ -670,6 +696,7 @@ def write_globe(
     season: str = "spring",
     lon: float = 0.0,
     lat: float = 0.0,
+    html: bool = False,
 ) -> Path:
     """Draw a saved overview as `globes/globe-<hash>/`; generates nothing, replaces nothing."""
     if definition.geometry != "sphere":
@@ -724,6 +751,8 @@ def write_globe(
             f"{SUBSAMPLES} x {SUBSAMPLES} samples per pixel"
         ),
     }
+    if html:  # absent otherwise, so a globe without a viewer keeps its identity
+        meta["viewer"] = "globe.html"
     metadata = canonical_json(meta)
     area_id = "globe-" + hashlib.sha256(metadata).hexdigest()
     directory = out / "globes" / area_id
@@ -735,6 +764,8 @@ def write_globe(
         "metadata.json": metadata,
         "README.md": _globe_readme(definition, meta).encode("utf-8"),
     }
+    if html:
+        files["globe.html"] = _globe_viewer(image, meta["views"][0])
     _publish(out, project, area_id, directory, files)
     return directory
 
