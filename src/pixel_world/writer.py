@@ -188,9 +188,9 @@ def _project_readme(world: WorldDefinition) -> str:
             "unless exported with --water none.\n"
             "Exports with --biomes add biome layers, `overview-biomes-<season>/` for the world.\n"
             "Regional exports with --settlements add towns, villages and fortresses,\n"
-            "with --roads also the roads between towns. `overview-settlements/` shows the\n"
-            "major towns of the world, `overview-borders/` its countries.\n"
-            "Bridges are absent, and regional exports have no borders."
+            "with --roads also the roads between towns, the lanes of villages, bridges and fords.\n"
+            "`overview-settlements/` shows the major towns of the world, `overview-borders/` its\n"
+            "countries. Regional exports have no borders."
         )
     return f"""# World project
 
@@ -245,7 +245,7 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         files[MASK_LAYER] = "Categorical uint8 settlement footprints, aligned with heightmap.png."
         files[SETTLEMENT_PREVIEW_LAYER] = "Footprints over relief and water; preview only."
     if "roads" in meta:
-        files[ROAD_RECORDS_LAYER] = "Roads that show in this region, as lines."
+        files[ROAD_RECORDS_LAYER] = "Roads, bridges and fords that show in this region."
         files[ROADS_LAYER] = "Categorical uint8 roads, aligned with heightmap.png."
         files[ROADS_PREVIEW_LAYER] = "Roads over the settlement preview; preview only."
     if "borders" in meta:
@@ -482,18 +482,24 @@ def _area_readme(world: WorldDefinition, meta: dict) -> str:
         legend = ", ".join(f"{code} = {name}" for name, code in ROAD_LEGEND.items())
         shading += (
             "\n\n## Roads\n\n"
-            f"{ROADS_LAYER} labels: {legend}. A road is {meta['roads']['width_m']:.0f} m wide.\n"
+            f"{ROADS_LAYER} labels: {legend}. A road is {meta['roads']['width_m']:.0f} m wide,\n"
+            f"a lane {meta['roads']['lane_width_m']:.0f} m.\n"
             "Roads join neighbouring large tiles of the world, from the edge of the footprint of\n"
             "the town or, in a tile without one, from a crossroads. They keep off steep ground,\n"
-            "sea and the lakes that the whole world knows. Water is not painted: a road stops at\n"
-            "the bank and goes on beyond it. There are no bridges or fords, no ways round small\n"
-            "lakes and no lanes to villages yet.\n\n"
+            "go round lakes and the sea, and cross rivers square to their course: brooks by\n"
+            f"a ford, rivers over {meta['roads']['water']['widest_ford_m']:.0f} m wide by a "
+            "bridge. Only bridges and fords\ncover water. Lanes lead from villages to the "
+            "nearest road.\n\n"
             f"{ROAD_RECORDS_LAYER} lists every road that shows in this region: a stable id, its\n"
-            "class, the tiles it joins (town:<tile> in settlements.json is the town there) and\n"
+            "class, the tiles it joins (town:<tile> in settlements.json is the town there; a lane\n"
+            "leads from village:<tile> to the roads of a large tile) and\n"
             "its lines: [x, y] points about 8 m apart, in metres from the top left corner of the\n"
-            "image, so a pixel is their whole part. The first and last may lie outside. Lines go\n"
-            "on over water. Roads that share ground each list it. Every region shows the same\n"
-            "roads."
+            "image, so a pixel is their whole part. The first and last may lie outside. Roads\n"
+            "that share ground each list it. gaps are places in the world where a road has no\n"
+            "dry way.\n"
+            "bridges and fords have a stable id, the roads that use them, both ends on dry\n"
+            "ground, their length and the river below; ground_m is null for an end outside the\n"
+            "image. Every region shows the same roads."
         )
     return f"""# {kind}
 
@@ -1055,7 +1061,7 @@ def write_region(
             SETTLEMENT_PREVIEW_LAYER: encode_png(preview),
         }
     if roads:
-        records, mask, preview = region_roads(definition, region, sites, category, preview)
+        records, mask, preview = region_roads(definition, region, sites, pixels, category, preview)
         layers |= {
             ROAD_RECORDS_LAYER: _compact_json(region_road_document(definition, region, records)),
             ROADS_LAYER: encode_png(mask),

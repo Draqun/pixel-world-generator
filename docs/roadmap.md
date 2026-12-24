@@ -10,7 +10,7 @@ remains in `openspec/changes/archive/` and the changelog.
 | 3 | [climate-bands](../openspec/changes/climate-bands/tasks.md) | Deserts, tundra and moisture by latitude on spherical worlds | ✅ 4/4 tasks complete; awaiting owner acceptance and archive |
 | 4 | [globe-preview](../openspec/changes/globe-preview/tasks.md) | Saved overviews of spherical worlds seen as a globe | ✅ Complete; 3/3 tasks; 0 slices remaining; awaiting the owner's acceptance |
 | 5 | [settlement-generation](../openspec/changes/settlement-generation/tasks.md) | Towns, villages and fortresses | ✅ 7/7 tasks complete; 0 slices remaining; awaiting owner acceptance and archive |
-| 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | 🚧 In progress; 2/7 tasks; 3 slices remaining: bridges, village lanes, major roads |
+| 6 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | 🚧 In progress; 5/7 tasks; 1 slice remaining: major roads and the overview |
 | 7 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | 🚧 In progress; 2/5 tasks; 2 slices remaining: borders on regions, then countries of settlements |
 | 8 | [grassland-kinds](../openspec/changes/grassland-kinds/tasks.md) | Savanna and steppe instead of one kind of open land | ✅ 2/2 tasks complete; awaiting the owner's decision on the plan and the maps |
 

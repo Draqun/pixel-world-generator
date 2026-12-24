@@ -18,14 +18,14 @@ Sections 2 and 3 are one PR, because both change the same lines of code.
 
 Owner sees: close-ups of a bridge, a ford and a road bending round a lake.
 
-- [ ] 2.1 Lead the wet stretches of roads anew and round small lakes; verify no road pixel on a lake, recorded gaps and identical overlapping regions, and report time (target under 10 s per 1 km region on flat worlds).
-- [ ] 2.2 Add square bridges and fords with their records; verify banks dry, the angle, the length limit, joins, double crossings and crossings near a cut.
+- [x] 2.1 Lead the wet stretches of roads anew and round small lakes; verify no road pixel on a lake, recorded gaps and identical overlapping regions, and report time (target under 10 s per 1 km region on flat worlds).
+- [x] 2.2 Add square bridges and fords with their records; verify banks dry, the angle, the length limit, joins, double crossings and crossings near a cut.
 
 ## 3. Village lanes
 
 Owner sees: a preview of one town tile with its lanes.
 
-- [ ] 3.1 Add the lane tree and village ends; verify town road bytes unchanged, no doubled lanes and order independence.
+- [x] 3.1 Add the lane tree and village ends; verify town road bytes unchanged, no doubled lanes and order independence.
 
 ## 4. Major roads and the overview
 

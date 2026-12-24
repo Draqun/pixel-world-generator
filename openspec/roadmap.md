@@ -48,7 +48,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 | climate-bands | ✅ 4/4 tasks; 0 slices remaining | Owner acceptance, then synchronize and archive |
 | globe-preview | ✅ 3/3 tasks; 0 slices remaining | Owner accepts the globe; then synchronize the spec and archive |
 | settlement-generation | ✅ 7/7 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
-| roads-and-bridges | 🚧 2/7 tasks; 3 slices remaining | Deliver bridges, fords and lake detours |
+| roads-and-bridges | 🚧 5/7 tasks; 1 slice remaining | Deliver major roads and the overview |
 | border-generation | 🚧 2/5 tasks; 2 slices remaining | Deliver natural lines and regions |
 | grassland-kinds | ✅ 2/2 tasks; 0 slices remaining | Owner accepts the plan and the maps; then synchronize the spec and archive after climate-bands |
 
