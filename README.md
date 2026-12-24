@@ -565,6 +565,33 @@ make world-overview PROJECT=out/water-sphere ARGS="--biomes --season winter"
 make region-export PROJECT=out/water-sphere ARGS="--x -512 --y -512 --width 1024 --height 1024 --anchor-lon -110 --anchor-lat 52.6382 --biomes --season winter"
 ```
 
+#### Globe
+
+`world-globe` draws an overview that a spherical world already has, so that shapes near the poles can
+be judged. It generates nothing and changes no export. Flat and wrapped worlds are rejected.
+
+| Options | Source drawn |
+| --- | --- |
+| none | `overview/heightmap.png`, grey by height |
+| `--water major` | `overview-major/water-preview.png` |
+| `--biomes`, with `--season` | `overview-biomes-<season>/biome-preview.png` |
+
+A source that was not exported is an error that names the `world-overview` command to run, and so is
+a source file that no longer matches its hash in `coverage.json`.
+
+```sh
+make world-overview PROJECT=out/water-sphere ARGS="--biomes"
+make world-globe PROJECT=out/water-sphere ARGS="--biomes"
+make world-globe PROJECT=out/water-sphere ARGS="--biomes --lon 100 --lat 30"
+```
+
+The export is `globes/globe-<hash>/` with `globe.png`, `metadata.json` and `README.md`; the hash is
+of the metadata, so each source and centre has its own directory, never replaced. `globe.png` holds
+four orthographic views: centred on `--lon` and `--lat` (0 and 0 by default), on the opposite point,
+on the north pole and on the south pole. Each view is `2 * columns / pi` pixels across, 652 for the
+default 1024 columns, so the picture is 1304 by 1304. The rim is darkened and there is no sun. In
+Python, `write_globe(out, definition, biomes=True)`.
+
 ### World commands and location selection
 
 Each command reads the saved definition; continuation does not accept seed, geography, dimensions

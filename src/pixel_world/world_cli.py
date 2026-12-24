@@ -23,6 +23,7 @@ from pixel_world.writer import (
     create_project,
     load_project,
     write_biome_overview,
+    write_globe,
     write_overview,
     write_region,
 )
@@ -147,6 +148,31 @@ def world_overview(
         else:
             write_overview(project, world, generate_overview(world), water=water)
             directory = project / ("overview" if water == "none" else "overview-major")
+    except (ValueError, OSError) as error:
+        raise click.BadParameter(str(error)) from error
+    typer.echo(
+        json.dumps({"directory": str(directory), "world_id": world.world_id}, sort_keys=True)
+    )
+
+
+def world_globe(
+    project: Path = PROJECT_OPTION,
+    water: str = typer.Option(
+        "none", help="none (the terrain overview) or major (the major-water overview)"
+    ),
+    biomes: bool = typer.Option(False, "--biomes", help="Draw the biome overview of --season"),
+    season: str = typer.Option(
+        "spring", "--season", help="spring, summer, autumn or winter; with --biomes only"
+    ),
+    lon: float = typer.Option(0.0, "--lon", help="Longitude at the centre of the first view"),
+    lat: float = typer.Option(0.0, "--lat", help="Latitude at the centre of the first view"),
+) -> None:
+    """Draw a saved overview of a spherical world as a globe: four views in one picture."""
+    try:
+        world = load_project(project).definition
+        directory = write_globe(
+            project, world, water=water, biomes=biomes, season=season, lon=lon, lat=lat
+        )
     except (ValueError, OSError) as error:
         raise click.BadParameter(str(error)) from error
     typer.echo(

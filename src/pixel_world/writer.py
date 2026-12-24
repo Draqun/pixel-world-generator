@@ -26,8 +26,16 @@ from pixel_world.biomes import (
     region_layers,
 )
 from pixel_world.conditioning import WaterConditioner, water_model
+from pixel_world.globe import (
+    BACKGROUND,
+    RIM_DARKENING,
+    SUBSAMPLES,
+    draw_globe,
+    globe_diameter,
+    view_centres,
+)
 from pixel_world.params import Params
-from pixel_world.png import write_png8, write_png16
+from pixel_world.png import encode_png, read_png, write_png8, write_png16
 from pixel_world.region_water import (
     GEOMETRY_TOLERANCE_M,
     check_region_water,
@@ -614,6 +622,118 @@ def write_biome_overview(out: Path, definition: WorldDefinition, season: str = "
         **{name: encode_png(array) for name, array in arrays.items()},
         "metadata.json": canonical_json(meta),
         "README.md": _area_readme(definition, meta).encode("utf-8"),
+    }
+    _publish(out, project, area_id, directory, files)
+    return directory
+
+
+def _globe_readme(world: WorldDefinition, meta: dict) -> str:
+    files = {
+        "README.md": "This generated, hash-indexed guide; edits invalidate the coverage hash.",
+        "globe.png": "Four views of the sphere; a picture to look at, not data.",
+        "metadata.json": "World identity, source file and its hash, and every drawing parameter.",
+    }
+    source = meta["source"]
+    lon, lat = (meta["views"][0][key] for key in ("lon", "lat"))
+    look = (
+        "Grey is terrain height, darker is lower."
+        if source["file"] == "heightmap.png"
+        else "Colours and relief shading are those of the source. The shading is lit from the\n"
+        "north-west of the map, so its direction turns around the poles."
+    )
+    return f"""# Globe
+
+{_world_description(world)}
+{_file_table(files)}
+## Reading the picture
+
+Drawn from {source["area"]}/{source["file"]} of this project; nothing was generated.
+Views are orthographic, as seen from very far away, two rows of two:
+
+- top left: centred on longitude {lon}°, latitude {lat}°, north up;
+- top right: the opposite point;
+- bottom left: the north pole, longitude {lon}° pointing down;
+- bottom right: the south pole, longitude {lon}° pointing up.
+
+{look}
+The rim is darkened to show the curve; there is no sun. Scale is true only at the centre of a
+view, and the picture holds no more detail than its source.
+"""
+
+
+def write_globe(
+    out: Path,
+    definition: WorldDefinition,
+    *,
+    water: str = "none",
+    biomes: bool = False,
+    season: str = "spring",
+    lon: float = 0.0,
+    lat: float = 0.0,
+) -> Path:
+    """Draw a saved overview as `globes/globe-<hash>/`; generates nothing, replaces nothing."""
+    if definition.geometry != "sphere":
+        raise ValueError("world-globe needs a spherical world; flat and wrapped worlds have none")
+    check_overview_water(definition, water)
+    check_region_biomes(definition, biomes, season)
+    if biomes and water != "none":
+        raise ValueError("choose --biomes or --water major, not both")
+    if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        raise ValueError("--lon must be within -180..180 and --lat within -90..90")
+    if biomes:
+        area, name, options = f"overview-biomes-{season}", "biome-preview.png", "--biomes"
+        options += f" --season {season}"
+    elif water == "major":
+        area, name, options = "overview-major", "water-preview.png", "--water major"
+    else:
+        area, name, options = "overview", "heightmap.png", ""
+
+    project = load_project(out, expected=definition)
+    recorded = {path: digest for record in project.coverage for path, digest in record.artifacts}
+    digest = recorded.get(f"{area}/{name}")
+    if digest is None:
+        arguments = f' ARGS="{options}"' if options else ""
+        raise ValueError(
+            f"no {area}/ in this project; export it first: "
+            f'make world-overview PROJECT="{out}"{arguments}'
+        )
+    source = out / area / name
+    if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+        raise ValueError(
+            f"{source} is missing or differs from its hash in coverage.json; restore the file "
+            "or use a fresh project"
+        )
+    image = read_png(source)[0]
+    if image.ndim == 2:  # heights: the grey of the major-water preview, without the water
+        image = overview_water_preview(image, np.zeros(image.shape, np.uint8))
+
+    meta = {
+        "kind": "globe",
+        "world_id": definition.world_id,
+        "seed": definition.seed,
+        "generator_version": __version__,
+        "source": {"area": area, "file": name, "sha256": digest},
+        "projection": "orthographic",
+        "views": [{"lon": x, "lat": y} for x, y in view_centres(lon, lat)],
+        "layout": "two rows of two, in the order of views",
+        "diameter_px": globe_diameter(image.shape[1]),
+        "rim_darkening": RIM_DARKENING,
+        "background_rgb": list(BACKGROUND),
+        "sampling": (
+            "bilinear, wrapped in longitude and continued across the poles; "
+            f"{SUBSAMPLES} x {SUBSAMPLES} samples per pixel"
+        ),
+    }
+    metadata = canonical_json(meta)
+    area_id = "globe-" + hashlib.sha256(metadata).hexdigest()
+    directory = out / "globes" / area_id
+    _refuse_existing(
+        project, area_id, directory, "this globe already exists; exports are never replaced"
+    )
+    files = {
+        "globe.png": encode_png(draw_globe(image, lon, lat)),
+        "metadata.json": metadata,
+        "README.md": _globe_readme(definition, meta).encode("utf-8"),
     }
     _publish(out, project, area_id, directory, files)
     return directory
