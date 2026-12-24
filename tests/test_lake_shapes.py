@@ -216,6 +216,22 @@ def test_ground_beside_a_lake_is_never_below_its_surface():
 
 
 @pytest.mark.usefixtures("undisplaced")
+@pytest.mark.parametrize("level", [120.0, 118.0])
+@pytest.mark.parametrize("ground", [110.0, 128.0])
+def test_no_edge_shows_where_the_banks_of_two_lakes_meet(level, ground):
+    base = dry()
+    lakes = [
+        square("lake:a", "lake", 9000, 9000, 100, 120.0),
+        square("lake:b", "lake", 9200, 9000, 100, level),
+    ]
+    x = np.arange(9104.5, 9196)
+    height = np.full(x.shape, (ground - base.world.height_min_m) / base.world.height_range_m)
+    conditioner = WaterConditioner(base, refined(base, footprints=lakes))
+    result = conditioner.apply(x, np.full(x.shape, 9050.5), height) * base.world.height_range_m
+    assert abs(np.diff(result, n=2)).max() < 0.02
+
+
+@pytest.mark.usefixtures("undisplaced")
 def test_a_shore_high_above_its_ground_reaches_the_level_of_the_lake():
     base = dry()
     lake = square("lake:a", "lake", 9000.4, 9000.4, 100, 120.0)

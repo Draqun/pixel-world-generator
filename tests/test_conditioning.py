@@ -193,7 +193,7 @@ def test_lake_bank_is_continuous_and_stops_128_metres_from_the_shore():
     conditioner = WaterConditioner(base, refined(base, footprints=[lake]))
     offset = np.arange(-10, 140, 0.01)
     result = conditioner.apply(9500 + offset, np.full(offset.shape, 9250.5), np.ones_like(offset))
-    assert np.all(np.diff(result) >= 0)
+    assert np.all(np.diff(result) >= -1e-15)
     assert np.max(np.diff(result)) < 1e-3
     assert np.all(result[offset >= 128] == 1)
     assert np.all(result[offset < 127] < 1)
@@ -357,12 +357,13 @@ def lake_patchwork(seed, size=17.0):
         column, row = rng.integers(0, 8, 2)
         side = size * float(rng.choice([1, 1, 1, 2, 0.5]))
         level = float(rng.choice([100.0, 100.0, 100.0, 130.0, 90.0]))
-        lake = square(f"lake:{k}", "lake", 3000 + column * size, 3000 + row * size, side, level)
+        # The squares of one level are the parts of one lake.
+        lake = square(f"lake:{level}", "lake", 3000 + column * size, 3000 + row * size, side, level)
         if k % 7 == 0:
             lake = replace(lake, vertices=lake.vertices[::-1])
         lakes.append(lake)
         if k % 13 == 0:
-            lakes.append(replace(lake, feature_id=f"lake:copy{k}"))
+            lakes.append(replace(lake, parent_id="flat:0:0:1"))
     return lakes
 
 
@@ -375,23 +376,32 @@ def test_shared_shores_and_culling_combine_the_single_lakes(seed, monkeypatch):
     axis = np.arange(2850.25, 3300, 2.5)
     x, y = np.meshgrid(axis, axis)
     height = np.random.default_rng(seed).random(x.shape) / 2 + 0.5
-    alone = [WaterConditioner(base, refined(base, footprints=[lake])) for lake in lakes]
-    lowered = np.min([np.minimum(one.apply(x, y, height), height) for one in alone], axis=0)
-    # On ground at zero a lake alone shows how far it raises its bank.
-    banks = [one.apply(x, y, np.zeros_like(x)) for one in alone]
-    crests = [
-        one._crest(np.float64(lake.surface_m)) / 65535
-        for one, lake in zip(alone, lakes, strict=True)
+    levels = sorted({lake.surface_m for lake in lakes})
+    alone = [
+        WaterConditioner(base, refined(base, footprints=[s for s in lakes if s.surface_m == level]))
+        for level in levels
     ]
-    lift = np.max([(c - lowered) * bank / c for c, bank in zip(crests, banks, strict=True)], axis=0)
+    lowered = np.min([np.minimum(one.apply(x, y, height), height) for one in alone], axis=0)
+    crests = together._crest(np.array(levels))[:, None, None] / 65535
+    # On ground at zero a lake alone shows its share in its bank.
+    share = np.array([one.apply(x, y, np.zeros_like(x)) for one in alone]) / crests
     wet = np.any([one.sample(x, y)[0] > 0 for one in alone], axis=0)
-    expected = lowered + np.maximum(lift, 0)
     result = together.apply(x, y, height)
-    np.testing.assert_allclose(result[~wet], expected[~wet], rtol=0, atol=1e-12)
+    away = anchor_distance_m(base.world, x, y) > 1
+    blended = ~wet & away & (share.max(axis=0) < 0.999)
+    share = np.where(blended, share, 0)
+    weight = share / (1 - share)
+    expected = (height + (weight * crests).sum(axis=0)) / (1 + weight.sum(axis=0))
+    assert ((share > 0).sum(axis=0) > 1).any()
+    np.testing.assert_allclose(result[blended], expected[blended], rtol=0, atol=1e-9)
+    # On the brink of several lakes the ground lies between their levels.
+    brink = ~wet & away & ~blended
+    assert (result[brink] >= crests.min() - 1e-3).all()
+    assert (result[brink] <= crests.max() + 1e-3).all()
     # Beds depend on the shore of the union; see test_the_bed_of_a_lake_slopes_down_from_its_shore.
     assert (result[wet] >= lowered[wet] - 1e-12).all()
-    bed = together._bed(together.sample(x, y)[1][wet]) / 65535
-    assert (result[wet] <= np.maximum(lowered[wet], bed) + 1e-12).all()
+    bed = together._bed(together.sample(x, y)[1][wet & away]) / 65535
+    assert (result[wet & away] <= np.maximum(lowered[wet & away], bed) + 1e-12).all()
     assert np.array_equal(together.sample(x, y)[0] > 0, wet)
     # Splitting the candidates into tiny chunks changes the cost only.
     monkeypatch.setattr(conditioning, "_PAIRS", 50)

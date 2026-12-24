@@ -833,15 +833,20 @@ anchors are about 31 m apart, so no new lake of the minimum 4,096 m² fits. Lowe
 terrain to water and raises it only at lakes. Each wet bed is at least one 16-bit height step below its water surface. River banks blend
 back to untouched terrain at twice the channel width from the centreline, at most 128 m; sea and
 lake banks end 128 m from the shore. Beyond that, terrain is identical to an unconditioned world.
-Overlapping constraints take the lowest bed. A surface too low to encode a submerged bed is an
+Overlapping beds, and overlapping banks of rivers and seas, take the lowest height. Banks of lakes are blended (see below). A surface too low to encode a submerged bed is an
 error, not a dry pixel.
 
 The result depends only on position, original height and canonical geometry, so tiles, crops and
 request order give identical samples. Finer influence fades to zero within 1 m of an anchor.
 Dry ground beside a river may still lie below its surface: conditioning never builds levees there.
 
-Within 128 m of a lake, dry ground is raised so that the shore is never below the water: fully within
-4 m of the shore and less and less away from it. Raised ground keeps the finest detail of the terrain and slopes
+Within 128 m of a lake, dry ground is drawn to the lake's surface, so that the shore is never below the
+water: fully within 4 m of the shore and less and less away from it. Where several lakes are near, the
+height is a weighted mean of the ground, with weight 1, and the surface of every lake in reach. The
+weight of a lake is `(1 - s) / s`, where `s` rises smoothly from 0 at 4 m to 1 at 128 m from its
+nearest shore. The mean changes smoothly, so no crease shows halfway between two lakes; up to 0.39.0
+the nearest water alone decided there. A lake with several sharp inner corners can still show a faint
+crease of its own, where two parts of its shore are equally near. Raised ground keeps the finest detail of the terrain and slopes
 down to a river over the last 24 m beside it. The bed of a lake starts just below the surface at the
 shore and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
 

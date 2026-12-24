@@ -249,7 +249,10 @@ Ocean and lake bank transitions are likewise bounded to 128 m from their fixed s
 Use an analytic distance/profile field from canonical world geometry; overlapping constraints
 combine by minimum bed elevation in a stable order.
 Within 128 m of a lake, dry ground is raised to at least the lake's surface at the shore, fading out
-with distance; otherwise land beside a lake lies below its water, by up to 4.9 m in 0.12.0. It keeps
+with distance; otherwise land beside a lake lies below its water, by up to 4.9 m in 0.12.0. Between
+lakes the height is a mean of the ground and of each lake's surface, weighted by the distance to that
+lake. Rejected: the highest of the single banks, which left a straight crease halfway between two
+lakes. Lakes are added in the order of their level and name, so a region equals its parts. It keeps
 the 32 m and 8 m octaves of the terrain detail and slopes down to rivers over 24 m. The bed of a lake
 is raised likewise within 24 m of the shore, up to one quantum below the surface: raising the dry
 side alone left a step of 0.8 m (median) at the waterline. Nothing is raised at overview anchors,
