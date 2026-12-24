@@ -536,7 +536,7 @@ class WaterConditioner:
             tiles.append(block[useful])
             edges.append(edge[useful])
         tiles, edges = np.concatenate(tiles), np.concatenate(edges)
-        order = np.argsort(tiles, kind="stable")
+        order = np.lexsort((self._shore_group[edges], tiles))
         tiles, edges = tiles[order], edges[order]
         start = np.searchsorted(tiles, tile, "left")
         count = np.searchsorted(tiles, tile, "right") - start
@@ -548,18 +548,17 @@ class WaterConditioner:
         level, fine = self._group_level[group], self._group_fine[group]
         surface = covered[fine.astype(np.intp), sample]
         used = (level < surface) | ((level == surface) & (self._group_code[group] == _SHORE))
-        sample, edge = sample[used], edge[used]
-        level, fine = level[used], fine[used]
-        distance = self._shore_distance(points[sample], edge)
+        sample = sample[used]
+        distance = self._shore_distance(points[sample], edge[used])
         near = distance < self._bank_m
-        code = self._group_code[group[used][near]]  # sample() never asks for banks
+        body = group[used][near]
         return self._shape_hit(
             sample[near],
             distance[near],
-            level[near],
-            code,
-            fine[near],
-            group[used][near],
+            self._group_level[body],
+            self._group_code[body],  # sample() never asks for banks
+            self._group_fine[body],
+            body,
         )
 
     def _shape_hit(
@@ -622,13 +621,22 @@ class WaterConditioner:
         # What an overview anchor keeps, and what the ground is a metre away from it.
         coarse, shaped = ground.copy(), ground.copy()
         code_at = np.full(ground.size, _SHORE, np.uint8)
-        shores, (shore_at, river_at) = [], np.full((2, ground.size), math.inf)
+        shores, (shore_at, river_at, level_at) = [], np.full((3, ground.size), math.inf)
         for sample, distance, wet, limit, surface, code, fine, body in self._hits(points, x, y):
             # The lowest code wins: sea, lake, river; the banks of a sea are 0.
             used = (code > 0) & (distance <= wet + _TOLERANCE_M)
             np.minimum.at(code_at, sample[used], code[used])
-            raw = ground[sample]
+            used &= code == _LAKE
+            np.minimum.at(level_at, sample[used], surface[used])
             shore, river = code == _SHORE, code == _RIVER
+            np.minimum.at(river_at, sample[river], (distance - wet)[river])
+            if shore.any():
+                np.minimum.at(shore_at, sample[shore], distance[shore])
+                shores.append((sample[shore], body[shore], distance[shore], surface[shore]))
+                used = ~(shore & fine)  # banks of new lakes are only blended, below
+                sample, distance, wet, limit = (v[used] for v in (sample, distance, wet, limit))
+                surface, shore, fine = surface[used], shore[used], fine[used]
+            raw = ground[sample]
             # Dry ground meets a lake at its surface, or it would dip before it rises.
             bed = np.where(shore, self._crest(surface), self._bed(surface)) / 65535
             t = np.clip((distance - wet) / (limit - wet), 0, 1)
@@ -637,15 +645,9 @@ class WaterConditioner:
             lowered = np.minimum(np.where(distance <= wet + _TOLERANCE_M, bed, lowered), raw)
             np.minimum.at(coarse, sample[~fine], lowered[~fine])
             np.minimum.at(shaped, sample[~shore], lowered[~shore])
-            np.minimum.at(river_at, sample[river], (distance - wet)[river])
-            if shore.any():
-                np.minimum.at(shore_at, sample[shore], distance[shore])
-                shores.append((sample[shore], body[shore], distance[shore], surface[shore]))
         change, share_at = np.zeros((2, ground.size))
-        level_at = np.full(ground.size, -math.inf)
         if shores:
             sample, distance, surface = self._nearest_shores(shores)
-            np.maximum.at(level_at, sample, surface)
             change, share_at = self._blend(sample, distance, surface, shaped)
         dry = code_at == _SHORE
         lift = np.maximum(change, 0)
@@ -659,7 +661,7 @@ class WaterConditioner:
         if texture is not None:
             added += share_at[near] * away * aside * np.maximum(texture(start + near), 0)
         shaped[near] += added
-        # In a lake its own shore is the nearest and the highest of those found.
+        # In a lake its own shore is the nearest, but that of another may be higher.
         under = np.flatnonzero((shore_at < _SHELF_M) & (code_at == _LAKE))
         t = shore_at[under] / _SHELF_M
         rise = np.maximum(self._bed(level_at[under]) / 65535 - shaped[under], 0)
@@ -674,10 +676,11 @@ class WaterConditioner:
     def _nearest_shores(shores: list) -> tuple:
         """Sample, distance and level once per sample and lake, in the order of the lakes."""
         sample, body, distance, surface = map(np.concatenate, zip(*shores, strict=True))
-        order = np.lexsort((body, sample))
-        sample, body = sample[order], body[order]
+        if (np.diff(sample * (body.max(initial=0) + 1) + body) < 0).any():  # often in order
+            order = np.lexsort((body, sample))
+            sample, body, distance, surface = (v[order] for v in (sample, body, distance, surface))
         first = np.flatnonzero(np.diff(sample, prepend=-1) | np.diff(body, prepend=-1))
-        return sample[first], np.minimum.reduceat(distance[order], first), surface[order[first]]
+        return sample[first], np.minimum.reduceat(distance, first), surface[first]
 
     def _blend(
         self, sample: NDArray, distance: NDArray, surface: NDArray, height: NDArray

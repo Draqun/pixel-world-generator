@@ -847,8 +847,8 @@ weight of a lake is `(1 - s) / s`, where `s` rises smoothly from 0 at 4 m to 1 a
 nearest shore. The mean changes smoothly, so no crease shows halfway between two lakes; up to 0.39.0
 the nearest water alone decided there. A lake with several sharp inner corners can still show a faint
 crease of its own, where two parts of its shore are equally near. Raised ground keeps the finest detail of the terrain and slopes
-down to a river over the last 24 m beside it. The bed of a lake starts just below the surface at the
-shore and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
+down to a river over the last 24 m beside it. The bed of a lake starts just below its own surface
+at the shore, also beside a higher lake, and slopes down to its depth over 24 m. Nothing is raised at overview anchors or beside a sea.
 
 ## Determinism and resource limits
 

@@ -15,7 +15,7 @@ from pixel_world.water_refinement import (
     refine_patch,
     root_cells,
 )
-from test_conditioning import backbone, dry, refined, river, square, world
+from test_conditioning import assert_submerged, backbone, dry, refined, river, square, world
 from test_displacement import packed_lakes
 
 BANK = 1 / 16
@@ -229,6 +229,34 @@ def test_no_edge_shows_where_the_banks_of_two_lakes_meet(level, ground):
     conditioner = WaterConditioner(base, refined(base, footprints=lakes))
     result = conditioner.apply(x, np.full(x.shape, 9050.5), height) * base.world.height_range_m
     assert abs(np.diff(result, n=2)).max() < 0.02
+
+
+@pytest.mark.usefixtures("undisplaced")
+@pytest.mark.parametrize("kind", ["lake", "sea", "river"])
+def test_a_new_lake_keeps_its_bed_beside_higher_backbone_water(kind):
+    base = dry()
+    cells, channel = root_cells(base), []
+    if kind == "river":
+        channel = [river("river:a", [(9080, 8900), (9080, 9200)], [125.0, 125.0], 20.0)]
+    else:
+        higher = square("backbone:a", kind, 9000, 9000, 100, 125.0)
+        cells = (replace(cells[0], footprints=(higher,)), *cells[1:])
+    lake = square("lake:b", "lake", 9130, 9000, 60, 120.0)
+    conditioner = WaterConditioner(base, refined(base, channel, [lake]), cells)
+    x, y = np.meshgrid(np.arange(9050.5, 9240), np.arange(8960.5, 9100))
+    away = anchor_distance_m(base.world, x, y) > 1
+    for ground in (110.0, 128.0):
+        height = np.full(x.shape, (ground - base.world.height_min_m) / base.world.height_range_m)
+        category, surface = assert_submerged(base, conditioner, x[away], y[away], height[away])
+        assert set(np.unique(category)) == {0, 2} | {{"sea": 1, "lake": 2, "river": 3}[kind]}
+        assert set(surface[category > 0]) == {120.0, 125.0}
+        # Between the two waters the ground is no cliff, and it is not below the lake at its shore.
+        result = conditioner.apply(x, y, height)
+        metres = base.world.height_min_m + result * base.world.height_range_m
+        between = metres[y[:, 0] == 9030.5][0, (x[0] > 9100) & (x[0] < 9130)]
+        assert between[-1] >= 120 and abs(np.diff(between)).max() < 1
+        part = np.s_[40:, 60:120]
+        assert np.array_equal(conditioner.apply(x[part], y[part], height[part]), result[part])
 
 
 @pytest.mark.usefixtures("undisplaced")
