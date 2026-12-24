@@ -333,7 +333,14 @@ def test_readme_hydrology_examples_run(tmp_path, args):
 def test_readme_overview_water_examples_run(tmp_path):
     readme = Path("README.md").read_text(encoding="utf-8")
     variants = re.findall(r'world-overview PROJECT=out/water-flat ARGS="([^"]*)"', readme)
-    assert variants == ["--water none", "--water major", "--biomes", "--settlements", "--borders"]
+    assert variants == [
+        "--water none",
+        "--water major",
+        "--biomes",
+        "--settlements",
+        "--roads",
+        "--borders",
+    ]
     path = tmp_path / "w"
 
     def make(target, args):
@@ -349,10 +356,12 @@ def test_readme_overview_water_examples_run(tmp_path):
     areas = [record.area_id for record in load_project(path).coverage]
     assert areas == [
         "countries",
+        "major-roads",
         "overview",
         "overview-biomes-spring",
         "overview-borders",
         "overview-major",
+        "overview-roads",
         "overview-settlements",
     ]
 
@@ -436,13 +445,13 @@ def test_flat_world_artifact_golden(capsys, tmp_path):
         old_data_digest.update(name.encode() + file_hash.encode())
     # Preserve the pre-guide golden after removing only the additive documentation entries.
     assert old_data_digest.hexdigest() == (
-        "4cab2069ae0c2b17013be989ee3ada79fc660df3155479053dc7b956599c3172"
+        "7312c1b53fc209a1d7a62edb683567549ae78fd94d121c488e587d99a3043e01"
     )
     # Includes definition, coverage, overview and PNG/R16/metadata for the eroded region.
     # Spherical projection floats vary across platforms; their complete artifacts are compared
     # within one platform in test_end_to_end_order_cache_independence_and_partition_hashes.
     # Update deliberately when adding artifacts; numerical changes also bump the version.
-    assert digest.hexdigest() == "28ceccace53550e13529d6300ab2606caf6ed538c8ebb568cdbdac31d8ab290c"
+    assert digest.hexdigest() == "60e0a1f22aa2cb79313cbabda68c4f5c38e74e2f54d17c27443410920c6e5993"
 
 
 @pytest.mark.parametrize("geometry,resolution", [("flat", 8192), ("sphere", 1024)])

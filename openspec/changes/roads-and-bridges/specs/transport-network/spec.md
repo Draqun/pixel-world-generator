@@ -73,12 +73,13 @@ stand within 20 m of a river join. Roads that cross at one place SHALL share one
 - **THEN** the crossing is a ford
 
 ### Requirement: The overview shows major roads
-`world-overview --roads` SHALL publish the major road lines. A region SHALL meet such a line in every
-town tile the line crosses, and SHALL mark the road as major.
+`world-overview --roads` SHALL publish the major road lines. In every town tile that a line crosses, and
+does not only clip, regions SHALL draw a major road: through the town if its area lies near the line, else
+through a point of the line.
 
 #### Scenario: Region on a major road
 - **WHEN** a region is exported in a tile crossed by an overview line
-- **THEN** the region holds a major road that passes through a point of that line
+- **THEN** the roads of that tile include a major road, unless fine water leaves no dry way
 
 ### Requirement: Road files are consistent
 `roads.png` SHALL be aligned with the heightmap: 0 none, 1 lane, 2 road, 3 major, 4 bridge, 5 ford.
