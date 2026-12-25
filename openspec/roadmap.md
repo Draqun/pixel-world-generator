@@ -1,10 +1,8 @@
 # World generation roadmap and recovered decisions
 
-This is a planning index, not evidence that pending features are implemented. Current main specs
-cover seeded terrain, standalone surface water, world geography, regional materialization, biomes,
-settlements, the globe preview, interactive CLI, generated output documentation and release management.
-All tasks of the three open changes are complete; each awaits owner acceptance of its maps, then spec
-synchronization and archive. Each tasks section is one PR.
+This is a planning index. The main specs cover seeded terrain, standalone surface water, world
+geography, world water, regional materialization, biomes, settlements, roads and bridges, borders, the
+globe preview, interactive CLI, generated output documentation and release management. No change is open.
 
 ## Sources and confidence
 
@@ -41,11 +39,7 @@ Only unfinished lifecycle work belongs in this table. Archived changes are remov
 `changes/archive/` and the changelog for completed work. Status markers follow the
 [public roadmap legend](../docs/roadmap.md#status-legend).
 
-| Change | Status | Next action |
-| --- | --- | --- |
-| [globally-consistent-water](changes/globally-consistent-water/proposal.md) | ✅ 30/30 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
-| roads-and-bridges | ✅ 7/7 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
-| border-generation | ✅ 5/5 tasks; 0 slices remaining | Owner acceptance of the maps, then spec sync and archive |
+No change is open: all planned stages are archived.
 
 The unimplemented `terrain-layouts` plan is absorbed into `planetary-world-regions`, not archived
 as completed work. Geography selection and terrain contract changes have one owner. Island
@@ -67,8 +61,6 @@ remains the legacy command default for compatibility, not the mandatory shape of
 Each numbered tasks section remains one implementation PR. Do not start the next section before
 its PR is open. This planning revision does not mark any implementation task complete.
 
-Next accept, synchronize and archive globally-consistent-water, roads-and-bridges and
-border-generation, in this order.
 Do not run edge-seeded local water on arbitrary exported regions as if their edges were oceans.
 
 Unsigned samples remain heights above the encoded minimum. With the saved sea datum,
@@ -82,7 +74,7 @@ These are new planning choices for owner review, not historical agreements:
 
 - Standalone water: boundary-connected ocean, priority-flood lake surfaces, exact raster catchment
   accumulation, acyclic flat routing and bounded channel symbols.
-- World-linked water ([proposal](changes/globally-consistent-water/proposal.md)): bounded global
+- World-linked water ([proposal](changes/archive/2026-12-25-globally-consistent-water/proposal.md)): bounded global
   backbone plus canonical refinement; model-estimated drainage, stable cross-region features,
   optional major-only overview and smaller regional water. New enabled worlds include versioned
   terrain conditioning; water visibility does not change terrain. Exact metre-scale global

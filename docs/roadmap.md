@@ -3,11 +3,8 @@
 Only unfinished work is listed below. Remove archived changes from the queue; their history
 remains in `openspec/changes/archive/` and the changelog.
 
-| Order | Change | Scope | Status / next step |
-| --- | --- | --- | --- |
-| 1 | [globally-consistent-water](../openspec/changes/globally-consistent-water/tasks.md) | Shared hierarchical water, optional major-water overview and smaller regional waterways | ✅ 30/30 tasks complete; enabled worlds have believable relief, natural water shapes, irregular small lakes, rivers that no longer follow the routing grid and join at natural angles, conditioned terrain, a major-water overview and detailed regional water; awaiting owner acceptance, then spec sync and archive |
-| 2 | [roads-and-bridges](../openspec/changes/roads-and-bridges/tasks.md) | Terrain-aware roads and river crossings | ✅ 7/7 tasks complete; awaiting owner acceptance and archive |
-| 3 | [border-generation](../openspec/changes/border-generation/tasks.md) | Territories and border layers | ✅ 5/5 tasks complete; awaiting owner acceptance and archive |
+**Nothing is open.** Terrain, water, biomes, settlements, roads and bridges, and borders are done and
+archived. New work starts with a proposal and a row here, with the columns order, change, scope and status.
 
 ## Status legend
 

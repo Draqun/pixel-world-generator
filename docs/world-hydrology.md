@@ -3,8 +3,8 @@
 Worlds created with `--hydrology hierarchical` have a persistent water network, and their overview
 and regional terrain are conditioned to it. The overview can optionally show major water and
 regions export detailed water. Water has [natural shapes](#natural-shapes). None of this changes
-worlds without hydrology or standalone maps. See the
-[tracked tasks](../openspec/changes/globally-consistent-water/tasks.md) for open work.
+worlds without hydrology or standalone maps. The rules are in the
+[world hydrology specification](../openspec/specs/world-hydrology/spec.md).
 
 ## Coarse relief
 

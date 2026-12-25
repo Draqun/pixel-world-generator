@@ -38,7 +38,18 @@ Guides SHALL state which layers are available or omitted, using the output's rec
 - **WHEN** a region is exported
 - **THEN** its README states its grid location, projection where applicable and one-metre sampling
 - **AND** explains shared vertical encoding and points to metadata for projection limits
-- **AND** explicitly says that world-linked water and other omitted layers are absent
+- **AND** describes included water layers and explicitly identifies every omitted layer
+
+#### Scenario: Hydrology-enabled output
+- **WHEN** an overview or region includes world-linked water
+- **THEN** its guide explains the categorical legend, water.json, model identity and physical scales
+- **AND** distinguishes major-only display, detailed procedural coverage and unresolved smaller water
+- **AND** identifies symbolic overview widths, terrain conditioning and unavailable exact drainage
+
+#### Scenario: Hidden water
+- **WHEN** an enabled world is exported without a water layer
+- **THEN** its guide explains that water is omitted from this presentation rather than absent from the world
+- **AND** does not describe sea-datum terrain shading as a water network
 
 ### Requirement: Reference suites provide an entry point
 Each successful regional-reference or overview-reference run SHALL write a README in the suite
