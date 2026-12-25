@@ -8,7 +8,7 @@ constraints for later environmental, settlement and transport generation.
 ## Requirements
 
 ### Requirement: Sea has a recorded datum and ocean connectivity
-Sea SHALL consist of below-sea-level cells connected to the map boundary through below-sea-level
+For legacy standalone maps, sea SHALL consist of below-sea-level cells connected to the map boundary through below-sea-level
 neighbours. The sea datum SHALL be recorded in metres above the encoded height minimum.
 Sea-relative elevation SHALL equal encoded elevation in metres minus that datum.
 
@@ -25,7 +25,7 @@ Sea-relative elevation SHALL equal encoded elevation in metres minus that datum.
 - **THEN** the sea mask is empty and hydrology still terminates
 
 ### Requirement: Lakes occupy retained depressions
-Depressions with a spill outlet SHALL retain lake water up to that spill level, subject to a
+For legacy standalone maps, depressions with a spill outlet SHALL retain lake water up to that spill level, subject to a
 recorded minimum-depth threshold. Sea cells SHALL NOT be reclassified as lakes. Depression
 handling SHALL preserve original terrain values.
 
@@ -39,7 +39,7 @@ handling SHALL preserve original terrain values.
 - **THEN** no artificial lake or endless drainage loop is introduced
 
 ### Requirement: Rivers follow connected drainage
-River sources SHALL be selected from accumulated catchment area using a recorded threshold.
+For legacy standalone maps, river sources SHALL be selected from accumulated catchment area using a recorded threshold.
 Each river centreline SHALL reach sea, a lake, another river or a boundary outlet through adjacent
 cells without cycles or increasing routing-surface elevation. Width SHALL grow monotonically
 with local accumulation, bounded by a recorded maximum.
@@ -58,7 +58,7 @@ with local accumulation, bounded by a recorded maximum.
 - **THEN** an empty river mask is a valid output
 
 ### Requirement: Water is an aligned categorical layer
-Generation SHALL add water.png as an 8-bit grayscale layer of the heightmap dimensions.
+Legacy standalone generation SHALL add water.png as an 8-bit grayscale layer of the heightmap dimensions.
 Metadata SHALL define 0 as dry, 1 as sea, 2 as lake and 3 as river. Sea and lake categories SHALL
 take precedence where a river joins them. All existing terrain outputs SHALL remain present.
 
@@ -68,7 +68,7 @@ take precedence where a river joins them. All existing terrain outputs SHALL rem
 - **AND** each pixel uses a documented category
 
 ### Requirement: Water controls are isolated and reproducible
-Every water control SHALL be validated before output creation and recorded in metadata.
+For legacy standalone maps, every water control SHALL be validated before output creation and recorded in metadata.
 The same seed, version and parameters SHALL produce byte-identical output files.
 Changing only water controls SHALL NOT change heightmap.png, heightmap.r16 or preview.png.
 
@@ -83,3 +83,14 @@ Changing only water controls SHALL NOT change heightmap.png, heightmap.r16 or pr
 #### Scenario: Invalid control
 - **WHEN** a sea level is non-finite or outside its documented range, or a depth or width is invalid
 - **THEN** the CLI fails before creating output files
+
+### Requirement: World-linked water has a separate continuity contract
+World-linked hydrology SHALL follow the world-hydrology contract rather than applying the
+standalone boundary-seeded algorithm to each export. Standalone terrain-preservation rules SHALL
+NOT prohibit explicitly versioned world terrain conditioning; water presentation alone SHALL
+NOT change terrain in either workflow.
+
+#### Scenario: Water for a saved world
+- **WHEN** an enabled saved world exports water for an inland region
+- **THEN** it uses the shared world network and its declared approximation
+- **AND** no outlet is invented from the region boundary
