@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from pixel_world.conditioning import WaterConditioner, _unit
+from pixel_world.conditioning import WaterConditioner, _closest, _unit
 from pixel_world.regional import carrier_windows
 from pixel_world.settlements import (
     Sites,
@@ -30,8 +30,10 @@ POINT_M = 8.0  # between the points of a road
 FINE_CELL_M = 8.0
 BENT_M = 110.0  # noise length that bends the cells
 AROUND_M = 300.0  # how far beyond a wet stretch a way round it is searched
+SPILL_M = 100.0  # more than bending, rounding and cutting a loop off move a way beyond that
 APPROACH, LEAD = 8, 4  # points of a road before and after a wet stretch: led anew, smoothed in
 TURN_M = 48.0  # this near to where a road is led anew, the ground behind is closed
+LOOP = 48  # points of the road before and after that, which the new line may cross
 TWICE = 2 * (APPROACH + LEAD)  # wet stretches with fewer points between them are led as one
 BESIDE_M = 4.0  # water this near to the line of a road touches it
 LOOK_M = 0.5
@@ -169,6 +171,10 @@ class RoadWater:
             return self._moved._step(centre[None], local)
         return _shifted(self._world, np.repeat(centre[None], len(local), axis=0), *local.T)
 
+    def square(self, centre: NDArray, reach: float) -> NDArray[np.float64]:
+        """The corners of a square around a place."""
+        return self._placed(reach * np.array([(-1, -1), (1, -1), (-1, 1), (1, 1)]), centre)
+
     # Along a road
 
     def stretches(self, line: NDArray) -> list[tuple[int, int]]:
@@ -187,18 +193,53 @@ class RoadWater:
         runs = np.split(wet, np.flatnonzero(np.diff(wet) > TWICE) + 1)
         return [(int(run[0]), int(run[-1]) + 1) for run in runs]
 
-    def led(self, line: NDArray, wet: tuple[int, int]) -> tuple[slice, NDArray, list[Deck]] | None:
-        """The road from `APPROACH` points before a wet stretch to as many after it, drawn anew.
-
-        Returns which points of `line` it replaces, the new points and the decks, or None: there is
-        no way.
-        """
+    def _box(self, line: NDArray, wet: tuple[int, int]) -> tuple:
+        """Where a wet stretch is led anew: from and to which points, which part of the line that
+        replaces, a centre, and that part and the box searched for a way as seen from there."""
         last = len(line) - 1
         anchors = max(wet[0] - APPROACH, 0), min(wet[1] + APPROACH, last)
         old = slice(max(anchors[0] - LEAD, 0), min(anchors[1] + LEAD, last) + 1)
         centre = line[sum(anchors) // 2]
         track = self._local(line[old], centre)
-        low, high = track.min(axis=0) - AROUND_M, track.max(axis=0) + AROUND_M
+        return (
+            anchors,
+            old,
+            centre,
+            track,
+            track.min(axis=0) - AROUND_M,
+            track.max(axis=0) + AROUND_M,
+        )
+
+    def around(
+        self, line: NDArray, wet: tuple[int, int], parts: bool = False
+    ) -> tuple[NDArray, float]:
+        """Places and a distance: all that leading a wet stretch anew moves is so near to one.
+
+        With `parts` that also holds for any shorter stretch within this one.
+        """
+        _, old, centre, track, low, high = self._box(line, wet)
+        spill = SPILL_M
+        if parts and self._world.geometry == "sphere":  # from there it is seen a little turned
+            wide, turned = float(np.hypot(*np.ptp(track, axis=0))), abs(line[old, 2]) < 0.9
+            same = turned.all() or not turned.any()
+            turn = min(3 * wide / self._world.radius_m, 1.0) if same else 1.0
+            spill += turn * (wide + 1.5 * AROUND_M)
+        low, size = low - spill, high - low + 2 * spill
+        count = np.minimum(np.ceil(size / 150.0), 12)
+        x, y = (a + s * (np.arange(n) + 0.5) / n for a, s, n in zip(low, size, count, strict=True))
+        places = self._placed(np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2), centre)
+        return places, float(np.hypot(*(size / count))) / 2
+
+    def led(
+        self, line: NDArray, wet: tuple[int, int]
+    ) -> tuple[slice, NDArray, list[Deck], list[tuple[int, int]]] | None:
+        """The road from `APPROACH` points before a wet stretch to as many after it, drawn anew.
+
+        Returns which points of `line` it replaces, the new points, the decks and, if a loop stays,
+        the wet stretches beside this one, or None: there is no way.
+        """
+        last = len(line) - 1
+        anchors, old, centre, track, low, high = self._box(line, wet)
         x, y = (np.arange(a, b, FINE_CELL_M) for a, b in zip(low, high, strict=True))
         # Bent, so that no way round shows the cells.
         cells = self._placed(np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2), centre)
@@ -230,27 +271,57 @@ class RoadWater:
             ):
                 return None
             ends.append((cell, own and far[cell] <= 3 * FINE_CELL_M))
-        decks = self._decks(places, local, open_)
-        jumps = {}
-        for (one, two), (_, price) in decks.items():
-            jumps.setdefault(one, []).append((two, price / FINE_CELL_M))
-        aim = ends[0][0], {ends[1][0]}, jumps
-        way = self._search(cost.reshape(shape), *aim)[::-1]
-        if not way:
-            return None
-        if above.any():  # a ford is better than a way round the source, unless that is shorter
-            ford = self._search((cost + above).reshape(shape), *aim)[::-1]
-            way = min(ford, way, key=lambda w: np.hypot(*np.diff(local[w], axis=0).T).sum())
-        used = {
-            pair: places[decks[pair][0]]
-            for pair in zip(way[:-1], way[1:], strict=True)
-            if pair in decks
-        }
         # An end of the road that lies in water is left out.
         lead = track[: anchors[0] - old.start + 1] if ends[0][1] else track[:0]
         rest = track[anchors[1] - old.start :] if ends[1][1] else track[:0]
-        drawn = self._drawn(lead, way, rest, local, used)
-        return old, self._placed(drawn, centre), [self._deck(p, centre) for p in used.values()]
+        best = None
+        while True:
+            decks = self._decks(places, local, np.isfinite(cost))
+            jumps = {}
+            for (one, two), (_, price) in decks.items():
+                jumps.setdefault(one, []).append((two, price / FINE_CELL_M))
+            aim = ends[0][0], {ends[1][0]}, jumps
+            way = self._search(cost.reshape(shape), *aim)[::-1]
+            if not way:
+                break
+            if above.any():  # a ford is better than a way round the source, unless that is shorter
+                ford = self._search((cost + above).reshape(shape), *aim)[::-1]
+                way = min(ford, way, key=lambda w: np.hypot(*np.diff(local[w], axis=0).T).sum())
+            used = {
+                pair: decks[pair][0]
+                for pair in zip(way[:-1], way[1:], strict=True)
+                if pair in decks
+            }
+            over = [places[k] for k in used.values()]
+            drawn = self._drawn(lead, way, rest, local, dict(zip(used, over, strict=True)))
+            part, drawn, over, stays = self._unlooped(water, line, wet, old, drawn, over, centre)
+            spots, rows = self._off_decks(water, drawn, over, centre)
+            # What the first metres of the road have in water can be left out.
+            along = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(drawn, axis=0).T))))
+            first = rows[(part.start == 0) & (along[rows] < FINE_CELL_M)]
+            end = rows[(part.stop > last) & (along[-1] - along[rows + 1] < FINE_CELL_M)]
+            kept = slice(first.max(initial=-1) + 1, end.min(initial=len(drawn)))
+            more = len(spots) - len(first) - len(end)
+            rank = stays is not None, more, len(spots), along[-1]
+            if best is None or rank < best[0]:
+                best = rank, (part, drawn[kept], over, stays or [])
+            if not len(spots):
+                break
+            # Another brook beside a deck, or a bend cut short: not there, then.
+            spot = spots[int(np.argmin(np.isin(rows, (*first, *end))))]
+            aside = {k: np.hypot(*(places[k][0] - spot)) - places[k][2] for k in used.values()}
+            blocked = self._blocked(water, decks, places, local, centre)
+            if not blocked and aside and min(aside.values()) < 4 * FINE_CELL_M:
+                blocked = {min(aside, key=aside.get)}
+            for k in blocked:
+                places[k] = (*places[k][:3], math.inf, places[k][4])
+            if not blocked:
+                far = np.hypot(*(local - spot).T)
+                cost[far <= far[np.isfinite(cost)].min() + FINE_CELL_M] = np.inf
+        if best is None:
+            return None
+        part, drawn, over, beside = best[1]
+        return part, self._placed(drawn, centre), [self._deck(p, centre) for p in over], beside
 
     def _above_sources(
         self, water: _Water, met: list, local: NDArray, centre: NDArray
@@ -443,16 +514,195 @@ class RoadWater:
                 curve[free] += ((curve[free - 1] + curve[free + 1]) / 2 - curve[free]) / 2
         return curve
 
+    def _blocked(
+        self, water: _Water, decks: dict, places: list, local: NDArray, centre: NDArray
+    ) -> set[int]:
+        """The places with other water between their deck and a cell that it leads to."""
+        if not decks:
+            return set()
+        chosen = [k for k, _ in decks.values()]
+        point, normal, half = (np.array([places[k][i] for k in chosen]) for i in range(3))
+        cells = local[[cell for cell, _ in decks]]  # of both ends: each pair is there twice
+        side = np.sign(((cells - point) * normal).sum(axis=1))
+        ends = point + (side * (half + BANK_M))[:, None] * normal
+        track = ends + np.linspace(0, 1, 48)[:, None, None] * (cells - ends)
+        wet = water.at(self._placed(track.reshape(-1, 2), centre)).reshape(len(track), -1)
+        return {k for k, bad in zip(chosen, wet.any(axis=0).tolist(), strict=True) if bad}
+
+    def _off_decks(
+        self, water: _Water, drawn: NDArray, over: list, centre: NDArray
+    ) -> tuple[NDArray[np.float64], NDArray[np.int_]]:
+        """Where a drawn way is in water and on none of its decks, and after which points."""
+        t = np.arange(0, 1, LOOK_M / FINE_STEP_M)[:, None]
+        track = (drawn[:-1, None] + t * np.diff(drawn, axis=0)[:, None]).reshape(-1, 2)
+        rows = np.arange(len(track)) // len(t)
+        for place in over:
+            off = _closest(track, *_deck_ends(place), None)[0] > LOOK_M
+            track, rows = track[off], rows[off]
+        wet = water.at(self._placed(track, centre)) > 0
+        return track[wet], rows[wet]
+
+    def _unlooped(
+        self,
+        water: _Water,
+        line: NDArray,
+        wet: tuple[int, int],
+        old: slice,
+        drawn: NDArray,
+        over: list,
+        centre: NDArray,
+    ) -> tuple[slice, NDArray, list, list[tuple[int, int]] | None]:
+        """A drawn way without the loops it makes with itself and the road before and after it.
+
+        Returns the points of `line` it replaces now, the way, its decks and None or, if a loop
+        stays, the wet stretches beside this one: it ends on a deck or too near to one of those.
+        """
+
+        def joined(part: slice, way: NDArray, low: int, high: int) -> tuple[NDArray, NDArray]:
+            rows = np.arange(low, part.start), np.full(len(way), -1), np.arange(part.stop, high)
+            rows = np.concatenate(rows)
+            track = self._local(line[rows], centre)
+            track[rows < 0] = way
+            return rows, track
+
+        full = low, high = max(old.start - LOOP, 0), min(old.stop + LOOP, len(line))
+        rows, track = joined(old, drawn, low, high)
+        if not _crossing(track, rows < 0):
+            return old, drawn, over, None
+        # Not over half of the way to what the next stretch leads anew: that can reach out too.
+        spare, beside = APPROACH + LEAD, self._beside(line, wet)
+        for start, stop in beside:
+            if start < wet[0]:
+                low = max(low, old.start - max(old.start - stop - spare - 1, 0) // 2)
+            else:
+                high = min(high, old.stop + max(start - spare - old.stop, 0) // 2)
+        rows, track = joined(old, drawn, low, high)
+        cut = self._cut(water, track, rows, over, centre)
+        if cut is None:
+            return old, drawn, over, beside
+        track, rows, over = cut
+        new = np.flatnonzero(rows < 0)
+        first, stop = new[0], new[-1] + 1
+        start = rows[first - 1] + 1 if first else low
+        end = rows[stop] if stop < len(rows) else high
+        part, way = slice(int(start), int(end)), track[first:stop]
+        rows, track = joined(part, way, *full)
+        return part, way, over, beside if _crossing(track, rows < 0) else None
+
+    def _beside(self, line: NDArray, wet: tuple[int, int]) -> list[tuple[int, int]]:
+        """The next wet stretch on each side that begins near to one, whole."""
+        found, more = [], 2 * (LOOP + APPROACH + LEAD)
+        first, stop = max(wet[0] - more - 1, 0), min(wet[1] + more, len(line) - 1)
+        while wet[0] > first and (runs := self.stretches(line[first : wet[0] + 1])):
+            if first == 0 or runs[-1][0] > TWICE:
+                found.append((first + runs[-1][0], first + runs[-1][1]))
+                break
+            first = max(first - more, 0)
+        while wet[1] < stop and (runs := self.stretches(line[wet[1] : stop + 1])):
+            if stop == len(line) - 1 or runs[0][1] < stop - wet[1] - TWICE:
+                found.append((wet[1] + runs[0][0], wet[1] + runs[0][1]))
+                break
+            stop = min(stop + more, len(line) - 1)
+        return found
+
+    def unlooped(
+        self, line: NDArray, rows: NDArray, decks: list[Deck]
+    ) -> tuple[NDArray, NDArray, list[Deck]]:
+        """A line without the loops that two wet stretches led anew make together.
+
+        `rows` tells which point of the first line each is, -1: a new one.
+        """
+        while crossing := _crossing(self._local(line, line[len(line) // 2]), rows < 0):
+            i, j, _ = crossing
+            piece, centre = slice(max(i - LOOP, 0), j + LOOP), line[i]
+            track, over, others = self._local(line[piece], centre), [], []
+            for deck in decks:
+                a, b = self._local(deck.ends, centre)
+                point, half = (a + b) / 2, np.hypot(*(b - a)) / 2
+                place = point, (b - a) / (2 * half), half - BANK_M, deck
+                on = _closest(point[None], track[:-1], track[1:], None)[0].min() < 1
+                (over if on else others).append(place)
+            cut = self._cut(self.water(line[piece]), track, rows[piece], over, centre)
+            if cut is None or len(cut[0]) == len(track):
+                break
+            track, new, over = cut
+            line = np.concatenate(
+                (line[: piece.start], self._placed(track, centre), line[piece.stop :])
+            )
+            rows = np.concatenate((rows[: piece.start], new, rows[piece.stop :]))
+            kept = {id(place[3]) for place in over + others}
+            decks = [deck for deck in decks if id(deck) in kept]
+        return line, rows, decks
+
+    def _cut(
+        self, water: _Water, track: NDArray, rows: NDArray, over: list, centre: NDArray
+    ) -> tuple[NDArray, NDArray, list] | None:
+        """A way cut short where it crosses itself, or None: that is on a deck."""
+        while crossing := _crossing(track, rows < 0):
+            i, j, point = crossing
+            track = np.concatenate((track[: i + 1], point[None], track[j + 1 :]))
+            rows = np.concatenate((rows[: i + 1], (-1,), rows[j + 1 :]))
+            over = [
+                p for p in over if _closest(p[0][None], track[:-1], track[1:], None)[0].min() < 1
+            ]
+            fixed = np.zeros(len(track), dtype=bool)
+            fixed[[0, -1]] = True
+            for place in over:
+                gaps = _closest(track, *_deck_ends(place), None)[0]
+                if gaps[i + 1] < 1:
+                    return None
+                fixed |= gaps <= STRAIGHT_M
+            near = slice(max(i + 1 - 2 * LEAD, 0), i + 2 + 2 * LEAD)
+            free = np.flatnonzero(~fixed)
+            free = free[(free >= near.start) & (free < near.stop)]
+            sharp = len(self._off_decks(water, track[near], over, centre)[0])
+            for times in (32, 8, 2):  # the bend is rounded as far as water allows
+                bent = track.copy()
+                for _ in range(times):
+                    bent[free] += ((bent[free - 1] + bent[free + 1]) / 2 - bent[free]) / 2
+                if len(self._off_decks(water, bent[near], over, centre)[0]) <= sharp:
+                    track = bent
+                    rows[free] = -1
+                    break
+        return track, rows, over
+
     def _deck(self, place: tuple, centre: NDArray) -> Deck:
-        point, normal, half, _, river = place
-        ends = np.stack([point + sign * normal * (half + BANK_M) for sign in (-1, 1)])
+        point, _, half, _, river = place
         return Deck(
-            self._placed(ends, centre),
+            self._placed(np.stack(_deck_ends(place)), centre),
             self._placed(point[None], centre)[0],
             2 * (half + BANK_M),
             river.feature_id,
             float(river.width_m),
         )
+
+
+def _deck_ends(place: tuple) -> tuple[NDArray, NDArray]:
+    point, normal, half, *_ = place
+    return point - normal * (half + BANK_M), point + normal * (half + BANK_M)
+
+
+def _crossing(track: NDArray, new: NDArray) -> tuple[int, int, NDArray] | None:
+    """The first place where a line crosses itself: after which two points, and where.
+
+    One of the two pieces has a `new` point.
+    """
+    start, step = track[:-1], np.diff(track, axis=0)
+    new = new[:-1] | new[1:]
+
+    def cross(a: NDArray, b: NDArray) -> NDArray:
+        return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+    apart = start - start[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        area = cross(step[:, None], step)
+        one, two = cross(apart, step) / area, cross(apart, step[:, None]) / area
+    met = (one >= 0) & (one < 1) & (two >= 0) & (two < 1) & (new | new[:, None])
+    pairs = np.argwhere(np.triu(met, 2))
+    if not len(pairs):
+        return None
+    i, j = pairs[pairs[:, 0] == pairs[0, 0]][-1]
+    return int(i), int(j), start[i] + one[i, j] * step[i]
 
 
 def _grown(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:

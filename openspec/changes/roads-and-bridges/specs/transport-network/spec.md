@@ -73,6 +73,18 @@ that meets a river near its source SHALL prefer a crossing to a longer way round
 - **WHEN** a road meets a brook 1 m wide
 - **THEN** the crossing is a ford
 
+### Requirement: Roads stay out of water beside their crossings
+No part of a road beside its bridges and fords SHALL lie in water where the search finds a way without.
+No road SHALL cross itself.
+
+#### Scenario: Two brooks side by side
+- **WHEN** a second brook runs close to a ford
+- **THEN** the road crosses both on fords, or goes round one of them
+
+#### Scenario: Ford behind the road
+- **WHEN** the only ford lies behind the place where a road meets a brook
+- **THEN** the road turns off to it earlier and makes no loop
+
 ### Requirement: The overview shows major roads
 `world-overview --roads` SHALL publish the major road lines. In every town tile that a line crosses, and
 does not only clip, regions SHALL draw a major road: through the town if its area lies near the line, else

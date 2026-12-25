@@ -403,6 +403,7 @@ def led(monkeypatch, **water):
     net = network(WORLDS["flat"])
     x = np.arange(0, 1000, 8.0)
     line = START + np.stack((x, 20 * np.sin(x / 150) + water.get("south", 0)), axis=1)
+    line = START + water["line"] if "line" in water else line
     shifted = {
         "lakes": [(START + place, radius) for place, radius in water.get("lakes", ())],
         "rivers": [
@@ -415,22 +416,40 @@ def led(monkeypatch, **water):
     monkeypatch.setattr(net, "route", lambda a, b: line)
     monkeypatch.setattr(net, "line", lambda a, b, right: line)
     monkeypatch.setattr(net, "node", lambda tile: SimpleNamespace(place=START - 9000))
+    if "region" in water:
+        x, y = (START[k] + water["region"][k] + np.linspace(0, 100, 9) for k in (0, 1))
+        own = np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2)
+        net._near = lambda place, reach: net._gap(own, place).min() <= reach + 8
     road = net.road((0, 0, 0), (0, 1, 0))
+    if "region" in water:
+        return road
     for part in road.lines:
         track = part[:-1, None] + np.linspace(0, 1, 9)[:, None] * np.diff(part, axis=0)[:, None]
         track = track.reshape(-1, 2)
         over = [np.linalg.norm(track - d.centre, axis=1) <= d.length_m / 2 for d in road.decks]
-        assert not fake.at(track[~np.any([*over, np.zeros(len(track), bool)], axis=0)]).any()
+        wet = fake.at(track[~np.any([*over, np.zeros(len(track), bool)], axis=0)])
+        assert np.count_nonzero(wet) <= water.get("wet", 0)
         if len(part) > 20:  # no kinks, also where the new way begins
             step = np.diff(part[::3], axis=0)
             step /= np.linalg.norm(step, axis=1)[:, None]
             assert (step[1:] * step[:-1]).sum(axis=1).min() > 0.5
+        assert not crosses_itself(part)
     for deck in road.decks:
         assert deck.length_m <= road_water.DECK_M and not fake.at(deck.ends).any()
-    assert np.array_equal(road.lines[0][0], line[0]) and np.array_equal(
-        road.lines[-1][-1], line[-1]
-    )
+    assert np.linalg.norm(road.lines[0][0] - line[0]) <= water.get("shorter", 0)
+    assert np.array_equal(road.lines[-1][-1], line[-1])
     return road
+
+
+def crosses_itself(line):
+    a, b = line[:-1], line[1:]
+
+    def side(p, q, r):  # of every piece, for the ends of every other
+        return np.sign((q - p)[..., 0] * (r - p)[..., 1] - (q - p)[..., 1] * (r - p)[..., 0])
+
+    c, d = a[:, None], b[:, None]
+    met = (side(a, b, c) * side(a, b, d) < 0) & (side(c, d, a) * side(c, d, b) < 0)
+    return np.triu(met, 2).any()
 
 
 def course(x0, y0, x1, y1):
@@ -473,6 +492,68 @@ def test_no_road_takes_a_long_way_to_keep_from_a_source(monkeypatch):
     road = led(monkeypatch, rivers=[(course(500, -20, 500, 500), np.full(20, 2.0))], joins=joins)
     length = sum(np.linalg.norm(np.diff(line, axis=0), axis=1).sum() for line in road.lines)
     assert road.decks == road.gaps == [] and length < 1010
+
+
+@pytest.mark.parametrize("lakes", [[], [((270, 20 * np.sin(1.8) - 22), 20)]])
+@pytest.mark.parametrize("slope", [0.4, -0.4])
+def test_a_road_that_goes_back_to_a_ford_makes_no_loop(monkeypatch, slope, lakes):
+    """The only ford is 120 m behind the place where the road meets the brook, and also there the
+    road can be led round a lake."""
+    x = np.linspace(-450, 450, 37)
+    brook = np.stack((500 + x, slope * x), axis=1)
+    road = led(
+        monkeypatch,
+        rivers=[(brook, np.full(36, 2.0))],
+        joins=brook[abs(x + 120) > 32],
+        lakes=lakes,
+    )
+    length = sum(np.linalg.norm(np.diff(line, axis=0), axis=1).sum() for line in road.lines)
+    assert len(road.decks) == 1 and road.gaps == [] and length < 1060
+
+
+def test_a_road_that_begins_at_a_brook_is_not_lost(monkeypatch):
+    """There is no room for a ford before a lake, so the road begins behind the brook."""
+    rivers = [(course(3, -500, 3, 500), np.full(20, 2.0))]
+    road = led(monkeypatch, rivers=rivers, lakes=[((-36, 0), 20)], shorter=12)
+    assert road.gaps == [] and road.decks == []
+
+
+def test_a_region_at_a_long_way_round_shows_it(monkeypatch):
+    """Slantwise over 1.4 km a road is led round a lake to 530 m from where it ran first."""
+    t = np.linspace(-450, 1450, 336)
+    water = dict(line=np.stack((t, t), axis=1), lakes=[((500, 500), 515)])
+    whole = led(monkeypatch, **water).lines[0]
+    far = np.abs((whole - START) @ (1, -1)) / np.sqrt(2)
+    top = whole[far.argmax()] - START
+    assert far.max() > 515
+    away = np.sign(top - 500)
+    place = top + away * 10 - np.where(away < 0, 100, 0)  # touched by the road at a corner
+    place -= away * 20
+    monkeypatch.undo()
+    part = led(monkeypatch, region=place, **water)
+    shown = np.all((whole >= START + place) & (whole <= START + place + 100), axis=1)
+    assert shown.any() and part is not None
+    assert max(np.linalg.norm(part.lines[0] - p, axis=1).min() for p in whole[shown]) < 0.01
+
+
+def test_the_wet_stretch_beside_a_loop_is_known_whole(monkeypatch):
+    """A road runs along a brook for 1.6 km up to where it meets another."""
+    x = np.arange(-1600, 1000, 8.0)
+    line = np.stack((x, 20 * np.sin(x / 150)), axis=1)
+    at = np.linspace(-450, 450, 37)
+    brook = np.stack((500 + at, -0.4 * at), axis=1)
+    rivers = [(line[(x > -1400) & (x < 250)][::6], np.full(40, 2.0)), (brook, np.full(36, 2.0))]
+    found, once = [], road_water.RoadWater.led
+
+    def spy(self, line, wet):
+        found.append((self.stretches(line), once(self, line, wet)))
+        return found[-1][1]
+
+    monkeypatch.setattr(road_water.RoadWater, "led", spy)
+    joins = brook[abs(at + 180) > 32]
+    led(monkeypatch, region=(450, -50), line=line, rivers=rivers, joins=joins)
+    named = [(known, way[3]) for known, way in found if way and way[3]]
+    assert named and all(k in known for known, names in named for k in names)
 
 
 def test_a_source_is_found_in_the_water_of_a_world():
@@ -582,6 +663,19 @@ def test_roads_near_each_other_share_a_ford_or_have_two_apart(monkeypatch):
     decks = [led(monkeypatch, rivers=[river], south=y).decks[0].centre for y in range(0, 41, 4)]
     gaps = np.linalg.norm(np.diff(decks, axis=0), axis=1)
     assert ((gaps < 0.01) | (gaps > 10)).all() and (gaps < 0.01).sum() > 3
+
+
+def test_a_road_crosses_two_brooks_side_by_side_where_there_is_room(monkeypatch):
+    """Straight on from a ford it must not run through the next brook, which `led` checks."""
+    along = np.array([(700, -400), (514, -100), (514, 100), (700, 400)])
+    rivers = [(course(500, -500, 500, 500), np.full(20, 2.0)), (along, np.full(3, 2.0))]
+    road = led(monkeypatch, rivers=rivers)
+    assert len(road.decks) == 2 and road.gaps == []
+
+    monkeypatch.undo()  # nowhere room for two fords
+    rivers[1] = (course(514, -500, 514, 500), np.full(20, 2.0))
+    road = led(monkeypatch, rivers=rivers, wet=8)
+    assert len(road.decks) == 1 and road.gaps == []
 
 
 def test_a_road_keeps_to_one_bank_and_clear_of_joins(monkeypatch):
@@ -771,3 +865,22 @@ def test_command_exports_roads_of_a_world_without_neighbours(capsys, tmp_path):
     directory = json.loads(capsys.readouterr().out)["directory"]
     assert read_png(f"{directory}/roads.png")[0].shape == (16, 16)
     assert json.loads(open(f"{directory}/roads.json").read())["roads"] == []
+
+
+def test_a_lane_keeps_a_shared_ford_whatever_other_ways_are_looked_at():
+    net = network(WORLDS["flat"])
+
+    def road(points, *decks):
+        points = np.asarray(points, dtype=float)
+        return roads._Road([points], list(decks), [], points, [])
+
+    x = np.arange(0.0, 400.0, 8.0)
+    centre = np.array((5100.0, 5000.0))
+    ford = road_water.Deck(centre + [[-4.0, 0.0], [4.0, 0.0]], centre, 8.0, "river", 1.0)
+    along = np.stack((5000 + x, np.full(len(x), 5000.0)), axis=1)
+    lane = road(np.concatenate((along[:30], along[29] + np.stack((0 * x, x), axis=1)[1:])), ford)
+    shared = net._merged(lane, road(along, ford))
+    assert net._gap(np.concatenate(shared.lines), centre).min() > ford.length_m
+    assert len(shared.decks) == 1
+    far = road(along + (0, 3000))
+    assert len(net._merged(shared, far).decks) == 1

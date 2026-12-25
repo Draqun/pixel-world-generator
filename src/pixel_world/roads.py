@@ -8,6 +8,7 @@ backbone is not looked at in that search: where the line meets it, `road_water` 
 
 import heapq
 import math
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from itertools import combinations
@@ -22,6 +23,7 @@ from pixel_world.region_water import _segments
 from pixel_world.regional import Region, _positions
 from pixel_world.road_water import (
     AROUND_M,
+    LOOP,
     TWICE,
     WATER_RULES,
     Deck,
@@ -79,7 +81,7 @@ BESIDE_M = 15.0  # a lane that runs this near to a road or an earlier lane becom
 BLEND = 8  # points in which it does so
 STEP_M = 8.0
 ROUND_M = 64.0  # standard deviation of the rounding along a road
-ROAD_REACH_M = AROUND_M + 160.0  # a road is led round water this near to the region
+ROAD_REACH_M = 800.0  # from a node or tile, how far what happens there can show
 SAMPLE = 16  # every so many pixels are asked what the region is near
 SPARSE_CELLS = 8  # and which cells may be near it
 
@@ -461,11 +463,11 @@ class Network:
 
     def may_show(self, a: Tile, b: Tile) -> bool:
         """Whether the region is near enough to a node or to where the way is searched."""
-        if any(self._near(self.node(tile).place, NODE_REACH_M + AROUND_M) for tile in (a, b)):
+        if any(self._near(self.node(tile).place, NODE_REACH_M + ROAD_REACH_M) for tile in (a, b)):
             return True
         some = (own[::SPARSE_CELLS] for own in self._box(a, b))
         places = self._bent(self._cells(a, *some)[0])
-        return any(self._near(place, 2 * SPARSE_CELLS * CELL_M + AROUND_M) for place in places)
+        return self._shows(places, (0, len(places) - 1), 2 * SPARSE_CELLS * CELL_M)
 
     def _paths(self, tile: Tile) -> dict[tuple[Tile, Tile], NDArray]:
         """The ways of all roads of a tile, ending there."""
@@ -628,48 +630,80 @@ class Network:
             seen = None if line is None else self._wet(line)
             if seen is None:
                 return None
-            shown, wet = seen
-            rough = {t for t in ends if self._gap(line[shown], ends[t]).min() < NODE_REACH_M}
+            (first, stop), wet = seen
+            shown = line[max(first - 2 * LOOP, 0) : stop + 2 * LOOP]  # a loop can reach so far
+            rough = {t for t in ends if self._gap(shown, ends[t]).min() < NODE_REACH_M}
             if rough <= right:
                 return self._over(line, wet)
             right |= rough
 
-    def _wet(self, line: NDArray) -> tuple[slice, list[tuple[int, int]]] | None:
+    def _wet(self, line: NDArray) -> tuple[tuple[int, int], list[tuple[int, int]]] | None:
         """The part of a line that the region needs and where it touches water; None: not near."""
+        # What cannot show here even if all of it were wet needs no look at the water: a stretch
+        # that does ends after `a` and begins before `b`, whatever its length.
         last = len(line) - 1
-        close = [k for k in range(0, last + 1, SPARSE_CELLS) if self._near(line[k], ROAD_REACH_M)]
-        if not close:
+        if not self._shows(line, (0, last)):
             return None
-        first, stop = max(close[0] - SPARSE_CELLS, 0), min(close[-1] + SPARSE_CELLS, last)
+        steps = range(0, last + SPARSE_CELLS, SPARSE_CELLS)
+        a = bisect_left(steps, True, key=lambda k: self._shows(line, (0, min(k, last))))
+        b = bisect_left(steps, True, key=lambda k: self._shows(line, (max(last - k, 0), last)))
+        a, b = steps[a], last - steps[b]
+        half = max((b - a) // 2 + SPARSE_CELLS, TWICE)  # so that some of its wet points are there
+        first, stop = max((a + b) // 2 - half, 0), min((a + b) // 2 + half, last)
         while True:  # until the first and the last wet stretch lie wholly in it
             wet = self._water.stretches(line[first : stop + 1])
             early = first > 0 and wet and wet[0][0] <= TWICE
             late = stop < last and wet and wet[-1][1] >= stop - first - TWICE
             if not early and not late:
-                return slice(first, stop + 1), [(i + first, j + first) for i, j in wet]
+                return (first, stop + 1), [(i + first, j + first) for i, j in wet]
             first = max(first - 2 * TWICE, 0) if early else first
             stop = min(stop + 2 * TWICE, last) if late else stop
 
+    def _shows(self, line: NDArray, wet: tuple[int, int], more: float = 0.0) -> bool:
+        """Whether a wet stretch in a part of a line may be led where the region is."""
+        places, reach = self._water.around(line, wet, parts=True)
+        return any(self._near(place, reach + more) for place in places)
+
     def _over(self, line: NDArray, wet: list[tuple[int, int]]) -> _Road:
         """A line led round or over the water it touches near the region."""
-        parts, decks, gaps, anew, rest = [], [], [], [], line
-        for start, stop in reversed(wet):
-            if not any(self._near(place, ROAD_REACH_M) for place in line[start : stop + 1 : 4]):
+        around = {stretch: self._water.around(line, stretch) for stretch in wet}
+        near = [k for k in wet if any(self._near(place, around[k][1]) for place in around[k][0])]
+        led = {stretch: self._water.led(line, stretch) for stretch in near}
+        for stretch in near:  # a loop with the next one is cut below: that must be led as well
+            if led[stretch] is None:
                 continue
-            led = self._water.led(line, (start, stop))
-            if led is None:
+            _, new, _, named = led[stretch]
+            at = wet.index(stretch)
+            for beside in (*named, *wet[max(at - 1, 0) : at + 2]):
+                if beside not in led:
+                    places, reach = self._water.around(line, beside)
+                    if any(self._gap(new, place).min() <= reach for place in places):
+                        led[beside] = self._water.led(line, beside)
+        parts, decks, gaps, anew, rest, rows = [], [], [], [], line, np.arange(len(line))
+        for start, stop in sorted(led, reverse=True):
+            if led[start, stop] is None:
                 gaps.append(line[(start + stop) // 2])
-                parts.append(rest[stop:])
-                rest = rest[: start + 1]
+                parts.append((rest[stop:], rows[stop:]))
+                rest, rows = rest[: start + 1], rows[: start + 1]
             else:
-                old, new, over = led
+                old, new, over, _ = led[start, stop]
                 rest = np.concatenate((rest[: old.start], new, rest[old.stop :]))
+                rows = np.concatenate((rows[: old.start], np.full(len(new), -1), rows[old.stop :]))
                 decks += over
                 anew.append((old.start, old.stop - 1))
-        parts.append(rest)
-        return _Road(
-            [part for part in parts[::-1] if len(part) > 1], decks[::-1], gaps[::-1], line, anew
-        )
+        parts.append((rest, rows))
+        lines = []
+        for part, rows in parts[::-1]:
+            if len(part) < 2:
+                continue
+            whole, left, decks = self._water.unlooped(part, rows, decks)
+            lines.append(whole)
+            if len(lost := np.setdiff1d(rows, left)):
+                a, b = lost[0], lost[-1]
+                both = [(x, y) for x, y in anew if x <= b + 1 and y >= a - 1]
+                span = int(min(a, *(x for x, _ in both))), int(max(b, *(y for _, y in both)))
+                anew = sorted({*anew, span} - ({*both} - {span}), reverse=True)
+        return _Road(lines, decks[::-1], gaps[::-1], line, anew)
 
     # Lanes
 
@@ -741,11 +775,12 @@ class Network:
                 if last := _joined(last, led):
                     way, end = last + way[1:], real[last[0]]
                     fixed = fixed if len(fixed) > 1 else set(way)
-            if not any(
-                self._near(
-                    places[cell], ROAD_REACH_M + 2 * CELL_M + spare * (aside[cell] < 440 + spare)
-                )
+            # The village is somewhere in this square, and its lane joins this way not far off.
+            course = np.concatenate((self._water.square(centres[home], spare), places[way]))
+            if not self._shows(course, (0, len(course) - 1), 2 * CELL_M) and not any(
+                self._near(places[cell], AROUND_M + 160.0 + 2 * CELL_M + spare)
                 for cell in way
+                if aside[cell] < 440 + spare
             ):
                 continue
             site = sites.at(TOWN, tile) if home is None else sites.at(VILLAGE, home)
@@ -876,7 +911,9 @@ class Network:
         kept = np.concatenate(lines)
         for deck in lane.decks:
             own = min((self._gap(d.centre[None], deck.centre)[0] for d in other.decks), default=9)
-            if own < 1 or self._gap(kept, deck.centre).min() <= deck.length_m:
+            # A deck that an earlier way took over stays, whichever ways are looked at here.
+            taken = self._gap(np.concatenate(lane.lines), deck.centre).min() > deck.length_m
+            if own < 1 or taken or self._gap(kept, deck.centre).min() <= deck.length_m:
                 decks.append(deck)
         return replace(lane, lines=lines, decks=decks)
 
@@ -972,10 +1009,11 @@ def region_roads(
     def near(place: NDArray, reach: float) -> bool:
         return bool(_gap_m(base, own, place).min() <= reach + SAMPLE)
 
-    network = Network(sites, near, sampled(ROAD_REACH_M), major)
+    # Nearly all water that the roads ask for lies within 640 m; what does not is asked for later.
+    network = Network(sites, near, sampled(640.0), major)
     # A road leaves the tiles it is searched in no further than its cells are bent and it is led
     # round water.
-    margin = sum(base.displacement.amplitude_m(length) for length in BEND_M) + AROUND_M
+    margin = sum(base.displacement.amplitude_m(length) for length in BEND_M) + ROAD_REACH_M
     tiles = {tuple(tile) for tile in np.unique(lattice.tiles(sampled(margin)), axis=0).tolist()}
     ways = {}
     for tile in sorted(tiles):
@@ -989,7 +1027,7 @@ def region_roads(
     around = {other for tile in tiles for other in network.neighbours(tile).values()}
     for other in sorted(around):
         node = network.node(other)
-        if node is not None and near(node.place, NODE_REACH_M + AROUND_M):
+        if node is not None and near(node.place, NODE_REACH_M + ROAD_REACH_M):
             tiles.add(other)
 
     def strokes(line: NDArray, width: float) -> list[NDArray]:
